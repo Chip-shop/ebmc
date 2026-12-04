@@ -1,3 +1,3 @@
 [submodule "CBMC"]
 	path = lib/cbmc
-	url = https://github.com/lichye/cbmc.git
+	url = https://github.com/Chip-shop/cbmc.git
