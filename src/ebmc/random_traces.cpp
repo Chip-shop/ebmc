@@ -648,6 +648,7 @@ void random_tracest::operator()(
   message.status() << "Solving with " << solver.decision_procedure_text()
                    << messaget::eom;
 
+  std::size_t unsat = 0;
   for(std::size_t trace_nr = 0; trace_nr < number_of_traces; trace_nr++)
   {
     auto input_constraints = random_input_constraints(
@@ -672,13 +673,20 @@ void random_tracest::operator()(
     break;
 
     case decision_proceduret::resultt::D_UNSATISFIABLE:
+      ++unsat;
       break;
 
     case decision_proceduret::resultt::D_ERROR:
-      throw ebmc_errort() << "Error from decision procedure";
+      throw ebmc_errort() << "Error from decision procedure at random trace "
+                         << "attempt " << trace_nr + 1 << " ("
+                         << trace_nr - unsat << " SAT, " << unsat << " UNSAT)";
 
     default:
       throw ebmc_errort() << "Unexpected result from decision procedure";
     }
   }
+
+  auto &summary = unsat == 0 ? message.status() : message.warning();
+  summary << "Random traces: " << number_of_traces - unsat << " SAT, " << unsat
+          << " UNSAT (" << number_of_traces << " attempts)" << messaget::eom;
 }
