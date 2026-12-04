@@ -1,3 +1,8 @@
+> **About this fork.** Chip-shop maintains the `crisp` branch as a heavily
+> customized fork for the Crisp verification toolchain. For the official
+> upstream project, use [`diffblue/hw-cbmc`](https://github.com/diffblue/hw-cbmc). The `main`
+> branch tracks upstream.
+
 About
 =======
 
