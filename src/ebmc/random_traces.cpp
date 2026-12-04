@@ -19,10 +19,13 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <trans-word-level/cone_of_influence.h>
 #include <trans-word-level/instantiate_word_level.h>
+#include <trans-word-level/lasso.h>
+#include <trans-word-level/property.h>
 #include <trans-word-level/trans_trace_word_level.h>
 #include <trans-word-level/unwind.h>
 
 #include "ebmc_error.h"
+#include "ebmc_properties.h"
 #include "transition_system.h"
 #include "waveform.h"
 
@@ -56,7 +59,8 @@ public:
     std::function<void(trans_tracet)> consumer,
     std::size_t random_seed,
     std::size_t number_of_traces,
-    std::size_t number_of_trace_steps);
+    std::size_t number_of_trace_steps,
+    const ebmc_propertiest &properties = {});
 
 protected:
   const transition_systemt &transition_system;
@@ -90,7 +94,9 @@ protected:
   static symbolst
   remove_constrained(const symbolst &, const find_symbols_sett &);
 
-  find_symbols_sett input_constraint_symbols(const symbolst &) const;
+  find_symbols_sett constraint_symbols(
+    const symbolst &inputs,
+    const exprt::operandst &seeds) const;
 
   void freeze(
     const symbolst &,
@@ -103,6 +109,65 @@ protected:
   std::mt19937 generator;
   bool random_bit();
 };
+
+static ebmc_propertiest trace_properties(
+  const transition_systemt &transition_system,
+  const cmdlinet &cmdline,
+  message_handlert &message_handler)
+{
+  if(!cmdline.isset("trace-assumptions"))
+    return {};
+
+  if(
+    cmdline.isset("buechi") || cmdline.isset("liveness-to-safety") ||
+    cmdline.isset('p'))
+    throw ebmc_errort()
+      << "--trace-assumptions uses finite BMC and cannot be "
+      << "combined with --buechi, --liveness-to-safety, or -p";
+
+  return ebmc_propertiest::from_command_line(
+    cmdline, transition_system, message_handler);
+}
+
+static exprt::operandst add_trace_assumptions(
+  const ebmc_propertiest &properties,
+  std::size_t number_of_timeframes,
+  decision_proceduret &solver,
+  message_handlert &message_handler)
+{
+  exprt::operandst seeds;
+  for(const auto &assumption : properties.properties)
+  {
+    if(assumption.is_disabled() || !assumption.is_assumption())
+      continue;
+
+    try
+    {
+      const auto &expr = assumption.normalized_expr;
+      if(!bmc_supports_property(expr))
+        throw ebmc_errort() << "assumption is unsupported by word-level BMC";
+      if(bmc_may_use_lasso(expr))
+        throw ebmc_errort() << "assumption requires lasso semantics";
+
+      // Match word-level BMC. Pending obligations past the end of the
+      // prefix are not requirements on the sampled frames.
+      const auto obligations =
+        ::property(expr, true, message_handler, number_of_timeframes);
+      if(uses_lasso_symbol(obligations))
+        throw ebmc_errort() << "assumption requires lasso semantics";
+
+      solver.set_to_true(conjunction(obligations));
+      seeds.push_back(expr);
+    }
+    catch(const ebmc_errort &error)
+    {
+      throw ebmc_errort().with_location(assumption.location)
+        << "Cannot sample with assumption " << assumption.name << ": "
+        << error.what();
+    }
+  }
+  return seeds;
+}
 
 /*******************************************************************\
 
@@ -218,7 +283,11 @@ int random_traces(
   const auto solver_factory = ebmc_solver_factory(cmdline);
 
   random_tracest(transition_system, solver_factory, message_handler)(
-    consumer, random_seed, number_of_traces, number_of_trace_steps);
+    consumer,
+    random_seed,
+    number_of_traces,
+    number_of_trace_steps,
+    trace_properties(transition_system, cmdline, message_handler));
 
   return 0;
 }
@@ -314,7 +383,11 @@ int random_trace(
   const auto solver_factory = ebmc_solver_factory(cmdline);
 
   random_tracest(transition_system, solver_factory, message_handler)(
-    consumer, random_seed, 1, number_of_trace_steps);
+    consumer,
+    random_seed,
+    1,
+    number_of_trace_steps,
+    trace_properties(transition_system, cmdline, message_handler));
 
   return 0;
 }
@@ -472,8 +545,9 @@ random_tracest::symbolst random_tracest::remove_constrained(
   return result;
 }
 
-find_symbols_sett
-random_tracest::input_constraint_symbols(const symbolst &inputs) const
+find_symbols_sett random_tracest::constraint_symbols(
+  const symbolst &inputs,
+  const exprt::operandst &seeds) const
 {
   find_symbols_sett input_names;
   for(const auto &input : inputs)
@@ -485,7 +559,7 @@ random_tracest::input_constraint_symbols(const symbolst &inputs) const
   // wires or next-state values do not make those inputs constrained.
   const auto cone = cone_of_influence(
     transition_system.trans_expr,
-    {},
+    seeds,
     {},
     [&](const equal_exprt &driver)
     {
@@ -496,6 +570,8 @@ random_tracest::input_constraint_symbols(const symbolst &inputs) const
   auto constrained =
     find_symbol_identifiers(transition_system.trans_expr.init());
   find_type_and_expr_symbols(cone.trans, constrained, {ID_next_symbol});
+  for(const auto &seed : seeds)
+    find_symbols(seed, constrained);
   return constrained;
 }
 
@@ -604,7 +680,8 @@ void random_tracest::operator()(
   std::function<void(trans_tracet)> consumer,
   std::size_t random_seed,
   std::size_t number_of_traces,
-  std::size_t number_of_trace_steps)
+  std::size_t number_of_trace_steps,
+  const ebmc_propertiest &properties)
 {
   generator.seed(random_seed);
 
@@ -636,11 +713,14 @@ void random_tracest::operator()(
                        << state_variables.size() << " state variable(s)"
                        << messaget::eom;
 
-  const auto unrestricted_inputs =
-    remove_constrained(inputs, input_constraint_symbols(inputs));
+  const auto seeds = add_trace_assumptions(
+    properties, number_of_timeframes, solver, message.get_message_handler());
+  const auto constrained = constraint_symbols(inputs, seeds);
+  const auto unrestricted_inputs = remove_constrained(inputs, constrained);
   auto unconstrained_state_variables = remove_constrained(
     state_variables,
-    find_symbol_identifiers(transition_system.trans_expr.init()));
+    seeds.empty() ? find_symbol_identifiers(transition_system.trans_expr.init())
+                  : constrained);
 
   // Initial arrays remain solver-chosen. They need no random sampling handle.
   unconstrained_state_variables.erase(

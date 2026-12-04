@@ -1,0 +1,8 @@
+CORE
+pending_assume.sv
+--random-traces --trace-assumptions --traces 3 --trace-steps 1 --numbered-trace
+^Random traces: 0 SAT, 3 UNSAT \(3 attempts\)$
+^EXIT=0$
+^SIGNAL=0$
+--
+^\*\*\* Trace

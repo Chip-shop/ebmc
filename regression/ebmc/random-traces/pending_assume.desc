@@ -1,0 +1,8 @@
+CORE
+pending_assume.sv
+--random-traces --trace-assumptions --traces 3 --trace-steps 0 --numbered-trace
+^main\.req@0 = 1$
+^Random traces: 3 SAT, 0 UNSAT \(3 attempts\)$
+^EXIT=0$
+^SIGNAL=0$
+--

@@ -23,4 +23,8 @@ exprt::operandst property(
 /// Is the given property supported by word-level unwinding?
 bool bmc_supports_property(const exprt &);
 
+/// Can this property require a lasso at any bound, including a longer bound
+/// than the one currently being unwound?
+bool bmc_may_use_lasso(const exprt &);
+
 #endif
