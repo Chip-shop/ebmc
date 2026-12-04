@@ -17,6 +17,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/string2int.h>
 #include <util/unicode.h>
 
+#include <trans-word-level/cone_of_influence.h>
 #include <trans-word-level/instantiate_word_level.h>
 #include <trans-word-level/trans_trace_word_level.h>
 #include <trans-word-level/unwind.h>
@@ -86,7 +87,10 @@ protected:
 
   constant_exprt random_value(const typet &);
 
-  symbolst remove_constrained(const symbolst &) const;
+  static symbolst
+  remove_constrained(const symbolst &, const find_symbols_sett &);
+
+  find_symbols_sett input_constraint_symbols(const symbolst &) const;
 
   void freeze(
     const symbolst &,
@@ -454,20 +458,45 @@ Function: random_tracest::remove_constrained
 
 \*******************************************************************/
 
-random_tracest::symbolst
-random_tracest::remove_constrained(const symbolst &symbols) const
+random_tracest::symbolst random_tracest::remove_constrained(
+  const symbolst &symbols,
+  const find_symbols_sett &constrained_symbols)
 {
-  auto constrained_symbols = find_symbols(transition_system.trans_expr.init());
-
   symbolst result;
   result.reserve(symbols.size());
 
-  // this is symbols setminus constrained_symbols
   for(auto &symbol : symbols)
-    if(constrained_symbols.find(symbol) == constrained_symbols.end())
+    if(constrained_symbols.count(symbol.identifier()) == 0)
       result.push_back(symbol);
 
   return result;
+}
+
+find_symbols_sett
+random_tracest::input_constraint_symbols(const symbolst &inputs) const
+{
+  find_symbols_sett input_names;
+  for(const auto &input : inputs)
+    input_names.insert(input.identifier());
+
+  // Retain hard relations and their dependencies, including definitions
+  // of wires used in --reset. A direct definition of an input is itself
+  // a constraint on random sampling. Ordinary uses of inputs to compute
+  // wires or next-state values do not make those inputs constrained.
+  const auto cone = cone_of_influence(
+    transition_system.trans_expr,
+    {},
+    {},
+    [&](const equal_exprt &driver)
+    {
+      return driver.lhs().id() != ID_symbol ||
+             input_names.count(to_symbol_expr(driver.lhs()).identifier()) == 0;
+    });
+
+  auto constrained =
+    find_symbol_identifiers(transition_system.trans_expr.init());
+  find_type_and_expr_symbols(cone.trans, constrained, {ID_next_symbol});
+  return constrained;
 }
 
 /*******************************************************************\
@@ -607,9 +636,13 @@ void random_tracest::operator()(
                        << state_variables.size() << " state variable(s)"
                        << messaget::eom;
 
-  auto unconstrained_state_variables = remove_constrained(state_variables);
+  const auto unrestricted_inputs =
+    remove_constrained(inputs, input_constraint_symbols(inputs));
+  auto unconstrained_state_variables = remove_constrained(
+    state_variables,
+    find_symbol_identifiers(transition_system.trans_expr.init()));
 
-  freeze(inputs, number_of_timeframes, solver);
+  freeze(unrestricted_inputs, number_of_timeframes, solver);
   freeze(unconstrained_state_variables, 1, solver);
 
   message.status() << "Solving with " << solver.decision_procedure_text()
@@ -617,8 +650,8 @@ void random_tracest::operator()(
 
   for(std::size_t trace_nr = 0; trace_nr < number_of_traces; trace_nr++)
   {
-    auto input_constraints =
-      random_input_constraints(solver, inputs, number_of_timeframes);
+    auto input_constraints = random_input_constraints(
+      solver, unrestricted_inputs, number_of_timeframes);
 
     auto initial_state_constraints =
       random_initial_state_constraints(solver, unconstrained_state_variables);
