@@ -642,6 +642,14 @@ void random_tracest::operator()(
     state_variables,
     find_symbol_identifiers(transition_system.trans_expr.init()));
 
+  // Initial arrays remain solver-chosen. They need no random sampling handle.
+  unconstrained_state_variables.erase(
+    std::remove_if(
+      unconstrained_state_variables.begin(),
+      unconstrained_state_variables.end(),
+      [](const symbol_exprt &state) { return state.type().id() == ID_array; }),
+    unconstrained_state_variables.end());
+
   freeze(unrestricted_inputs, number_of_timeframes, solver);
   freeze(unconstrained_state_variables, 1, solver);
 

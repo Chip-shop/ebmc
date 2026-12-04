@@ -1,0 +1,12 @@
+CORE
+array_state1.sv
+--random-traces --traces 1 --trace-steps 2 --random-seed 42 --numbered-trace
+^main\.write_enable@0 = 1$
+^main\.data@0 = 17$
+^main\.first@1 = 17$
+^main\.mem@1 = \{ 17, [0-9]+ \}$
+^main\.write_enable@1 = 0$
+^main\.first@2 = 17$
+^EXIT=0$
+^SIGNAL=0$
+--
