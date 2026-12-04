@@ -16,11 +16,10 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include <new-ic3/new_ic3_engine.h>
 #include <solvers/flattening/boolbv.h>
-#include <trans-word-level/instantiate_word_level.h>
-#include <trans-word-level/lasso.h>
-#include <solvers/sat/satcheck.h>
 #include <trans-netlist/trans_trace_netlist.h>
 #include <trans-netlist/unwind_netlist.h>
+#include <trans-word-level/instantiate_word_level.h>
+#include <trans-word-level/lasso.h>
 
 #include "bdd_engine.h"
 #include "bmc.h"
@@ -29,8 +28,8 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "ebmc_solver_factory.h"
 #include "engine_heuristic.h"
 #include "ic3_engine.h"
-#include "instrument_past.h"
 #include "instrument_buechi.h"
+#include "instrument_past.h"
 #include "k_induction.h"
 #include "netlist.h"
 #include "report_results.h"
@@ -561,13 +560,18 @@ property_checker_resultt bit_level_bmc(
       throw ebmc_errort()
         << "Cannot write to outfile without file format option";
 
-    satcheckt satcheck{message_handler};
+    auto satcheck = make_ebmc_sat_solver(cmdline, message_handler);
 
     messaget message{message_handler};
-    message.status() << "Using " << satcheck.solver_text() << messaget::eom;
+    message.status() << "Using " << satcheck->solver_text() << messaget::eom;
 
     return bit_level_bmc(
-      satcheck, false, cmdline, transition_system, properties, message_handler);
+      *satcheck,
+      false,
+      cmdline,
+      transition_system,
+      properties,
+      message_handler);
   }
 }
 
