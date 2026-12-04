@@ -1,0 +1,10 @@
+CORE
+repeated_values1.v
+--random-traces --trace-steps 0 --traces 8 --random-seed 1
+^\*\*\* Trace 8$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+The two-bit values repeat across the traces. Constraints on them are added
+after earlier solver calls.

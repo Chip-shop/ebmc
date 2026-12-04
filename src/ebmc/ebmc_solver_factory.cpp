@@ -49,6 +49,13 @@ make_ebmc_sat_solver(const cmdlinet &cmdline, message_handlert &message_handler)
 #endif
   }
 
+  if(cmdline.isset("random-traces"))
+  {
+    // Each trace adds new constraints after a solver call. MiniSAT's
+    // simplifier may have eliminated variables that these use.
+    return std::make_unique<satcheck_minisat_no_simplifiert>(message_handler);
+  }
+
   return std::make_unique<satcheck_minisat_simplifiert>(message_handler);
 }
 
