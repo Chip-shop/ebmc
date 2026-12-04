@@ -168,6 +168,12 @@ ebmc_solver_factoryt ebmc_solver_factory(const cmdlinet &cmdline)
           if(smt2_solver == smt2_convt::solvert::Z3)
             dec->use_FPA_theory = true;
 
+          // The Bitwuzla command line rejects check-sat-assuming unless
+          // incremental solving is enabled. Each solver call runs on a new
+          // file, so the assumptions can be asserted instead.
+          if(smt2_solver == smt2_convt::solvert::BITWUZLA)
+            dec->use_check_sat_assuming = false;
+
           return ebmc_solvert{std::move(dec)};
         }
       };
