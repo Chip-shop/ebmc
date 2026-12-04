@@ -553,24 +553,46 @@ find_symbols_sett random_tracest::constraint_symbols(
   for(const auto &input : inputs)
     input_names.insert(input.identifier());
 
+  const auto is_input = [&](const exprt &expr)
+  {
+    return expr.id() == ID_symbol &&
+           input_names.count(to_symbol_expr(expr).identifier()) != 0;
+  };
+
+  // The COI driver filter does not apply to INIT definitions. Keep direct
+  // input definitions as seeds without seeding inputs that only appear on
+  // the right-hand side of an initial-state assignment.
+  auto constraint_seeds = seeds;
+  std::vector<const exprt *> initial{&transition_system.trans_expr.init()};
+  while(!initial.empty())
+  {
+    const auto &constraint = *initial.back();
+    initial.pop_back();
+    if(constraint.id() == ID_and)
+    {
+      for(const auto &operand : constraint.operands())
+        initial.push_back(&operand);
+    }
+    else if(
+      constraint.id() == ID_equal && is_input(to_equal_expr(constraint).lhs()))
+    {
+      constraint_seeds.push_back(to_equal_expr(constraint).lhs());
+    }
+  }
+
   // Retain hard relations and their dependencies, including definitions
   // of wires used in --reset. A direct definition of an input is itself
   // a constraint on random sampling. Ordinary uses of inputs to compute
   // wires or next-state values do not make those inputs constrained.
   const auto cone = cone_of_influence(
     transition_system.trans_expr,
-    seeds,
+    constraint_seeds,
     {},
-    [&](const equal_exprt &driver)
-    {
-      return driver.lhs().id() != ID_symbol ||
-             input_names.count(to_symbol_expr(driver.lhs()).identifier()) == 0;
-    });
+    [&](const equal_exprt &driver) { return !is_input(driver.lhs()); });
 
-  auto constrained =
-    find_symbol_identifiers(transition_system.trans_expr.init());
+  find_symbols_sett constrained;
   find_type_and_expr_symbols(cone.trans, constrained, {ID_next_symbol});
-  for(const auto &seed : seeds)
+  for(const auto &seed : constraint_seeds)
     find_symbols(seed, constrained);
   return constrained;
 }
@@ -717,10 +739,12 @@ void random_tracest::operator()(
     properties, number_of_timeframes, solver, message.get_message_handler());
   const auto constrained = constraint_symbols(inputs, seeds);
   const auto unrestricted_inputs = remove_constrained(inputs, constrained);
-  auto unconstrained_state_variables = remove_constrained(
-    state_variables,
-    seeds.empty() ? find_symbol_identifiers(transition_system.trans_expr.init())
-                  : constrained);
+  auto constrained_initial =
+    find_symbol_identifiers(transition_system.trans_expr.init());
+  if(!seeds.empty())
+    constrained_initial.insert(constrained.begin(), constrained.end());
+  auto unconstrained_state_variables =
+    remove_constrained(state_variables, constrained_initial);
 
   // Initial arrays remain solver-chosen. They need no random sampling handle.
   unconstrained_state_variables.erase(
