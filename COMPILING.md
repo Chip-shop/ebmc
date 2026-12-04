@@ -34,6 +34,26 @@ Compiling
    ```
    This also builds the CBMC submodule. The binary will be in src/ebmc/ebmc.
 
+### Optional SAT backends
+
+Build CaDiCaL in a separate directory so that its `build/libcadical.a` is
+available. From the EBMC repository root, build with both MiniSAT and CaDiCaL:
+
+    make -C src MINISAT2="$PWD/lib/cbmc/minisat-2.2.1" CADICAL=/path/to/cadical
+
+For a solver implementing the IPASIR C interface, give Make the directory
+containing `ipasir.h` and the compiled solver library:
+
+    make -C src MINISAT2="$PWD/lib/cbmc/minisat-2.2.1" \
+      IPASIR=/path/to/solver/include LIBS=/path/to/solver/libsolver.a
+
+CaDiCaL provides IPASIR through its `src` directory and the same static
+library. Use a clean build directory when changing solver configuration.
+Select the linked backend with `--minisat`, `--cadical`, or `--ipasir`
+for word-level BMC, k-induction, random traces, and AIG BMC. MiniSAT is
+the default. New IC3 uses its bundled MiniSAT for the search. An alternate
+SAT backend can still be used when EBMC checks a witness after the search.
+
 ### Optional goto-vv compiler
 
 Build slang v11.0 and the goto-vv executable with a C++20 compiler and CMake:

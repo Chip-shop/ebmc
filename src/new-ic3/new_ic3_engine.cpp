@@ -188,6 +188,9 @@ property_checker_resultt new_ic3_engine(
   if(!properties.has_unfinished_property())
     return property_checker_resultt{properties};
 
+  if(cmdline.isset("cadical") || cmdline.isset("ipasir"))
+    message.status() << "New IC3 uses MiniSAT for its search" << messaget::eom;
+
   if(cmdline.isset("liveness-to-safety"))
     liveness_to_safety(transition_system, properties);
 

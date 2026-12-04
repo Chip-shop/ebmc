@@ -57,6 +57,11 @@ public:
 using ebmc_solver_factoryt =
   std::function<ebmc_solvert(const namespacet &, message_handlert &)>;
 
+class cnft;
+
+std::unique_ptr<cnft>
+make_ebmc_sat_solver(const cmdlinet &, message_handlert &);
+
 ebmc_solver_factoryt ebmc_solver_factory(const cmdlinet &);
 
 #endif // EBMC_SOLVER_FACTORY_H

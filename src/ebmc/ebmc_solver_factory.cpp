@@ -12,6 +12,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <solvers/prop/prop.h>
 #include <solvers/sat/satcheck.h>
 #include <solvers/sat/satcheck_cadical.h>
+#include <solvers/sat/satcheck_ipasir.h>
 #include <solvers/sat/satcheck_minisat2.h>
 #include <solvers/smt2/smt2_dec.h>
 
@@ -21,6 +22,35 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include <fstream>
 #include <iostream>
+
+std::unique_ptr<cnft>
+make_ebmc_sat_solver(const cmdlinet &cmdline, message_handlert &message_handler)
+{
+  const bool cadical = cmdline.isset("cadical");
+  const bool ipasir = cmdline.isset("ipasir");
+  if((cadical && ipasir) || ((cadical || ipasir) && cmdline.isset("minisat")))
+    throw ebmc_errort() << "select only one SAT backend";
+
+  if(cadical)
+  {
+#ifdef SATCHECK_CADICAL
+    return std::make_unique<satcheck_cadical_preprocessingt>(message_handler);
+#else
+    throw ebmc_errort() << "support for Cadical not configured";
+#endif
+  }
+
+  if(ipasir)
+  {
+#ifdef SATCHECK_IPASIR
+    return std::make_unique<satcheck_ipasirt>(message_handler);
+#else
+    throw ebmc_errort() << "support for IPASIR not configured";
+#endif
+  }
+
+  return std::make_unique<satcheck_minisat_simplifiert>(message_handler);
+}
 
 ebmc_solver_factoryt ebmc_solver_factory(const cmdlinet &cmdline)
 {
@@ -140,22 +170,7 @@ ebmc_solver_factoryt ebmc_solver_factory(const cmdlinet &cmdline)
     // the 'default' solver
     return [&cmdline](const namespacet &ns, message_handlert &message_handler)
     {
-      std::unique_ptr<propt> sat_solver;
-
-      if(cmdline.isset("cadical"))
-      {
-#ifdef SATCHECK_CADICAL
-        sat_solver = std::unique_ptr<propt>(
-          new satcheck_cadical_preprocessingt{message_handler});
-#else
-        throw ebmc_errort() << "support for Cadical not configured";
-#endif
-      }
-      else
-      {
-        sat_solver = std::unique_ptr<propt>(
-          new satcheck_minisat_simplifiert{message_handler});
-      }
+      auto sat_solver = make_ebmc_sat_solver(cmdline, message_handler);
 
       messaget message(message_handler);
       message.status() << "Using " << sat_solver->solver_text()
