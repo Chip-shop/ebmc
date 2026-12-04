@@ -1,0 +1,8 @@
+CORE
+assumed_frames.sv
+--random-traces --trace-assumptions --trace-steps 0 -D UNBOUNDED
+Cannot sample with assumption main\.eventually_ready: assumption requires lasso semantics
+^EXIT=6$
+^SIGNAL=0$
+--
+^\*\*\* Trace

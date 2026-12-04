@@ -1,0 +1,13 @@
+CORE
+assumed_frames.sv
+--random-traces --trace-assumptions --traces 4 --trace-steps 2 --numbered-trace --reset main.rst --property main.selected
+^main\.req@0 = 1$
+^main\.gnt@0 = 0$
+^main\.req@1 = 1$
+^main\.gnt@1 = 1$
+^main\.req@2 = 1$
+^main\.gnt@2 = 0$
+^Random traces: 4 SAT, 0 UNSAT \(4 attempts\)$
+^EXIT=0$
+^SIGNAL=0$
+--

@@ -50,7 +50,7 @@ public:
         "(compute-ct)(dot-netlist)(smv-netlist)(smv-word-level)"
         "(vcd):"
         "(random-traces)(trace-steps):(random-seed):(traces):"
-        "(random-trace)(random-waveform)"
+        "(random-trace)(random-waveform)(trace-assumptions)"
         "(bmc-with-assumptions)"
         "(coi)"
         "(liveness-to-safety)(buechi)"

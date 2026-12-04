@@ -178,6 +178,12 @@ int ebmc_parse_optionst::doit()
   {
     expand_command_files(cmdline);
     if(
+      cmdline.isset("trace-assumptions") && !cmdline.isset("random-traces") &&
+      !cmdline.isset("random-trace") && !cmdline.isset("random-waveform"))
+      throw ebmc_errort()
+        << "--trace-assumptions requires random trace generation";
+
+    if(
       cmdline.isset("undriven-report") || cmdline.isset("btor2") ||
       cmdline.isset("aiger"))
       ui_message_handler.set_verbosity(messaget::M_WARNING);
@@ -570,6 +576,7 @@ void ebmc_parse_optionst::help()
     " {y--random-waveform}           \t generate a random trace and show it in horizontal form\n"
     "    {y--random-seed} {unumber}  \t use the given random seed\n"
     "    {y--trace-steps} {unumber}  \t set the number of random transitions (default: 10 steps)\n"
+    " {y--trace-assumptions}         \t enforce model assumptions within random trace frames\n"
     " {y--ranking-function} {uf}     \t prove a liveness property using given ranking funnction (experimental)\n"
     "    {y--property} {uid}         \t the liveness property to prove\n"
     " {y--neural-liveness}           \t check liveness properties using neural "

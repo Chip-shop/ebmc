@@ -980,6 +980,24 @@ static obligationst property_obligations_rec(
   }
 }
 
+static bool nnf_may_use_lasso(const exprt &property_expr)
+{
+  return has_subexpr(
+    property_expr,
+    [](const exprt &expr)
+    {
+      return expr.id() == ID_F || expr.id() == ID_AF ||
+             expr.id() == ID_sva_s_eventually || expr.id() == ID_sva_s_until ||
+             expr.id() == ID_sva_s_until_with || expr.id() == ID_U ||
+             expr.id() == ID_strong_R;
+    });
+}
+
+bool bmc_may_use_lasso(const exprt &property_expr)
+{
+  return nnf_may_use_lasso(property_nnf(property_expr));
+}
+
 /*******************************************************************\
 
 Function: property_obligations_lasso
@@ -998,16 +1016,7 @@ obligationst property_obligations_lasso(
 {
   PRECONDITION(no_timeframes >= 1);
 
-  auto uses_lasso_pred = [](const exprt &expr)
-  {
-    return expr.id() == ID_F || expr.id() == ID_AF ||
-           expr.id() == ID_sva_s_eventually || expr.id() == ID_sva_s_until ||
-           expr.id() == ID_sva_s_until_with || expr.id() == ID_U ||
-           expr.id() == ID_strong_R;
-  };
-
-  // Does the property use a lasso? This assumes NNF.
-  if(!has_subexpr(property_expr, uses_lasso_pred))
+  if(!nnf_may_use_lasso(property_expr))
     return {};
 
   obligationst obligations;

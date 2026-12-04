@@ -1,0 +1,13 @@
+CORE
+reset_schedule.sv
+--random-traces --traces 4 --trace-steps 2 --numbered-trace --reset main.reset_alias
+^\*\*\* Trace 1$
+^main\.rst@0 = 1$
+^main\.rst@1 = 0$
+^main\.q@1 = 4'b1010$
+^main\.q@2 = 4'b1111$
+^\*\*\* Trace 4$
+^main\.q@2 = 4'b0100$
+^EXIT=0$
+^SIGNAL=0$
+--

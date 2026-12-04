@@ -1,0 +1,10 @@
+CORE
+mixed_attempts.sv
+--random-traces --traces 12 --trace-steps 1 --random-seed 0 --reset !main.q
+^\*\*\* Trace 1$
+^\*\*\* Trace 6$
+^Random traces: 6 SAT, 6 UNSAT \(12 attempts\)$
+^EXIT=0$
+^SIGNAL=0$
+--
+^\*\*\* Trace 7$
