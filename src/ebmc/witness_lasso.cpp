@@ -34,6 +34,7 @@
 #include <set>
 #include <stdexcept>
 #include <unordered_set>
+#include <vector>
 
 #ifndef _WIN32
 #  include <sys/resource.h>
@@ -42,6 +43,18 @@
 namespace
 {
 constexpr std::uint64_t mib = 1024 * 1024;
+
+/// The stable status line for tools when certification makes a property
+/// INCONCLUSIVE (see witness_lasso.h). The English line is unchanged.
+void report_inconclusive(
+  const irep_idt &property,
+  const char *tag,
+  message_handlert &messages)
+{
+  messaget{messages}.status()
+    << property << ": witness-certification: inconclusive reason=" << tag
+    << messaget::eom;
+}
 
 std::optional<std::uint64_t> witness_memory_budget(const cmdlinet &cmdline)
 {
@@ -739,7 +752,8 @@ void split_state_muxes(exprt &trans)
   }
 }
 
-void certify(
+/// Returns the reason tag if the property becomes INCONCLUSIVE.
+const char *certify(
   const transition_systemt &system,
   const transt &trans,
   const namespacet &trace_ns,
@@ -770,7 +784,8 @@ void certify(
         << ": original BMC horizon or property cannot be certified"
         << messaget::eom;
       property.inconclusive();
-      return;
+      return *bmc_bound > end ? "horizon-beyond-budget"
+                              : "property-unsupported";
     }
     obligations = ::property(
       property.normalized_expr,
@@ -865,14 +880,14 @@ void certify(
     message.status() << property.name << ": no witness loop within " << end
                      << " transitions" << messaget::eom;
     property.inconclusive();
-    return;
+    return "no-witness-loop";
   case decision_proceduret::resultt::D_ERROR:
     message.status() << property.name
                      << ": witness lasso solver did not complete within the "
                         "certification resource limits"
                      << messaget::eom;
     property.inconclusive();
-    return;
+    return "lasso-solver-error";
   case decision_proceduret::resultt::D_SATISFIABLE:
     break;
   }
@@ -902,12 +917,13 @@ void certify(
         message.status() << property.name << ": witness loop " << start
                          << " -> " << end << " (equal endpoints), bad frame "
                          << *bad << messaget::eom;
-        return;
+        return nullptr;
       }
       break;
     }
 
   property.failure("solver did not return the witness loop or bad frame");
+  return nullptr;
 }
 
 bool needs_lasso(const ebmc_propertiest::propertyt &p)
@@ -925,7 +941,8 @@ void certify_pending_lassos(
   std::size_t budget,
   std::optional<std::size_t> bmc_bound,
   message_handlert &messages,
-  const witness_lasso_observert &observe_lasso)
+  const witness_lasso_observert &observe_lasso,
+  std::vector<const char *> &tags)
 {
   using certificate = property_checker_resultt::propertyt::witness_certificatet;
   // The candidate engine has finished. Instrument the certification model
@@ -943,12 +960,17 @@ void certify_pending_lassos(
       (p.witness_certificate != certificate::NONE ||
        !(p.is_exists_path() ? p.is_proved() : p.is_refuted())))
       p.normalized_expr = true_exprt();
+  // The first reason the active assumptions cannot be used.
+  const char *assumption_tag = nullptr;
   bool compiled = true;
   for(const auto &p : batch.properties)
     if(
       !p.is_disabled() && p.is_assumption() && p.normalized_expr.is_true() &&
       has_temporal_operator(to_unary_expr(p.original_expr).op()))
+    {
       compiled = false; // fairness erased by a liveness-to-safety transform
+      assumption_tag = "assumption-erased";
+    }
 
   try
   {
@@ -959,6 +981,8 @@ void certify_pending_lassos(
   {
     messaget{messages}.warning() << error.what() << messaget::eom;
     compiled = false;
+    if(!assumption_tag)
+      assumption_tag = "assumption-lowering-failed";
   }
   std::vector<const ebmc_propertiest::propertyt *> assumptions;
   bool supported_assumptions = compiled;
@@ -968,7 +992,11 @@ void certify_pending_lassos(
       if(p.is_assumed() && invariant(p.normalized_expr))
         assumptions.push_back(&p);
       else
+      {
         supported_assumptions = false;
+        if(!assumption_tag)
+          assumption_tag = "assumption-not-invariant";
+      }
     }
 
   // Keep the primary engine's transition system and solver selection intact.
@@ -978,8 +1006,12 @@ void certify_pending_lassos(
   if(solver_options.isset("cvc5"))
     split_state_muxes(trans.trans());
 
+  // TAGS has one entry per property, allocated by the caller, so that
+  // recording a reason does not allocate.
+  auto tag = tags.begin();
   for(auto &p : batch.properties)
   {
+    auto &property_tag = *tag++;
     // An engine can mark an earlier finite refutation inconclusive after
     // encountering an unsupported assumption. Do not export that prefix.
     if(p.is_inconclusive())
@@ -1005,10 +1037,12 @@ void certify_pending_lassos(
         << p.name << ": witness loop requires invariant monitor predicates"
         << messaget::eom;
       p.inconclusive();
+      property_tag =
+        supported_assumptions ? "property-unsupported" : assumption_tag;
       continue;
     }
 
-    certify(
+    property_tag = certify(
       system,
       trans,
       namespacet{original_system.symbol_table},
@@ -1142,12 +1176,14 @@ void certify_property_witnesses(
         }
         // A COI witness is a projection. Establish a reachable full-model
         // bad prefix before relying on totality; do the same for traceless IC3.
+        std::optional<std::size_t> searched;
         if(
           cmdline.isset("coi") || !bad ||
           (!bmc_bound && !invariant(p.normalized_expr)))
         {
           const auto depth = bmc_bound.value_or(std::min(
             *budget, bad.value_or(p.witness_depth_hint.value_or(*budget))));
+          searched = depth;
           const namespacet ns{original_system.symbol_table};
           auto backend = ebmc_solver_factory(solver_options)(ns, messages);
           auto &solver = backend.decision_procedure();
@@ -1178,6 +1214,23 @@ void certify_property_witnesses(
         }
         if(!bad || (bmc_bound && *bad > *bmc_bound))
         {
+          messaget message{messages};
+          if(!bad)
+          {
+            auto &status = message.status();
+            status << p.name << ": no full-model bad prefix was established";
+            if(searched)
+              status << " within " << *searched << " transitions";
+            status << messaget::eom;
+            report_inconclusive(p.name, "no-full-model-prefix", messages);
+          }
+          else
+          {
+            message.status()
+              << p.name << ": bad frame " << *bad << " is beyond the BMC bound "
+              << *bmc_bound << messaget::eom;
+            report_inconclusive(p.name, "prefix-beyond-bound", messages);
+          }
           p.witness_trace.reset();
           p.inconclusive();
           continue;
@@ -1198,8 +1251,22 @@ void certify_property_witnesses(
 
   const auto memory_budget = witness_memory_budget(cmdline);
   const char *reason = "could not start under its address-space limit";
+  const char *tag = "lasso-memory-unavailable";
+  // One reason tag per property, allocated before any address-space limit.
+  // They are reported after the limit is restored, for the properties that
+  // are INCONCLUSIVE in the end, so each gets one tag for its final result.
+  std::vector<const char *> tags;
+  const auto report_tags = [&]
+  {
+    auto property_tag = tags.begin();
+    for(const auto &p : result.properties)
+      if(const char *t = *property_tag++; t && p.is_inconclusive())
+        report_inconclusive(p.name, t, messages);
+  };
+  bool certified = false;
   try
   {
+    tags.resize(result.properties.size(), nullptr);
     std::optional<lasso_memory_limitt> memory;
     if(memory_budget)
       memory.emplace(*memory_budget);
@@ -1212,8 +1279,9 @@ void certify_property_witnesses(
         *budget,
         bmc_bound,
         messages,
-        observe_lasso);
-      return;
+        observe_lasso,
+        tags);
+      certified = true;
     }
   }
   catch(const std::bad_alloc &)
@@ -1221,18 +1289,39 @@ void certify_property_witnesses(
     // Report after restoring the caller's address-space limit.
     reason =
       memory_budget ? "exhausted its memory budget" : "ran out of memory";
+    tag = memory_budget ? "lasso-memory-exhausted" : "lasso-out-of-memory";
   }
   catch(const std::length_error &)
   {
     // A requested horizon can exceed the size of a solver container.
     reason = "exceeded the solver's representable size";
+    tag = "lasso-size-exceeded";
   }
+  if(certified)
+  {
+    // The address-space limit has been restored.
+    report_tags();
+    return;
+  }
+  // Without the tag store, report the resource tag directly.
+  const bool stored = tags.size() == result.properties.size();
+  auto property_tag = tags.begin();
   for(auto &p : result.properties)
+  {
     if(needs_lasso(p))
     {
       p.witness_trace.reset();
       p.inconclusive();
       messaget{messages}.status()
         << p.name << ": witness lasso " << reason << messaget::eom;
+      if(stored)
+        *property_tag = tag;
+      else
+        report_inconclusive(p.name, tag, messages);
     }
+    if(stored)
+      ++property_tag;
+  }
+  if(stored)
+    report_tags();
 }

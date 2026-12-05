@@ -2,6 +2,7 @@ CORE buechi
 tail.sv
 --buechi --k-induction --bound 4 --property tail.unreachable --witness-lasso 10 --trace
 tail\.unreachable: no witness loop within 10 transitions
+^tail\.unreachable: witness-certification: inconclusive reason=no-witness-loop$
 ^\[tail\.unreachable\].*: INCONCLUSIVE$
 ^EXIT=10$
 ^SIGNAL=0$
