@@ -4,6 +4,7 @@
 #include <util/expr_util.h>
 #include <util/simplify_expr.h>
 
+#include <solvers/smt2/smt2_dec.h>
 #include <temporal-logic/nnf.h>
 #include <trans-word-level/cone_of_influence.h>
 #include <trans-word-level/instantiate_word_level.h>
@@ -762,6 +763,7 @@ const char *certify(
   std::size_t end,
   std::optional<std::size_t> bmc_bound,
   const ebmc_solver_factoryt &factory,
+  bool memory_budget,
   message_handlert &messages,
   const witness_lasso_observert &observe_lasso)
 {
@@ -882,12 +884,18 @@ const char *certify(
     property.inconclusive();
     return "no-witness-loop";
   case decision_proceduret::resultt::D_ERROR:
+  {
     message.status() << property.name
                      << ": witness lasso solver did not complete within the "
                         "certification resource limits"
                      << messaget::eom;
     property.inconclusive();
+    // An SMT2 solver reports a failed allocation for the query as D_ERROR.
+    const auto *smt2 = dynamic_cast<const smt2_dect *>(&solver);
+    if(smt2 && smt2->query_out_of_memory())
+      return memory_budget ? "lasso-memory-exhausted" : "lasso-out-of-memory";
     return "lasso-solver-error";
+  }
   case decision_proceduret::resultt::D_SATISFIABLE:
     break;
   }
@@ -1051,6 +1059,7 @@ void certify_pending_lassos(
       budget,
       horizon,
       ebmc_solver_factory(solver_options),
+      solver_options.isset("witness-lasso-memory"),
       messages,
       observe_lasso);
   }
