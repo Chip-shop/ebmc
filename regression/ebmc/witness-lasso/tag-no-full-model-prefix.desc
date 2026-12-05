@@ -1,0 +1,13 @@
+CORE
+deep.sv
+--new-ic3 --coi --property main.deep
+^main\.deep: no full-model bad prefix was established within 48 transitions$
+^main\.deep: witness-certification: inconclusive reason=no-full-model-prefix$
+^\[main\.deep\].*: INCONCLUSIVE$
+^EXIT=10$
+^SIGNAL=0$
+--
+certifying witness loop
+--
+IC3 refutes the property at frame 60. The full-model prefix is searched only
+within the default budget of 48 transitions.

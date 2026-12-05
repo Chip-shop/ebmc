@@ -7,4 +7,5 @@ total-prefix-past.sv
 ^SIGNAL=0$
 --
 certifying witness loop
+witness-certification:
 --

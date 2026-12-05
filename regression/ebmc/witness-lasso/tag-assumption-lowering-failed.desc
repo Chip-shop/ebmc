@@ -1,0 +1,12 @@
+CORE
+fair.sv
+--bound 3
+^main\.p: witness loop requires invariant monitor predicates$
+^main\.p: witness-certification: inconclusive reason=assumption-lowering-failed$
+^\[main\.p\].*: INCONCLUSIVE$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+The liveness assumption has no safety monitor. Lowering it fails with or
+without Spot on PATH.

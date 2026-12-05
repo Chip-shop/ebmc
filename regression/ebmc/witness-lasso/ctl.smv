@@ -1,0 +1,13 @@
+MODULE main
+VAR
+  x : boolean;
+  c : 0..3;
+ASSIGN
+  init(x) := FALSE;
+  next(x) := FALSE;
+  init(c) := 0;
+  next(c) := case c < 3 : c + 1; TRUE : 3; esac;
+-- Branching (EF): BMC cannot encode it, so there is no lasso horizon.
+SPEC AG EF x
+-- An invariant with a lasso at c = 3.
+SPEC AG c != 3

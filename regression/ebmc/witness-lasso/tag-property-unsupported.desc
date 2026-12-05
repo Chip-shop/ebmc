@@ -1,0 +1,15 @@
+CORE
+ctl.smv
+--bdd --witness-lasso 4
+^spec1: witness loop requires invariant monitor predicates$
+^spec1: witness-certification: inconclusive reason=property-unsupported$
+^spec2: witness loop 3 -> 4 \(equal endpoints\), bad frame 3$
+^\[spec1\] AG EF x: INCONCLUSIVE$
+^\[spec2\] AG c != 3: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^spec2: witness-certification:
+--
+spec1 is branching, so there is no lasso horizon for it. spec2 is certified
+and gets no tag.
