@@ -73,8 +73,12 @@ property_checker_resultt property_checker(
 ///                             the certification resource limits
 /// lasso-memory-unavailable    witness lasso could not start under its
 ///                             address-space limit
-/// lasso-memory-exhausted      witness lasso exhausted its memory budget
-/// lasso-out-of-memory         witness lasso ran out of memory
+/// lasso-memory-exhausted      witness lasso exhausted its memory budget;
+///                             or the solver line above, if an SMT2 query
+///                             ran out of memory under --witness-lasso-memory
+/// lasso-out-of-memory         witness lasso ran out of memory; or the
+///                             solver line, if an SMT2 query ran out of
+///                             memory without that option
 /// lasso-size-exceeded         witness lasso exceeded the solver's
 ///                             representable size
 void certify_property_witnesses(
