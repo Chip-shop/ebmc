@@ -67,6 +67,11 @@ std::optional<transition_systemt> ebmc_languagest::transition_system()
   }
 
   bool have_smv = ext_used("smv");
+
+  // Cutpoints are implemented for Verilog models only.
+  if(cmdline.isset("cutpoint") && !ext_used("v") && !ext_used("sv"))
+    throw ebmc_errort{}.with_exit_code(2)
+      << "--cutpoint requires a Verilog or goto-vv model";
   bool have_verilog = ext_used("v") || ext_used("sv");
 
 #ifndef _MSC_VER

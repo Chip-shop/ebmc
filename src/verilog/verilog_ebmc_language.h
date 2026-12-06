@@ -21,6 +21,9 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <filesystem>
 #include <iosfwd>
 #include <map>
+#include <optional>
+#include <string>
+#include <vector>
 
 class symbol_tablet;
 class verilog_macro_tablet;
@@ -98,6 +101,13 @@ protected:
     const verilog_undriven_reportert &);
 
   void create_reset_logic(const std::string &, transition_systemt &);
+
+  /// --cutpoint: cut the given nets. The signals of the effective reset
+  /// expression (if any) and the given identifiers are protected.
+  void apply_cutpoint_options(
+    transition_systemt &,
+    const std::optional<std::string> &reset,
+    const std::vector<irep_idt> &protected_identifiers);
 };
 
 #endif // EBMC_VERILOG_LANGUAGE_H

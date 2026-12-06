@@ -1,0 +1,9 @@
+CORE
+pipeline.sv
+--top pipe --reset pipe.rst --bound 5 --cutpoint m
+^Cutpoint: pipe\.m:8 net$
+^\[pipe\.p_hi\] .*: REFUTED$
+^\[pipe\.p_mask\] .*: PROVED up to bound 5$
+^EXIT=10$
+^SIGNAL=0$
+--

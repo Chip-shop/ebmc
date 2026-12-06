@@ -618,6 +618,7 @@ void ebmc_parse_optionst::help()
     " {y+libfile+}{ufile}            \t library file (modules are not top-level)\n"
     " {y--systemverilog}             \t force SystemVerilog instead of Verilog\n"
     " {y--reset} {uexpr}             \t set up module reset\n"
+    " {y--cutpoint} {unet}           \t replace the net's driver by a fresh input in every frame\n"
     " {y--ignore-initial}            \t disregard initial blocks\n"
     " {y--initial-zero}              \t initialize variables with zero\n"
     " {y--allow-constant-oob-read}   \t warn on native constant out-of-range packed reads\n"

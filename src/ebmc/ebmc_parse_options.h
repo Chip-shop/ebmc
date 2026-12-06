@@ -61,7 +61,8 @@ public:
         "y:(libdir):(libext):"
         "(preprocess)(systemverilog)(vl2smv-extensions)"
         "(warn-implicit-nets)(allow-constant-oob-read)"
-        "(undriven):(undriven-report)",
+        "(undriven):(undriven-report)"
+        "(cutpoint):",
         argc,
         argv,
         std::string("EBMC ") + EBMC_VERSION),
