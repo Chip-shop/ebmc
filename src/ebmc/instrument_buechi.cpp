@@ -165,10 +165,13 @@ void instrument_buechi(
     {
       namespacet ns(transition_system.symbol_table);
       const auto property_symbol = ns.lookup(property.identifier);
-      // This monitor implements the regular assertion directly and avoids
+      // This monitor implements the regular property directly and avoids
       // expanding the SERE in Spot, independently of the checking engine.
+      // Its next state is a total function of the current sample, so it
+      // never restricts the design. An assumption enforces its invariant,
+      // which is false exactly after a prefix that violates the property.
       if(
-        !assumed && !uses_local && !property.is_exists_path() &&
+        !uses_local && !property.is_exists_path() &&
         instrument_regular_sequence(
           transition_system, property, property_symbol))
       {

@@ -1,0 +1,10 @@
+CORE
+regular_sequence_monitor_assumed.sv
+--new-ic3
+^\[main\.A\] .*: ASSUMED$
+^\[main\.p_due\] .*: PROVED$
+^\[main\.p_reset\] .*: REFUTED$
+^\[main\.p_gap\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--

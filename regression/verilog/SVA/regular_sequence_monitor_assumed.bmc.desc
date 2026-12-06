@@ -1,0 +1,10 @@
+CORE buechi
+regular_sequence_monitor_assumed.sv
+--buechi --bound 6
+^\[main\.A\] .*: ASSUMED$
+^\[main\.p_due\] .*: PROVED up to bound 6$
+^\[main\.p_reset\] .*: REFUTED$
+^\[main\.p_gap\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
