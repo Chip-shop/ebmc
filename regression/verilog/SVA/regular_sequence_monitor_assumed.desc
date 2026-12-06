@@ -1,0 +1,14 @@
+CORE
+regular_sequence_monitor_assumed.sv
+--k-induction --bound 6 --verbosity 10
+^Using a functional regular sequence monitor$
+^\[main\.A\] .*: ASSUMED$
+^\[main\.p_due\] .*: PROVED$
+^\[main\.p_reset\] .*: REFUTED$
+^\[main\.p_gap\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^ltl2tgba property:
+--
+The assumption is lowered by the functional monitor, not by Spot.
