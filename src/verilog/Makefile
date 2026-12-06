@@ -1,4 +1,5 @@
 SRC = aval_bval_encoding.cpp \
+      cutpoints.cpp \
       vv_object.cpp \
       convert_literals.cpp \
       expr2verilog.cpp \

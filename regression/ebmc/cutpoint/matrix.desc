@@ -1,0 +1,8 @@
+CORE
+matrix.sv
+--top matrix --bound 1 --cutpoint m
+^Cutpoint: matrix\.m:96 net$
+^\[matrix\.p_zero\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
