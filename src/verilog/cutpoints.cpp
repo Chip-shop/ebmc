@@ -619,6 +619,8 @@ std::vector<cutpointt> apply_cutpoints(
     symbolt &symbol = symbol_table.get_writeable_ref(entry.second.identifier);
     // a fresh value in every frame
     symbol.is_input = true;
+    // a cut port no longer has a binding
+    transition_system.verilog_bound_input_ports.erase(symbol.name);
     symbol.is_state_var = false;
     result.push_back(std::move(entry.second));
   }

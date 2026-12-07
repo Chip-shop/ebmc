@@ -15,6 +15,7 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include "next_symbol.h"
 
+#include <algorithm>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -33,11 +34,13 @@ public:
     const transt &_trans,
     const exprt::operandst &_seeds,
     const std::function<bool(const exprt &)> &_total_rhs,
-    const std::function<bool(const equal_exprt &)> &_removable_driver)
+    const std::function<bool(const equal_exprt &)> &_removable_driver,
+    bool _seed_connected)
     : trans(_trans),
       seeds(_seeds),
       total_rhs(_total_rhs),
-      removable_driver(_removable_driver)
+      removable_driver(_removable_driver),
+      seed_connected(_seed_connected)
   {
   }
 
@@ -48,6 +51,7 @@ protected:
   const exprt::operandst &seeds;
   const std::function<bool(const exprt &)> &total_rhs;
   const std::function<bool(const equal_exprt &)> &removable_driver;
+  const bool seed_connected;
 
   typedef std::unordered_set<irep_idt> symbol_sett;
 
@@ -106,7 +110,7 @@ protected:
   void classify(conjunctt &);
   void find_definitions();
   void demote_conflicting_definitions();
-  std::size_t demote_cyclic_definitions();
+  std::size_t demote_cyclic_definitions(std::vector<irep_idt> &variables);
   void demote(const irep_idt &variable);
   void compute_closure();
   exprt conjunction_of_kept(sectiont) const;
@@ -425,7 +429,8 @@ Function: cone_of_influencet::demote_cyclic_definitions
 
 \*******************************************************************/
 
-std::size_t cone_of_influencet::demote_cyclic_definitions()
+std::size_t cone_of_influencet::demote_cyclic_definitions(
+  std::vector<irep_idt> &cyclic_variables)
 {
   // one node per variable with a definition
   std::vector<irep_idt> variables;
@@ -504,7 +509,14 @@ std::size_t cone_of_influencet::demote_cyclic_definitions()
     auto &d = definitions[variable];
     count += d.invar.size() + d.init.size() + d.next.size();
     demote(variable);
+    cyclic_variables.push_back(variable);
   }
+
+  std::sort(
+    cyclic_variables.begin(),
+    cyclic_variables.end(),
+    [](const irep_idt &a, const irep_idt &b)
+    { return id2string(a) < id2string(b); });
 
   return count;
 }
@@ -542,16 +554,33 @@ void cone_of_influencet::compute_closure()
     add(next);
   }
 
-  // The general constraints are always kept,
-  // and the symbols they depend on are in the cone.
-  for(auto &conjunct : conjuncts)
+  // The general constraints are kept, and the symbols they depend on are
+  // in the cone. With seed_connected, a general constraint is kept once
+  // one of its symbols is in the cone.
+  std::unordered_map<irep_idt, std::vector<std::size_t>> general_by_symbol;
+  auto keep_general = [&add](conjunctt &conjunct)
   {
-    if(!conjunct.definitional)
+    conjunct.keep = true;
+    add(conjunct.current_symbols);
+    add(conjunct.next_symbols);
+  };
+
+  for(std::size_t i = 0; i < conjuncts.size(); i++)
+  {
+    auto &conjunct = conjuncts[i];
+    if(conjunct.definitional)
+      continue;
+    // a symbol-free constraint restricts every trace; keep it
+    if(
+      !seed_connected ||
+      (conjunct.current_symbols.empty() && conjunct.next_symbols.empty()))
     {
-      conjunct.keep = true;
-      add(conjunct.current_symbols);
-      add(conjunct.next_symbols);
+      keep_general(conjunct);
+      continue;
     }
+    for(auto *symbols : {&conjunct.current_symbols, &conjunct.next_symbols})
+      for(auto &symbol : *symbols)
+        general_by_symbol[symbol].push_back(i);
   }
 
   // Now compute the backwards closure over the definitions.
@@ -559,6 +588,14 @@ void cone_of_influencet::compute_closure()
   {
     auto variable = worklist.back();
     worklist.pop_back();
+
+    if(auto g_it = general_by_symbol.find(variable);
+       g_it != general_by_symbol.end())
+    {
+      for(auto index : g_it->second)
+        if(!conjuncts[index].keep)
+          keep_general(conjuncts[index]);
+    }
 
     auto d_it = definitions.find(variable);
     if(d_it == definitions.end())
@@ -622,7 +659,8 @@ cone_of_influence_resultt cone_of_influencet::operator()()
 
   find_definitions();
   demote_conflicting_definitions();
-  auto cyclic_definitions = demote_cyclic_definitions();
+  std::vector<irep_idt> cyclic_variables;
+  auto cyclic_definitions = demote_cyclic_definitions(cyclic_variables);
   compute_closure();
 
   cone_of_influence_resultt result{
@@ -636,6 +674,21 @@ cone_of_influence_resultt cone_of_influencet::operator()()
 
   auto &statistics = result.statistics;
   statistics.cyclic_definitions = cyclic_definitions;
+  {
+    // the demoted definitions keep their variable
+    std::unordered_set<irep_idt> cyclic(
+      cyclic_variables.begin(), cyclic_variables.end());
+    symbol_sett kept;
+    for(auto &conjunct : conjuncts)
+      if(cyclic.count(conjunct.variable) != 0 && conjunct.keep)
+      {
+        statistics.cyclic_definitions_kept++;
+        kept.insert(conjunct.variable);
+      }
+    for(auto &variable : cyclic_variables)
+      statistics.cyclic_variables.emplace_back(
+        variable, kept.count(variable) != 0);
+  }
 
   symbol_sett state_variables, state_variables_kept;
 
@@ -698,9 +751,11 @@ cone_of_influence_resultt cone_of_influence(
   const transt &trans,
   const exprt::operandst &seeds,
   const std::function<bool(const exprt &)> &total_rhs,
-  const std::function<bool(const equal_exprt &)> &removable_driver)
+  const std::function<bool(const equal_exprt &)> &removable_driver,
+  bool seed_connected)
 {
-  return cone_of_influencet{trans, seeds, total_rhs, removable_driver}();
+  return cone_of_influencet{
+    trans, seeds, total_rhs, removable_driver, seed_connected}();
 }
 
 /*******************************************************************\
@@ -731,8 +786,14 @@ void cone_of_influence_resultt::report(messaget &message) const
 
   if(s.cyclic_definitions != 0)
   {
-    message.statistics() << "Cone of influence: " << s.cyclic_definitions
-                         << " definitions are cyclic and were kept"
-                         << messaget::eom;
+    if(s.cyclic_definitions_kept == s.cyclic_definitions)
+      message.statistics() << "Cone of influence: " << s.cyclic_definitions
+                           << " definitions are cyclic and were kept"
+                           << messaget::eom;
+    else
+      message.statistics()
+        << "Cone of influence: " << s.cyclic_definitions
+        << " definitions are cyclic, " << s.cyclic_definitions_kept
+        << " of them were kept" << messaget::eom;
   }
 }

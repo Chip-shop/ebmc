@@ -41,9 +41,11 @@ public:
     const transition_systemt &_transition_system,
     ebmc_propertiest &_properties,
     const ebmc_solver_factoryt &_solver_factory,
-    message_handlert &_message_handler)
+    message_handlert &_message_handler,
+    bool _coi_seed)
     : k(_k),
       cone_of_influence(_cone_of_influence),
+      coi_seed(_coi_seed),
       transition_system(_transition_system),
       properties(_properties),
       solver_factory(_solver_factory),
@@ -65,6 +67,7 @@ public:
 protected:
   const std::size_t k;
   const bool cone_of_influence;
+  const bool coi_seed;
   const transition_systemt &transition_system;
   ebmc_propertiest &properties;
   const ebmc_solver_factoryt &solver_factory;
@@ -105,7 +108,8 @@ property_checker_resultt k_induction(
   const transition_systemt &transition_system,
   const ebmc_propertiest &properties,
   const ebmc_solver_factoryt &solver_factory,
-  message_handlert &message_handler)
+  message_handlert &message_handler,
+  bool coi_seed)
 {
   // copy
   auto properties_copy = properties;
@@ -132,7 +136,8 @@ property_checker_resultt k_induction(
     transition_system,
     properties_copy,
     solver_factory,
-    message_handler)();
+    message_handler,
+    coi_seed)();
 
   return property_checker_resultt{properties_copy};
 }
@@ -178,13 +183,15 @@ property_checker_resultt k_induction(
 
   auto solver_factory = ebmc_solver_factory(cmdline);
 
+  const bool coi_seed = cmdline.isset("coi-seed");
   return k_induction(
     k,
-    cmdline.isset("coi"),
+    cmdline.isset("coi") || coi_seed,
     transition_system,
     properties,
     solver_factory,
-    message_handler);
+    message_handler,
+    coi_seed);
 }
 
 /*******************************************************************\
@@ -269,7 +276,8 @@ void k_inductiont::induction_base()
     transition_system,
     properties,
     solver_factory,
-    message.get_message_handler());
+    message.get_message_handler(),
+    coi_seed);
 
   properties.properties = std::move(result.properties);
 }
@@ -326,8 +334,8 @@ void k_inductiont::induction_step()
         if(property.is_assumed())
           seeds.push_back(property.normalized_expr);
 
-      auto coi_result =
-        ::cone_of_influence(transition_system.trans_expr, seeds);
+      auto coi_result = ::cone_of_influence(
+        transition_system.trans_expr, seeds, {}, {}, coi_seed);
       coi_result.report(message);
       return std::move(coi_result.trans);
     }();

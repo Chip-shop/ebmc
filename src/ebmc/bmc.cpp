@@ -231,7 +231,8 @@ property_checker_resultt bmc(
   const transition_systemt &transition_system,
   const ebmc_propertiest &properties_in,
   const ebmc_solver_factoryt &solver_factory,
-  message_handlert &message_handler)
+  message_handlert &message_handler,
+  bool coi_seed)
 {
   // copy
   ebmc_propertiest properties = properties_in;
@@ -253,7 +254,11 @@ property_checker_resultt bmc(
       return transition_system.trans_expr;
 
     auto coi_result = ::cone_of_influence(
-      transition_system.trans_expr, properties.active_expressions());
+      transition_system.trans_expr,
+      properties.active_expressions(),
+      {},
+      {},
+      coi_seed);
     coi_result.report(message);
     return std::move(coi_result.trans);
   }();

@@ -29,6 +29,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <trans-netlist/instantiate_netlist.h>
 #include <trans-word-level/cone_of_influence.h>
 #include <verilog/sva_expr.h>
+#include <verilog/verilog_types.h>
 
 #include "ic3_solver.h"
 
@@ -47,13 +48,43 @@ static bool new_ic3_supports_property(const exprt &expr)
   return false;
 }
 
+/// An input port of a module instance below the top-level module whose
+/// port connection `port == actual' the native Verilog front end recorded
+/// (transition_systemt::verilog_bound_input_ports). In the flattened design
+/// such a port is a wire, and its binding may be a definition. Top-level
+/// inputs, inout and ref ports, unconnected ports, nets freed by
+/// --cutpoint and compiled objects keep their existing treatment.
+static bool is_bound_child_input(
+  const transition_systemt &transition_system,
+  const symbolt &symbol)
+{
+  if(
+    !symbol.is_input || symbol.is_output || symbol.mode != ID_Verilog ||
+    transition_system.verilog_bound_input_ports.count(symbol.name) == 0)
+  {
+    return false;
+  }
+
+  // never a top-level port of the design
+  const auto &root = *transition_system.main_symbol;
+  if(root.type.id() == ID_module)
+  {
+    for(auto &port : to_module_type(root.type).ports())
+      if(port.identifier() == symbol.name)
+        return false;
+  }
+
+  return true;
+}
+
 static netlistt make_ic3_netlist(
   const cmdlinet &cmdline,
   transition_systemt &transition_system,
   ebmc_propertiest &properties,
   message_handlert &message_handler)
 {
-  if(!cmdline.isset("coi"))
+  const bool seed = cmdline.isset("coi-seed");
+  if(!cmdline.isset("coi") && !seed)
     return make_netlist(
       transition_system, properties, cmdline, message_handler);
 
@@ -77,12 +108,22 @@ static netlistt make_ic3_netlist(
 
   auto &symbols = transition_system.symbol_table;
   const auto &module = transition_system.main_symbol->name;
-  auto removable_driver = [&symbols, &module](const equal_exprt &equality)
+  auto removable_driver =
+    [&symbols, &module, &transition_system, seed](const equal_exprt &equality)
   {
     const auto &lhs = equality.lhs();
     const auto *symbol = symbols.lookup(lhs.get(ID_identifier));
-    if(!symbol || symbol->module != module || symbol->is_input)
+    if(!symbol || symbol->module != module)
       return false;
+    // Other inputs are free or constrained. With --coi-seed, a bound child
+    // input port is defined by its port connection.
+    if(
+      symbol->is_input &&
+      (!seed || lhs.id() != ID_symbol ||
+       !is_bound_child_input(transition_system, *symbol)))
+    {
+      return false;
+    }
     // Preserve relations involving multiple next values and the converter's
     // diagnostics for next-state references that it cannot encode.
     if(has_subexpr(equality.rhs(), ID_next_symbol))
@@ -91,9 +132,23 @@ static netlistt make_ic3_netlist(
   };
 
   const auto reduced = cone_of_influence(
-    transition_system.trans_expr, seeds, {}, removable_driver);
+    transition_system.trans_expr, seeds, {}, removable_driver, seed);
   messaget message{message_handler};
   reduced.report(message);
+  // with --coi-seed, name the cyclic definitions and whether they were kept
+  for(const auto &[variable, kept] :
+      seed ? reduced.statistics.cyclic_variables
+           : decltype(reduced.statistics.cyclic_variables){})
+  {
+    const auto *symbol = symbols.lookup(variable);
+    auto &out = message.statistics();
+    out << "Cone of influence: cyclic definition "
+        << (kept ? "kept" : "dropped") << ": "
+        << (symbol ? symbol->display_name() : variable);
+    if(symbol && symbol->location.is_not_nil())
+      out << " (" << symbol->location.as_string() << ')';
+    out << messaget::eom;
+  }
 
   std::unordered_set<irep_idt> retained_symbols;
   auto collect = [&retained_symbols](const exprt &expr)

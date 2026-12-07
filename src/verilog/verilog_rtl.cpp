@@ -6341,7 +6341,10 @@ void verilog_rtl_buildert::build_port_connection(
   record_forced(lhs, instance_identifier);
   auto kind = net_assignment_kindt::CONSTRAINT;
   if(port.direction() == ID_input)
+  {
     kind = net_assignment_kindt::INPUT_PORT;
+    rtl.bound_input_ports.insert(port.identifier());
+  }
   else if(port.direction() == ID_output)
     kind = net_assignment_kindt::OUTPUT_PORT;
   net_assignment(
