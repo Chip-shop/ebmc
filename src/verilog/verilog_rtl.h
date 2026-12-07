@@ -251,6 +251,10 @@ public:
   /// connection; these become wires
   std::set<irep_idt> forced;
 
+  /// the input ports of module instances that a port connection binds,
+  /// by `port == actual'
+  std::set<irep_idt> bound_input_ports;
+
   /// the initial values, from initial constructs and variable
   /// declarations with an initializer
   std::map<irep_idt, slice_value_mapt> initial_values;

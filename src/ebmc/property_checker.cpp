@@ -585,6 +585,57 @@ property_checker_resultt property_checker(
     cmdline, transition_system, properties, message_handler, {});
 }
 
+void check_coi_seed_options(
+  const cmdlinet &cmdline,
+  const transition_systemt *transition_system)
+{
+  if(!cmdline.isset("coi-seed"))
+    return;
+
+  // The seed-connected cone may drop constraints that exclude a reduced
+  // trace; every refutation needs strict full-model certification.
+  if(cmdline.isset("coi"))
+    throw ebmc_errort() << "--coi-seed and --coi are mutually exclusive";
+  if(cmdline.isset("finite-prefix"))
+    throw ebmc_errort() << "--coi-seed requires strict witness certification "
+                           "(no --finite-prefix)";
+
+  // the modes that return before checking: the front ends' output modes
+  // (no model), those of ebmc_parse_optionst::doit, and formula output
+  for(const char *mode :
+      {"preprocess",          "show-parse",       "show-modules",
+       "show-module-hierarchy", "show-rtl",       "show-symbol-table",
+       "modules-xml",         "json-modules",     "undriven-report",
+       "diatest",             "coverage",         "interpolation-word",
+       "interpolation-vmcai", "interpolation",    "compute-interpolant",
+       "2pi",                 "random-traces",    "random-trace",
+       "random-waveform",     "neural-liveness",  "ranking-function",
+       "show-properties",     "json-properties",  "btor2",
+       "smv-word-level",      "show-trans",       "verilog-rtl",
+       "verilog-netlist",     "show-varmap",      "show-ldg",
+       "show-netlist",        "dot-netlist",      "smv-netlist",
+       "aiger",               "cegar",            "compute-ct",
+       // formula output instead of a solver
+       "show-formula",        "smt2",             "outfile"})
+  {
+    if(cmdline.isset(mode))
+      throw ebmc_errort() << "--coi-seed is not supported with --" << mode;
+  }
+
+  // the engine that property_checker selects, in its order
+  const bool engine_supported =
+    !cmdline.isset("bdd") && !cmdline.isset("show-bdds") &&
+    !cmdline.isset("aig") && !cmdline.isset("dimacs") &&
+    (cmdline.isset("k-induction") ||
+     (!cmdline.isset("ic3") && cmdline.isset("new-ic3")));
+  if(!engine_supported)
+    throw ebmc_errort()
+      << "--coi-seed is supported with --new-ic3 and --k-induction";
+
+  if(transition_system != nullptr && !transition_system->native_verilog)
+    throw ebmc_errort() << "--coi-seed requires native Verilog input";
+}
+
 property_checker_resultt property_checker(
   const cmdlinet &cmdline,
   transition_systemt &transition_system,
@@ -592,6 +643,8 @@ property_checker_resultt property_checker(
   message_handlert &message_handler,
   const witness_lasso_observert &observe_lasso)
 {
+  check_coi_seed_options(cmdline, &transition_system);
+
   const bool strict = !cmdline.isset("finite-prefix");
   const bool bdd = cmdline.isset("bdd") || cmdline.isset("show-bdds");
   const bool bit_bmc =

@@ -13,6 +13,8 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <util/std_expr.h>
 #include <util/symbol_table.h>
 
+#include <set>
+
 class transition_systemt
 {
 public:
@@ -24,6 +26,14 @@ public:
   symbol_tablet symbol_table;
   const symbolt *main_symbol;
   transt trans_expr; // transition system expression
+
+  /// Native Verilog only: the input ports of module instances that a port
+  /// connection binds. Empty for other inputs, e.g., compiled objects.
+  std::set<irep_idt> verilog_bound_input_ports;
+
+  /// Built by the native Verilog front end from source (not from a
+  /// compiled object or another language)
+  bool native_verilog = false;
 
   // A complete Spot automaton always has a successor for every letter from
   // every automaton state reachable from its designated initial states.

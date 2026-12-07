@@ -341,7 +341,8 @@ transition_systemt verilog_ebmc_languaget::create_transition_system(
   verilog_standardt standard,
   symbol_tablet &&symbol_table,
   bool undriven_const,
-  const verilog_undriven_reportert &report_undriven)
+  const verilog_undriven_reportert &report_undriven,
+  bool record_port_bindings)
 {
   auto root_identifier = verilog_module_symbol(verilog_root_module_name());
 
@@ -366,7 +367,10 @@ transition_systemt verilog_ebmc_languaget::create_transition_system(
       initial_zero,
       message_handler,
       undriven_const,
-      report_undriven);
+      report_undriven,
+      record_port_bindings ? &transition_system.verilog_bound_input_ports
+                           : nullptr);
+    transition_system.native_verilog = record_port_bindings;
   }
   catch(ebmc_errort &)
   {
@@ -852,7 +856,8 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
     parse_trees.front().standard,
     std::move(symbol_table),
     cmdline.get_value("undriven") == "const",
-    report_undriven);
+    report_undriven,
+    true);
 
   // --cutpoint given? Cut before the reset logic.
   if(cmdline.isset("cutpoint"))

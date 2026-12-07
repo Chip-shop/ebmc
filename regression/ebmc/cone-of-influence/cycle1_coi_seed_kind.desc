@@ -1,0 +1,13 @@
+CORE
+cycle1.sv
+--k-induction --bound 2 --coi-seed --trace
+^main\.p0: witness-certification: inconclusive reason=no-witness-loop$
+^\[main\.p0\] always main\.r == 0: INCONCLUSIVE$
+^EXIT=10$
+^SIGNAL=0$
+--
+^\[main\.p0\] .*: (PROVED|REFUTED)$
+^Counterexample
+--
+The k-induction base on the seed-connected model has a bad prefix that the
+full model excludes; strict certification rejects it.

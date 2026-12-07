@@ -1,0 +1,13 @@
+CORE
+coi_child_input.sv
+--new-ic3 --coi-seed --verbosity 9 --property main.safe
+^Cone of influence: 2 of 4 state variables,
+^Latches: 2, nodes:
+^\[main\.safe\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+With --coi-seed, the native port binding of the child input c.in is its
+definition. It is outside the cone of main.safe, so neither it nor its
+driver cnt is part of the netlist.

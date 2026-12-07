@@ -98,7 +98,8 @@ protected:
     verilog_standardt,
     symbol_tablet &&,
     bool undriven_const,
-    const verilog_undriven_reportert &);
+    const verilog_undriven_reportert &,
+    bool record_port_bindings = false);
 
   void create_reset_logic(const std::string &, transition_systemt &);
 

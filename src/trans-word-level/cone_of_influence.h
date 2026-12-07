@@ -13,6 +13,8 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <util/message.h>
 
 #include <functional>
+#include <utility>
+#include <vector>
 
 /// The result of a cone-of-influence reduction
 struct cone_of_influence_resultt
@@ -28,8 +30,12 @@ struct cone_of_influence_resultt
     std::size_t trans_constraints = 0, trans_constraints_kept = 0;
     std::size_t state_variables = 0, state_variables_kept = 0;
     /// The number of definitions that were treated as general
-    /// constraints owing to a definitional cycle
-    std::size_t cyclic_definitions = 0;
+    /// constraints owing to a definitional cycle, and how many of them
+    /// were kept (all of them unless seed_connected)
+    std::size_t cyclic_definitions = 0, cyclic_definitions_kept = 0;
+    /// The variables whose definitions are cyclic, sorted, and whether
+    /// any of their definitions was kept
+    std::vector<std::pair<irep_idt, bool>> cyclic_variables;
 
     std::size_t constraints() const
     {
@@ -97,10 +103,20 @@ struct cone_of_influence_resultt
 /// before it may be removed. A rejected definition is kept as a constraint.
 /// \p removable_driver can further restrict which invariant and next-state
 /// equalities a backend can treat as definitions. It does not apply to INIT.
+///
+/// With \p seed_connected (`--coi-seed`), a general constraint is kept only
+/// once it shares a current or next symbol with the cone, iterated to a
+/// fixed point; symbol-free constraints are always kept. The kept conjuncts
+/// remain a verbatim subset of the original ones, so the reduced system
+/// still over-approximates the original and PROVED verdicts lift. The
+/// converse argument above no longer holds: a dropped general constraint
+/// may exclude a reduced trace. Refutations and witnesses must therefore be
+/// certified on the original system.
 cone_of_influence_resultt cone_of_influence(
   const transt &,
   const exprt::operandst &seeds,
   const std::function<bool(const exprt &)> &total_rhs = {},
-  const std::function<bool(const equal_exprt &)> &removable_driver = {});
+  const std::function<bool(const equal_exprt &)> &removable_driver = {},
+  bool seed_connected = false);
 
 #endif // CPROVER_TRANS_WORD_LEVEL_CONE_OF_INFLUENCE_H

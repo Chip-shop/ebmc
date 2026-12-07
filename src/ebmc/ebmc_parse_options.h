@@ -52,7 +52,7 @@ public:
         "(random-traces)(trace-steps):(random-seed):(traces):"
         "(random-trace)(random-waveform)(trace-assumptions)"
         "(bmc-with-assumptions)"
-        "(coi)"
+        "(coi)(coi-seed)"
         "(liveness-to-safety)(buechi)"
         "f:"
         "I:(incdir):D:(define):"

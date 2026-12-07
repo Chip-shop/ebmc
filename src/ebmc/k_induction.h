@@ -26,13 +26,15 @@ class ebmc_propertiest;
 
 // Basic k-induction, for given k and given solver.
 // When cone_of_influence is set, the transition system is reduced
-// to the cone of influence of the properties.
+// to the cone of influence of the properties; with coi_seed, to the
+// seed-connected cone (--coi-seed).
 [[nodiscard]] property_checker_resultt k_induction(
   std::size_t k,
   bool cone_of_influence,
   const transition_systemt &,
   const ebmc_propertiest &,
   const ebmc_solver_factoryt &,
-  message_handlert &);
+  message_handlert &,
+  bool coi_seed = false);
 
 #endif

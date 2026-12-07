@@ -85,6 +85,14 @@ property_checker_resultt property_checker(
   ebmc_propertiest &,
   message_handlert &);
 
+/// Rejects --coi-seed unless the options select new IC3 or k-induction in
+/// the dispatch order of property_checker, with strict certification and no
+/// output mode that returns before checking. With \p transition_system,
+/// also requires a model from the native Verilog front end.
+void check_coi_seed_options(
+  const cmdlinet &,
+  const transition_systemt *transition_system = nullptr);
+
 /// Certify results from an already solved batch. Include every active original
 /// assumption (even when only one goal is selected), with normalized expressions
 /// from this same model. BMC callers pass the original property depth, including

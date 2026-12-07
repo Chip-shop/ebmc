@@ -1147,8 +1147,9 @@ void certify_property_witnesses(
     {
       const bool try_totality =
         no_assumptions && !cmdline.isset("witness-lasso");
-      const bool exact_bdd =
-        try_totality && !bmc_bound && !cmdline.isset("coi");
+      const bool exact_bdd = try_totality && !bmc_bound &&
+                             !cmdline.isset("coi") &&
+                             !cmdline.isset("coi-seed");
       if(exact_bdd && p.proof_via == "BDD CTL" && !total_for_bdd)
         total_for_bdd = total_transition(
           original_system, original_system.trans_expr, total_value);
@@ -1187,7 +1188,7 @@ void certify_property_witnesses(
         // bad prefix before relying on totality; do the same for traceless IC3.
         std::optional<std::size_t> searched;
         if(
-          cmdline.isset("coi") || !bad ||
+          cmdline.isset("coi") || cmdline.isset("coi-seed") || !bad ||
           (!bmc_bound && !invariant(p.normalized_expr)))
         {
           const auto depth = bmc_bound.value_or(std::min(

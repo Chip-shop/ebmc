@@ -177,6 +177,7 @@ int ebmc_parse_optionst::doit()
   try
   {
     expand_command_files(cmdline);
+    check_coi_seed_options(cmdline);
     if(
       cmdline.isset("trace-assumptions") && !cmdline.isset("random-traces") &&
       !cmdline.isset("random-trace") && !cmdline.isset("random-waveform"))
@@ -555,6 +556,7 @@ void ebmc_parse_optionst::help()
     " {y--liveness-to-safety}        \t translate liveness properties to safety properties\n"
     " {y--buechi}                    \t translate LTL/SVA properties to Buechi acceptance\n"
     " {y--coi}                       \t reduce the model to the cone of influence of the properties (word-level BMC, k-induction, and new IC3)\n"
+    " {y--coi-seed}                  \t keep only the general constraints connected to the properties (k-induction and new IC3); refutations are certified on the full model\n"
     "\n"
     "Methods:\n"
     " {y--finite-prefix}             \t use the original engine's finite-prefix witness semantics\n"
