@@ -595,7 +595,8 @@ void show_trans_state_vcd(
     const symbolt &symbol=
       ns.lookup(to_symbol_expr(a.lhs));
 
-    if(symbol.is_auxiliary)
+    // vcd_hierarchy_rec declares no auxiliary or zero-width symbol
+    if(symbol.is_auxiliary || vcd_width(symbol.type, ns) < 1)
       continue;
 
     if(timeframe!=0)
@@ -714,7 +715,8 @@ void vcd_hierarchy_rec(
   const std::set<irep_idt> &ids,
   const std::string &prefix,
   std::ostream &out,
-  std::size_t depth)
+  std::size_t depth,
+  bool top = false)
 {
   std::set<std::string> sub_modules;
   std::set<irep_idt> signals;
@@ -730,6 +732,12 @@ void vcd_hierarchy_rec(
         signals.insert(it);
       else
         sub_modules.insert(std::string(rest, 0, dot_pos));
+    }
+    else if(top)
+    {
+      // every value change needs a declaration: e.g., a package enum
+      // constant, or a BTOR2/AIGER name, under its full name
+      signals.insert(it);
     }
   }
 
@@ -840,7 +848,8 @@ void show_trans_trace_vcd(
   // print those in the top module -- skip $root scope in VCD output
   if(module_symbol.base_name == "$root")
   {
-    vcd_hierarchy_rec(ns, ids, id2string(module_symbol.name) + ".", out, 0);
+    vcd_hierarchy_rec(
+      ns, ids, id2string(module_symbol.name) + ".", out, 0, true);
   }
   else
   {
@@ -850,7 +859,7 @@ void show_trans_trace_vcd(
     const bool smv_witness =
       module_symbol.mode == "SMV" && (trace.loop_start || trace.total_extension);
     const auto prefix = id2string(module_symbol.name) + (smv_witness ? "::var::" : ".");
-    vcd_hierarchy_rec(ns, ids, prefix, out, 1);
+    vcd_hierarchy_rec(ns, ids, prefix, out, 1, true);
     out << "$upscope $end\n";
   }
 
