@@ -34,6 +34,7 @@ transt verilog_transition_relation(
   message_handlert &,
   bool undriven_const = false,
   const verilog_undriven_reportert & = {},
-  std::set<irep_idt> *bound_input_ports = nullptr);
+  std::set<irep_idt> *bound_input_ports = nullptr,
+  const verilog_undriven_overridest & = {});
 
 #endif // CPROVER_VERILOG_VERILOG_TRANSITION_RELATION_H
