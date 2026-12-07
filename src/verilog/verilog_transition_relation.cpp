@@ -35,6 +35,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "verilog_typecheck_expr.h"
 
 #include <algorithm>
+#include <unordered_map>
 
 /*******************************************************************\
 
@@ -137,6 +138,12 @@ protected:
   exprt lower(exprt);
 
   exprt lower_system_functions(exprt);
+
+  /// Whether a function call occurs in the operands of \p expr,
+  /// memoized per shared node of one lowering
+  using call_memot = std::unordered_map<const void *, bool>;
+  static bool has_function_call(const exprt &expr, call_memot &);
+  exprt lower_system_functions(exprt, call_memot &);
 
   /// the symbol, with lowered type
   exprt symbol_expr(const symbolt &, bool next) const;
@@ -399,8 +406,38 @@ Function: verilog_transition_relationt::lower_system_functions
 
 exprt verilog_transition_relationt::lower_system_functions(exprt expr)
 {
+  call_memot memo;
+  return lower_system_functions(std::move(expr), memo);
+}
+
+bool verilog_transition_relationt::has_function_call(
+  const exprt &expr,
+  call_memot &memo)
+{
+  const void *node = &expr.read();
+  auto entry = memo.find(node);
+  if(entry != memo.end())
+    return entry->second;
+  bool result = expr.id() == ID_function_call;
+  for(const auto &op : expr.operands())
+    result = result || has_function_call(op, memo);
+  memo.emplace(node, result);
+  return result;
+}
+
+exprt verilog_transition_relationt::lower_system_functions(
+  exprt expr,
+  call_memot &memo)
+{
+  // Rewriting the operands of a node unshares (copies) it. Leave subtrees
+  // without a function call untouched, so that a shared expression is only
+  // copied along the paths to its calls. Each occurrence of a call is still
+  // lowered separately and in the same order, e.g. for fresh $ND symbols.
+  if(!has_function_call(expr, memo))
+    return expr;
+
   for(auto &op : expr.operands())
-    op = lower_system_functions(std::move(op));
+    op = lower_system_functions(std::move(op), memo);
 
   if(expr.id() == ID_function_call)
   {
