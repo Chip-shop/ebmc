@@ -1,0 +1,9 @@
+CORE
+joint.sv
+--k-induction --bound 1
+^\[main\.before_three\] .*: INCONCLUSIVE$
+^\[main\.before_two\] .*: INCONCLUSIVE$
+^\[main\.base_fails\] .*: REFUTED$
+^\[main\.independent\] .*: PROVED$
+^EXIT=10$
+^SIGNAL=0$

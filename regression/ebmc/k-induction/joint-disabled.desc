@@ -1,0 +1,6 @@
+CORE
+joint.sv
+--k-induction --bound 1 --property main.a_zero
+^\[main\.a_zero\] .*: INCONCLUSIVE$
+^EXIT=10$
+^SIGNAL=0$

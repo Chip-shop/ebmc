@@ -1,0 +1,7 @@
+CORE
+joint.sv
+--k-induction --bound 1 --coi --property main.a_zero --property main.b_zero
+^\[main\.a_zero\] .*: PROVED$
+^\[main\.b_zero\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$

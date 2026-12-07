@@ -75,6 +75,7 @@ protected:
 
   void induction_base();
   void induction_step();
+  bool prove_step(const std::vector<ebmc_propertiest::propertyt *> &candidates);
 
   static bool supported(const ebmc_propertiest::propertyt &p)
   {
@@ -268,6 +269,14 @@ void k_inductiont::induction_base()
 {
   message.status() << "Induction Base" << messaget::eom;
 
+  // A bounded result from another run does not establish this base case.
+  for(auto &property : properties.properties)
+    if(
+      property.is_proved_with_bound() || property.is_inconclusive() ||
+      property.status ==
+        ebmc_propertiest::propertyt::statust::REFUTED_WITH_BOUND)
+      property.unknown();
+
   auto result = bmc(
     k,
     false, // convert_only
@@ -298,116 +307,120 @@ void k_inductiont::induction_step()
 {
   message.status() << "Induction Step" << messaget::eom;
 
-  const std::size_t no_timeframes = k + 1;
-  const namespacet ns(transition_system.symbol_table);
+  std::vector<ebmc_propertiest::propertyt *> assertions;
+  for(auto &property : properties.properties)
+    if(property.is_proved_with_bound())
+      assertions.push_back(&property);
 
-  for(auto &p_it : properties.properties)
+  const auto engine = std::to_string(k) + "-induction";
+  if(assertions.size() > 1 && k > 0 && prove_step(assertions))
+  {
+    message.result() << "UNSAT: inductive proof successful, properties hold"
+                     << messaget::eom;
+    for(auto *assertion : assertions)
+      assertion->proved(engine);
+  }
+
+  // A failed joint step cannot establish any of the candidate hypotheses.
+  // Check the remaining assertions individually, and keep covers independent.
+  for(auto &property : properties.properties)
   {
     if(
-      p_it.is_disabled() || p_it.is_failure() || p_it.is_assumed() ||
-      p_it.is_unsupported() || p_it.is_proved())
-    {
-      continue;
-    }
-
-    // If it's not failed, then it's supported.
-    DATA_INVARIANT(supported(p_it), "property must be supported");
-
-    // Do not run the step case for properties that have
-    // failed the base case already. Properties may pass the step
-    // case, but are still false when the base case fails.
-    if(p_it.is_refuted())
+      !property.is_proved_with_bound() &&
+      property.status !=
+        ebmc_propertiest::propertyt::statust::REFUTED_WITH_BOUND)
       continue;
 
-    auto solver_wrapper = solver_factory(ns, message.get_message_handler());
-    auto &solver = solver_wrapper.decision_procedure();
-
-    // Reduce the transition system to the cone of influence
-    // of this property and the assumptions, if asked to do so.
-    const auto trans_expr = [&]() -> transt
+    if(prove_step({&property}))
     {
-      if(!cone_of_influence)
-        return transition_system.trans_expr;
-
-      exprt::operandst seeds{p_it.normalized_expr};
-      for(auto &property : properties.properties)
-        if(property.is_assumed())
-          seeds.push_back(property.normalized_expr);
-
-      auto coi_result = ::cone_of_influence(
-        transition_system.trans_expr, seeds, {}, {}, coi_seed);
-      coi_result.report(message);
-      return std::move(coi_result.trans);
-    }();
-
-    // *no* initial state
-    word_level_unwind_optionst unwind_options;
-    unwind_options.add_initial_state = false;
-    unwind(
-      trans_expr,
-      message.get_message_handler(),
-      solver,
-      no_timeframes,
-      ns,
-      unwind_options);
-
-    // add all assumptions for all time frames
-    for(auto &property : properties.properties)
-      if(property.is_assumed())
-      {
-        const exprt &p = to_unary_expr(property.normalized_expr).op();
-        for(std::size_t c = 0; c < no_timeframes; c++)
-        {
-          exprt tmp = instantiate(p, c, no_timeframes);
-          solver.set_to_true(tmp);
-        }
-      }
-
-    const exprt property(p_it.normalized_expr);
-    const exprt &p = to_unary_expr(property).op();
-
-    // assumption: time frames 0,...,k-1
-    for(std::size_t c = 0; c < no_timeframes - 1; c++)
-    {
-      exprt tmp = instantiate(p, c, no_timeframes - 1);
-      solver.set_to_true(tmp);
+      message.result() << "UNSAT: inductive proof successful, property holds"
+                       << messaget::eom;
+      if(property.is_exists_path())
+        property.refuted(engine);
+      else
+        property.proved(engine);
     }
-    
-    // property: time frame k
+    else
     {
-      exprt tmp = instantiate(p, no_timeframes - 1, no_timeframes);
-      solver.set_to_false(tmp);
-    }
-
-    decision_proceduret::resultt dec_result = solver();
-
-    switch(dec_result)
-    {
-    case decision_proceduret::resultt::D_SATISFIABLE:
       message.result()
         << "SAT: inductive proof failed, k-induction is inconclusive"
         << messaget::eom;
-      p_it.inconclusive();
-      break;
-
-    case decision_proceduret::resultt::D_UNSATISFIABLE:
-      message.result() << "UNSAT: inductive proof successful, property holds"
-                       << messaget::eom;
-      {
-        auto engine = std::to_string(no_timeframes - 1) + "-induction";
-
-        if(p_it.is_exists_path())
-          p_it.refuted(engine);
-        else
-          p_it.proved(engine);
-      }
-      break;
-
-    case decision_proceduret::resultt::D_ERROR:
-      throw ebmc_errort() << "Error from decision procedure";
-
-    default:
-      throw ebmc_errort() << "Unexpected result from decision procedure";
+      property.inconclusive();
     }
+  }
+}
+
+bool k_inductiont::prove_step(
+  const std::vector<ebmc_propertiest::propertyt *> &candidates)
+{
+  const std::size_t no_timeframes = k + 1;
+  const namespacet ns(transition_system.symbol_table);
+  auto solver_wrapper = solver_factory(ns, message.get_message_handler());
+  auto &solver = solver_wrapper.decision_procedure();
+
+  const auto trans_expr = [&]() -> transt
+  {
+    if(!cone_of_influence)
+      return transition_system.trans_expr;
+
+    exprt::operandst seeds;
+    for(auto *candidate : candidates)
+      seeds.push_back(candidate->normalized_expr);
+    for(const auto &property : properties.properties)
+      if(property.is_assumed())
+        seeds.push_back(property.normalized_expr);
+
+    auto coi_result = ::cone_of_influence(
+      transition_system.trans_expr, seeds, {}, {}, coi_seed);
+    coi_result.report(message);
+    return std::move(coi_result.trans);
+  }();
+
+  word_level_unwind_optionst unwind_options;
+  unwind_options.add_initial_state = false;
+  unwind(
+    trans_expr,
+    message.get_message_handler(),
+    solver,
+    no_timeframes,
+    ns,
+    unwind_options);
+
+  for(const auto &property : properties.properties)
+    if(property.is_assumed())
+    {
+      const auto &p = to_unary_expr(property.normalized_expr).op();
+      for(std::size_t c = 0; c < no_timeframes; ++c)
+        solver.set_to_true(instantiate(p, c, no_timeframes));
+    }
+
+  // Assume the whole candidate set at 0..k-1 and check the same set at k.
+  exprt::operandst goals;
+  for(auto *candidate : candidates)
+  {
+    DATA_INVARIANT(supported(*candidate), "property must be supported");
+    const auto &p = to_unary_expr(candidate->normalized_expr).op();
+    for(std::size_t c = 0; c < k; ++c)
+      solver.set_to_true(instantiate(p, c, no_timeframes));
+    goals.push_back(instantiate(p, k, no_timeframes));
+  }
+  solver.set_to_false(conjunction(goals));
+
+  switch(solver())
+  {
+  case decision_proceduret::resultt::D_SATISFIABLE:
+    return false;
+  case decision_proceduret::resultt::D_UNSATISFIABLE:
+    return true;
+  case decision_proceduret::resultt::D_ERROR:
+    if(candidates.size() > 1)
+    {
+      message.warning() << "Joint induction step failed; retrying individually"
+                        << messaget::eom;
+      return false;
+    }
+    throw ebmc_errort() << "Error from decision procedure";
+  default:
+    throw ebmc_errort() << "Unexpected result from decision procedure";
   }
 }
