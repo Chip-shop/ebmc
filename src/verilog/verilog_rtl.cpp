@@ -6916,10 +6916,20 @@ verilog_rtlt verilog_rtl_buildert::build(
     report_undriven ? find_undriven(true) : verilog_rtlt::undriven_mapt{};
   if(undriven == verilog_undriven_modet::CONST || !overrides.empty())
   {
+    std::set<irep_idt> inout_nets;
+    if(!overrides.empty())
+      for(std::size_t i = 0; i < inout_bits.size(); ++i)
+        inout_nets.insert(inout_bits[i].first);
+
     auto ranges = find_undriven(false);
     for(const auto &[name, mode] : overrides)
     {
-      auto it = ranges.find(id2string(module) + "." + name);
+      const irep_idt id = id2string(module) + "." + name;
+      if(inout_nets.count(id))
+        throw ebmc_errort{}.with_exit_code(2)
+          << "undriven override '" << name
+          << "' does not support aliases connected through an inout port";
+      auto it = ranges.find(id);
       if(
         it == ranges.end() || it->second.size() != 1 ||
         it->second.front().width() != verilog_bits(ns.lookup(it->first).type))

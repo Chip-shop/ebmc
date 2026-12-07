@@ -26,6 +26,7 @@ enum class verilog_undriven_modet
 };
 
 /// Exact elaborated names of wholly undriven nets, including the top instance.
+/// Nets connected through an inout port are not supported.
 using verilog_undriven_overridest = std::map<std::string, verilog_undriven_modet>;
 
 #endif // CPROVER_VERILOG_VERILOG_UNDRIVEN_REPORT_H
