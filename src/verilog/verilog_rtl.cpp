@@ -1562,6 +1562,12 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
             index};
         }
       }
+      else if(array_type.offset() != 0)
+      {
+        // as on the read side, packed elements start at the lowest index
+        index =
+          minus_exprt{index, from_integer(array_type.offset(), index_type)};
+      }
     }
     else
     {

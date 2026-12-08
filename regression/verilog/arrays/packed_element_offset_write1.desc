@@ -1,0 +1,10 @@
+CORE
+packed_element_offset_write1.sv
+--bound 3
+^\[main\.p_lo\] .*: PROVED up to bound 3$
+^\[main\.p_hi\] .*: PROVED up to bound 3$
+^\[main\.p_neg\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
