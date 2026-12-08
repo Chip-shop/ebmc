@@ -39,6 +39,7 @@ SRC = \
       random_traces.cpp \
       ranking_function.cpp \
       report_results.cpp \
+      resident_encoding.cpp \
       resident_session.cpp \
       resident_worker.cpp \
       show_formula_solver.cpp \

@@ -1,0 +1,11 @@
+#!/bin/sh
+# A stand-in for yices-smt2 --incremental that answers unsat and rejects the
+# end of the query: the second scope acknowledgement after check-sat.
+exec awk '
+/^\(check-sat/ { print "unsat"; solved = 1; fflush(); next }
+/^\(get-value/ { print "(error \"no model\")"; fflush(); next }
+/^\(get-info :name\)/ {
+  if(solved && ++acks == 2) print "(error \"pop rejected\")";
+  else print "(:name \"fake\")";
+  fflush()
+}'

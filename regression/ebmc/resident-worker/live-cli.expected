@@ -1,0 +1,13 @@
+[parity.a_small] always parity.in <= 1: ASSUMED
+[parity.p_low] always parity.x <= 3: PROVED up to bound 3
+[parity.p_two] always parity.x != 2: REFUTED
+[parity.a_small] always parity.in <= 1: ASSUMED
+[parity.p_low] always parity.x <= 3: PROVED up to bound 3
+[parity.p_two] always parity.x != 2: REFUTED
+[parity.a_small] always parity.in <= 1: ASSUMED
+[parity.p_low] always parity.x <= 3: REFUTED
+[parity.p_two] always parity.x != 2: REFUTED
+[parity.a_small] always parity.in <= 1: ASSUMED
+[parity.p_low] always parity.x <= 3: REFUTED
+[parity.p_two] always parity.x != 2: REFUTED
+[wide.p_lane] always wide.s[31:0] != 32'hDEADBEEF: REFUTED

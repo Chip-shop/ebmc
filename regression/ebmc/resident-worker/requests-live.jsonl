@@ -1,0 +1,8 @@
+{"op":"open_design","id":1,"args":["parity.sv"]}
+{"op":"check","id":2,"args":["--bound","3"]}
+{"op":"check","id":3,"args":["--bound","3","--yices"]}
+{"op":"check","id":4,"args":["--bound","4"]}
+{"op":"check","id":5,"args":["--bound","4","--yices"]}
+{"op":"check","id":6,"args":["--bound","3"]}
+{"op":"check","id":7,"args":["--bound","3","--yices"]}
+{"op":"close","id":8}

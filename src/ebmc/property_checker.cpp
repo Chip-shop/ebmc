@@ -33,6 +33,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "k_induction.h"
 #include "netlist.h"
 #include "report_results.h"
+#include "resident_encoding.h"
 #include "witness_lasso.h"
 
 #include <charconv>
@@ -753,6 +754,9 @@ property_checker_resultt property_checker(
       bmc_bound,
       message_handler,
       observe_lasso);
+    // a resident check publishes nothing after its deadline
+    if(resident_deadline_expired())
+      return result;
     report_results(cmdline, use_heuristic_engine, result, ns, message_handler);
   }
 

@@ -16,6 +16,7 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include <solvers/decision_procedure.h>
 #include <solvers/prop/prop.h>
+#include <solvers/smt2/smt2_dec.h>
 
 #include <fstream>
 #include <memory>
@@ -61,6 +62,10 @@ class cnft;
 
 std::unique_ptr<cnft>
 make_ebmc_sat_solver(const cmdlinet &, message_handlert &);
+
+/// the SMT2 decision procedure of the factory for an external solver
+std::unique_ptr<smt2_dect>
+make_ebmc_smt2_dec(smt2_convt::solvert, const namespacet &, message_handlert &);
 
 ebmc_solver_factoryt ebmc_solver_factory(const cmdlinet &);
 

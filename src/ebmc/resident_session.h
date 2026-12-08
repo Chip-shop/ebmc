@@ -45,6 +45,10 @@ struct resident_open_optionst
   bool warn_implicit_nets = false, allow_constant_oob_read = false;
   bool ignore_initial = false, initial_zero = false;
   std::optional<unsigned> verbosity;
+  /// Live by default: the encoding and the solver stay resident across
+  /// checks. Off is for debugging: each check gets a fresh unwinding,
+  /// conversion and solver.
+  bool live = true;
 };
 
 /// A module item appended before `endmodule` of a module
@@ -77,7 +81,10 @@ struct resident_check_requestt
   bool trace = false, waveform = false;
   std::optional<std::string> vcd, json_result;
   std::vector<resident_inject_itemt> inject;
-  /// the check's deadline, from its start
+  /// the deadline of the check, from its start, positive: live BMC
+  /// (`bound` and the default engine) with MiniSAT or Yices. It bounds
+  /// every solver call, also certification; MiniSAT in whole seconds.
+  /// A check that ends after it is a TIMEOUT.
   std::optional<std::chrono::milliseconds> deadline;
 };
 
@@ -121,9 +128,10 @@ struct resident_errort
   {
     BAD_REQUEST,   // malformed, or an option outside the whitelist
     EBMC_ERROR,    // the command line fails, with this message and code
-    TIMEOUT,       // the deadline passed
+    TIMEOUT,       // the deadline passed; the live context is discarded
     OUT_OF_MEMORY, // the session is poisoned
-    ENGINE_ERROR,  // the whole check failed in the backend
+    ENGINE_ERROR,  // the whole check failed, e.g., the live solver failed
+                   // to close it
     POISONED       // a check after an unrecoverable failure
   } kind;
   std::string message;

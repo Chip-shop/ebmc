@@ -23,6 +23,7 @@ Author: EBMC contributors
 #include "ebmc_parse_options.h"
 #include "instrument_buechi.h"
 #include "property_checker.h"
+#include "resident_encoding.h"
 
 #include <map>
 #include <set>
@@ -35,6 +36,8 @@ struct resident_sessiont::designt
   std::optional<verilog_instance_ordert> order;
   // declared last: refers to nothing above
   transition_systemt transition_system;
+  bool live;
+  resident_encodingt resident;
 };
 
 namespace
@@ -346,6 +349,7 @@ try
 
     auto new_design = std::make_unique<designt>();
     new_design->arguments = arguments(options);
+    new_design->live = options.live;
     auto cmdline = parse(new_design->arguments);
 
     bool all_verilog = true;
@@ -452,9 +456,23 @@ resident_sessiont::run_check(
   if(is_poisoned)
     return errort{kindt::POISONED, "an earlier check failed; reopen", {}};
 
-  // honored by the live encoding only
+  const auto start = std::chrono::steady_clock::now();
+  // honored by the solver calls of live BMC only
   if(request.deadline.has_value())
-    return bad_request("deadline_ms needs the live encoding");
+  {
+    if(request.deadline->count() <= 0)
+      return bad_request("deadline_ms must be positive");
+    if(!design->live)
+      return bad_request("deadline_ms needs the live encoding");
+    if(
+      request.engine != resident_check_requestt::enginet::BMC ||
+      !request.bound.has_value() ||
+      (request.solver.has_value() && *request.solver != "minisat" &&
+       *request.solver != "yices"))
+    {
+      return bad_request("deadline_ms needs BMC with MiniSAT or Yices");
+    }
+  }
 
   messaget log{message_handler};
   try
@@ -498,8 +516,44 @@ resident_sessiont::run_check(
       instrument_buechi(
         transition_system, selected, cmdline.isset("new-ic3"), message_handler);
 
+    // every check of a session runs in its scope; off mode uses no cache
+    auto &resident = design->resident;
+    {
+      resident.live = design->live;
+      resident.cmdline = &cmdline;
+      resident.phase = "bmc";
+      resident.injected_properties.clear();
+      if(injection.has_value())
+        for(auto &symbol : injection->properties)
+          resident.injected_properties.insert(symbol.name);
+      resident.deadline.reset();
+      if(request.deadline.has_value())
+        resident.deadline = start + *request.deadline;
+      resident.scope_failed = false;
+      resident.expired = false;
+    }
+    std::optional<resident_encoding_scopet> resident_scope;
+    resident_scope.emplace(resident);
+
     auto result =
       property_checker(cmdline, transition_system, selected, message_handler);
+    resident_scope.reset();
+
+    // The deadline bounds solving and certification; results reached
+    // after it were not published. A timeout discards the live context.
+    if(
+      resident.expired ||
+      (result.status !=
+         property_checker_resultt::statust::VERIFICATION_RESULT &&
+       resident.deadline.has_value() &&
+       std::chrono::steady_clock::now() >= *resident.deadline))
+    {
+      resident.discard_primary();
+      return errort{kindt::TIMEOUT, "the deadline passed", {}};
+    }
+    if(design->live && resident.scope_failed)
+      return errort{
+        kindt::ENGINE_ERROR, "the live solver did not close the query", {}};
 
     if(result.status == property_checker_resultt::statust::ERROR)
       return errort{

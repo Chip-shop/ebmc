@@ -1,0 +1,4 @@
+{"op":"open_design","id":1,"args":["wide.sv"]}
+{"op":"check","id":2,"args":["--bound","2","--yices"]}
+{"op":"check","id":3,"args":["--bound","2","--yices"]}
+{"op":"close","id":4}

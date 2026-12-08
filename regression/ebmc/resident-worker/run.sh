@@ -5,7 +5,12 @@
 # under --undriven const as on the edited source, k-induction, and poisoning
 # after running out of memory in a check, in the open, while reading or
 # while serializing. The short open options -I, -D, -l and -y arrive as on
-# the command line.
+# the command line. These run on the default live encoding; requests-off
+# repeats the first group in the debugging mode. The live encoding: parity
+# with the command line for MiniSAT and Yices, a Yices encoding above 64 KiB,
+# timeouts and recovery (also in certification), invalid deadlines, a live
+# solver that rejects the end of a query, and the descriptors of the solvers.
+# Needs yices-smt2 on PATH.
 # usage: run.sh EBMC
 ebmc=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 cd "$(dirname "$0")"
@@ -13,6 +18,58 @@ normalize() { sed 's/"ebmc_version": *"[^"]*"/"ebmc_version": "*"/'; }
 for t in requests requests-depth requests-reset; do
   "$ebmc" --resident-worker < $t.jsonl | normalize > $t.out
 done
+# the debugging mode: the same responses, but deadline_ms is refused
+"$ebmc" --resident-worker --resident-encoding off < requests.jsonl |
+  normalize > requests-off.out
+# live MiniSAT and Yices give the command line's verdicts, at two depths and
+# again; a Yices encoding (wide.sv, bound 2) of about 370 KB is far above
+# the 64 KiB of a pipe
+"$ebmc" --resident-worker < requests-live.jsonl | normalize > requests-live.out
+"$ebmc" --resident-worker < requests-wide.jsonl | normalize > requests-wide.out
+for b in 3 4; do
+  for s in "" --yices; do "$ebmc" parity.sv --bound $b $s | grep '^\['; done
+done > live-cli.out
+"$ebmc" wide.sv --bound 2 --yices | grep '^\[' >> live-cli.out
+# a deadline discards the live context, and the next check rebuilds it:
+# Yices is killed, MiniSAT stops at its time limit (in whole seconds)
+"$ebmc" --resident-worker < requests-timeout.jsonl |
+  normalize > requests-timeout.out
+# the deadline bounds certification too: here its solver never answers.
+# A log that is also a result path, or a VCD file of its --vcd prefix (also
+# 'sub/..', whose files are sub/...<property>...), is refused (the
+# sentinels there stay as they are). A timeout publishes nothing
+# (no requested output file exists) and discards the live context: the next
+# check starts a new primary solver (launch 3) before its certification
+# (launch 4).
+rm -f stall-count cert-2.json cert-2.* cert-3.json
+mkdir -p sub
+for f in demo.parity.p_two_counterexample.vcd sub/...parity.p_two_counterexample.vcd
+do printf 'sentinel\n' > $f; done
+( STALL_COUNT=$PWD/stall-count STALL_EXEC=$(command -v yices-smt2) \
+  PATH=$PWD/stall-solver:$PATH "$ebmc" --resident-worker < requests-cert.jsonl
+  for f in cert-2.json cert-3.json; do
+    if [ -e $f ]; then echo "$f exists"; else echo "$f does not exist"; fi
+  done
+  echo "files cert-2.*: $(ls cert-2.* 2>/dev/null | wc -l)"
+  echo "solver launches: $(cat stall-count)"
+  for s in demo:demo.parity.p_two_counterexample.vcd \
+    sub:sub/...parity.p_two_counterexample.vcd; do
+    if printf 'sentinel\n' | cmp -s - ${s#*:}; then
+      echo "${s%%:*} sentinel unchanged"
+    else echo "${s%%:*} sentinel changed"; fi
+  done ) | normalize > requests-cert.out
+# a live solver that rejects the end of a query fails the request
+PATH=$PWD/pop-solver:$PATH "$ebmc" --resident-worker < requests-pop.jsonl |
+  normalize > requests-pop.out
+# only descriptors 0, 1 and 2 reach the live solver, also when the worker
+# inherits another one, and a one-shot solver reads /dev/null: the probe
+# records them at exec, then runs Yices
+mkdir -p probe
+${CC:-cc} -o probe/yices-smt2 fd-probe.c
+rm -f fd-probe.log
+( FD_PROBE_LOG=$PWD/fd-probe.log FD_PROBE_EXEC=$(command -v yices-smt2) \
+  PATH=$PWD/probe:$PATH "$ebmc" --resident-worker < requests-fd.jsonl 9< /dev/null
+  cat fd-probe.log ) | normalize > requests-fd.out
 # -I, -D, -l and -y: options.sv proves only if all four arrive
 "$ebmc" --resident-worker < requests-options.jsonl |
   normalize > requests-options.out
@@ -41,8 +98,10 @@ ${CXX:-c++} -shared -fPIC -o serializer-oom.so serializer-oom.cpp -ldl
     < serializer-oom.jsonl 2> serializer-oom.err; echo "exit=$?";
   cat serializer-oom.err ) > serializer-oom.out
 status=0
-for t in requests requests-depth requests-reset requests-undriven \
-  undriven-appended p-minus-1 requests-options options-cli requests-oom \
+for t in requests requests-off requests-depth requests-reset requests-undriven \
+  undriven-appended p-minus-1 requests-options options-cli requests-live \
+  requests-wide live-cli requests-timeout requests-cert requests-pop \
+  requests-fd requests-oom \
   requests-oom-open requests-oom-read serializer-oom; do
   if diff -u $t.expected $t.out; then echo "PASS $t"; else echo "FAIL $t"; status=1; fi
 done
