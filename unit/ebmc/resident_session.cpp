@@ -7,8 +7,10 @@ Author: EBMC contributors
 \*******************************************************************/
 
 #include <util/message.h>
+#include <util/std_expr.h>
 #include <util/tempdir.h>
 
+#include <ebmc/ebmc_error.h>
 #include <ebmc/format_hooks.h>
 #include <ebmc/resident_session.h>
 #include <langapi/mode.h>
@@ -146,4 +148,125 @@ TEST_CASE("resident session out of memory", "[core][ebmc][resident]")
   auto next = session->check(request, message_handler);
   REQUIRE(std::holds_alternative<resident_errort>(next));
   REQUIRE(std::get<resident_errort>(next).kind == kindt::POISONED);
+}
+
+TEST_CASE("resident session client hooks", "[core][ebmc][resident]")
+{
+  temp_dirt dir("resident_session_XXXXXX");
+  const std::string file = dir("main.sv");
+  std::ofstream(file)
+    << "module main(input clk, input i);\n"
+       "  wire u, v;\n"
+       "  reg [3:0] x = 0, y = 0;\n"
+       "  always @(posedge clk) begin x <= x + 1; y <= y + i; end\n"
+       "  p_x: assert property (@(posedge clk) x != 4'd2);\n"
+       "  p_y: assert property (@(posedge clk) y != 4'd1);\n"
+       "  p_u: assert property (@(posedge clk) ##1 u == $past(u));\n"
+       "  p_v: assert property (@(posedge clk) v || !v);\n"
+       "endmodule\n";
+  register_language(new_verilog_language);
+  format_hooks();
+  null_message_handlert message_handler;
+  using statust = resident_propertyt::statust;
+
+  resident_open_optionst options;
+  options.files = {file};
+  // R1: the reporter and the overrides reach the Verilog front end
+  std::vector<std::string> reported;
+  options.undriven_reporter =
+    [&](const std::vector<verilog_undriven_nett> &nets)
+  {
+    for(auto &net : nets)
+      reported.push_back(net.name);
+  };
+  options.undriven_overrides = {{"main.u", verilog_undriven_modet::CONST}};
+  // R2: holds the input i at 0, so y stays 0
+  int prepared = 0;
+  options.prepare = [&](transition_systemt &model)
+  {
+    prepared++;
+    const auto &i = model.symbol_table.lookup_ref("Verilog::$root.main.i");
+    auto &invar = model.trans_expr.invar();
+    invar = and_exprt{invar, equal_exprt{i.symbol_expr(), false_exprt{}}};
+  };
+  auto opened = resident_sessiont::open(options, message_handler);
+  REQUIRE(std::holds_alternative<std::unique_ptr<resident_sessiont>>(opened));
+  auto &session = std::get<std::unique_ptr<resident_sessiont>>(opened);
+  REQUIRE(prepared == 1);
+  REQUIRE(reported.size() == 1);
+  REQUIRE(reported.front().find(".v") != std::string::npos);
+
+  resident_check_requestt request;
+  request.bound = 3;
+  auto checked = session->check(request, message_handler);
+  REQUIRE(std::holds_alternative<resident_check_resultt>(checked));
+  auto &result = std::get<resident_check_resultt>(checked);
+  REQUIRE(result.properties.size() == 4);
+  auto property = [&](const char *name) -> const resident_propertyt &
+  {
+    for(auto &p : result.properties)
+      if(p.name == name)
+        return p;
+    return result.properties.front();
+  };
+  auto status = [&](const char *name) { return property(name).status; };
+  REQUIRE(status("main.p_y") == statust::PROVED_WITH_BOUND);
+  REQUIRE(status("main.p_u") == statust::PROVED_WITH_BOUND);
+  // R3: the witness, in the symbols of the returned table
+  const auto &p_x = property("main.p_x");
+  REQUIRE(p_x.name == "main.p_x");
+  REQUIRE(p_x.status == statust::REFUTED);
+  REQUIRE(p_x.witness_trace.has_value());
+  std::size_t symbols = 0;
+  for(auto &state : p_x.witness_trace->states)
+    for(auto &assignment : state.assignments)
+      if(assignment.lhs.id() == ID_symbol)
+      {
+        symbols++;
+        REQUIRE(result.symbol_table.has_symbol(
+          to_symbol_expr(assignment.lhs).get_identifier()));
+      }
+  REQUIRE(symbols > 0);
+
+  // R4: the model of a request with an inject item, without solving
+  request.inject = {{"main", "p_new: assert property (@(posedge clk) 1);"}};
+  auto modelled = session->model(request, message_handler);
+  REQUIRE(std::holds_alternative<resident_modelt>(modelled));
+  const auto &model = std::get<resident_modelt>(modelled);
+  REQUIRE(model.properties.properties.size() == 5);
+  REQUIRE(model.properties.properties.back().name == "main.p_new");
+  request.inject.clear();
+  auto again = session->check(request, message_handler);
+  REQUIRE(std::get<resident_check_resultt>(again).properties.size() == 4);
+  REQUIRE(prepared == 1);
+
+  // R1, R2: an exception of a callback leaves open() unchanged, also one
+  // of a type that open() maps for its own errors
+  struct reporter_errort
+  {
+  };
+  options.undriven_reporter = [](const std::vector<verilog_undriven_nett> &)
+  { throw reporter_errort{}; };
+  REQUIRE_THROWS_AS(
+    resident_sessiont::open(options, message_handler), reporter_errort);
+  options.undriven_reporter = [](const std::vector<verilog_undriven_nett> &)
+  { throw std::bad_alloc{}; };
+  REQUIRE_THROWS_AS(
+    resident_sessiont::open(options, message_handler), std::bad_alloc);
+  options.undriven_reporter = {};
+  options.prepare = [](transition_systemt &)
+  { throw ebmc_errort{} << "from prepare"; };
+  REQUIRE_THROWS_AS(
+    resident_sessiont::open(options, message_handler), ebmc_errort);
+
+  // a failure of the front end is still an error result
+  const std::string broken = dir("broken.sv");
+  std::ofstream(broken) << "module broken(\n";
+  options.files = {broken};
+  options.undriven_reporter = [](const std::vector<verilog_undriven_nett> &) {};
+  auto failed = resident_sessiont::open(options, message_handler);
+  REQUIRE(std::holds_alternative<resident_errort>(failed));
+  REQUIRE(
+    std::get<resident_errort>(failed).kind ==
+    resident_errort::kindt::EBMC_ERROR);
 }
