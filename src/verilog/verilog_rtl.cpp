@@ -37,6 +37,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "verilog_types.h"
 
 #include <algorithm>
+#include <optional>
 #include <ostream>
 #include <set>
 #include <unordered_map>
@@ -1446,6 +1447,53 @@ static exprt update_array_element(exprt array, exprt index, exprt value)
   return with_exprt{std::move(array), std::move(index), std::move(value)};
 }
 
+/// Whether the given Verilog index of an array element or a vector bit
+/// lies in the declared range low, ..., high, or an empty optional if
+/// every value of the type of the index does. The comparison is done in a
+/// signed type that is wide enough for the index and the bounds of the
+/// range, as on the read side (verilog_lowering.cpp).
+static std::optional<exprt> index_in_range(
+  const exprt &index,
+  const mp_integer &low,
+  const mp_integer &high)
+{
+  // the values of the type of the index
+  auto &index_type = index.type();
+  auto index_bits = verilog_bits_opt(index_type);
+
+  if(index_bits.has_value() && *index_bits >= 1)
+  {
+    bool is_unsigned = index_type.id() == ID_bool ||
+                       index_type.id() == ID_unsignedbv ||
+                       index_type.id() == ID_verilog_unsignedbv;
+    bool is_signed =
+      index_type.id() == ID_signedbv || index_type.id() == ID_verilog_signedbv;
+
+    if(is_unsigned && power(2, *index_bits) - 1 <= high && low <= 0)
+      return {};
+
+    if(
+      is_signed && power(2, *index_bits - 1) - 1 <= high &&
+      low <= -power(2, *index_bits - 1))
+    {
+      return {};
+    }
+  }
+
+  std::size_t index_width =
+    numeric_cast_v<std::size_t>(verilog_bits_opt(index.type()).value_or(1));
+  auto bound = std::max(low < 0 ? -low : low, high < 0 ? -high : high) + 1;
+  std::size_t compare_width = std::max<std::size_t>(
+    index_width + 1, numeric_cast_v<std::size_t>(address_bits(bound)) + 1);
+  signedbv_typet compare_type{compare_width};
+
+  exprt wide_index = typecast_exprt{index, compare_type};
+
+  return and_exprt{
+    binary_relation_exprt{wide_index, ID_ge, from_integer(low, compare_type)},
+    binary_relation_exprt{wide_index, ID_le, from_integer(high, compare_type)}};
+}
+
 verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
   const exprt &lhs,
   exprt rhs,
@@ -1468,6 +1516,9 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
     auto old_value = read_lhs(src, state, blocking);
     auto index = substitute(bit_select.index(), state);
 
+    // 1800-2017 7.4.6 and 11.5.1: an out-of-range write is a no-op
+    std::optional<exprt> in_range;
+
     // The with-expression uses the internal index, whereas the Verilog
     // index follows the declared range. Map the Verilog index to the
     // internal index, mirroring the read side (verilog_lowering.cpp).
@@ -1475,6 +1526,14 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
     {
       auto &array_type = to_verilog_array_type(src.type());
       auto index_type = array_type.index_type();
+
+      // The range check uses the Verilog index, which the conversion to
+      // the index type below may truncate.
+      in_range = index_in_range(
+        index,
+        array_type.offset(),
+        array_type.offset() + array_type.size_int() - 1);
+
       index = typecast_exprt{std::move(index), index_type};
 
       if(array_type.is_unpacked())
@@ -1501,12 +1560,19 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
             index};
         }
       }
+      else if(array_type.offset() != 0)
+      {
+        // as on the read side, packed elements start at the lowest index
+        index =
+          minus_exprt{index, from_integer(array_type.offset(), index_type)};
+      }
     }
     else
     {
       // A bit-select on a vector.
       auto width = verilog_bits(src.type());
       auto offset = to_verilog_vector_type(src.type()).offset();
+      in_range = index_in_range(index, offset, offset + width - 1);
 
       if(offset != 0)
         index = minus_exprt{index, from_integer(offset, index.type())};
@@ -1529,15 +1595,26 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
           replace_expr(element_read, update->new_value(), rhs);
         }
       }
-      auto new_value = update_array_element(
-        std::move(old_value), std::move(index), std::move(rhs));
+      exprt new_value =
+        update_array_element(old_value, std::move(index), std::move(rhs));
+
+      if(in_range.has_value())
+      {
+        new_value =
+          if_exprt{std::move(*in_range), std::move(new_value), old_value};
+      }
 
       // recursive call
       return lower_lhs(src, std::move(new_value), state, blocking);
     }
 
-    with_exprt new_value{
-      std::move(old_value), std::move(index), std::move(rhs)};
+    exprt new_value = with_exprt{old_value, std::move(index), std::move(rhs)};
+
+    if(in_range.has_value())
+    {
+      new_value =
+        if_exprt{std::move(*in_range), std::move(new_value), old_value};
+    }
 
     // recursive call
     return lower_lhs(src, std::move(new_value), state, blocking);
@@ -4563,8 +4640,12 @@ bool verilog_rtl_buildert::commit_ram_port(
     else
       return false;
   }
+  // the saved update of a range-guarded write is if(in_range, store, memory)
+  const exprt *saved = &update->second;
+  while(saved->id() == ID_if && to_if_expr(*saved).false_case() == memory)
+    saved = &to_if_expr(*saved).true_case();
   if(
-    *write != update->second || write->id() != ID_with ||
+    *write != *saved || write->id() != ID_with ||
     to_with_expr(*write).old() != memory)
     return false;
 
