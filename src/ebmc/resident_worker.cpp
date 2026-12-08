@@ -212,19 +212,24 @@ const std::set<std::string> check_options = {
   "waveform",
   "json-result"};
 
+/// the values of an option: the string overloads of cmdlinet look up long
+/// options only, so a one-letter name (e.g., -I) uses the char overloads
 std::vector<std::string> values(const cmdlinet &cmdline, const char *option)
 {
-  if(!cmdline.isset(option))
+  const bool letter = option[0] != 0 && option[1] == 0;
+  if(letter ? !cmdline.isset(option[0]) : !cmdline.isset(option))
     return {};
-  const auto &list = cmdline.get_values(option);
+  const auto &list =
+    letter ? cmdline.get_values(option[0]) : cmdline.get_values(option);
   return {list.begin(), list.end()};
 }
 
 std::optional<std::string> value(const cmdlinet &cmdline, const char *option)
 {
-  if(!cmdline.isset(option))
+  auto list = values(cmdline, option);
+  if(list.empty())
     return {};
-  return cmdline.get_value(option);
+  return list.front();
 }
 
 resident_open_optionst open_options_of(const cmdlinet &cmdline)

@@ -4,7 +4,8 @@
 # 2-bit-counter depth control, reset and assumption (inject) keys, inject
 # under --undriven const as on the edited source, k-induction, and poisoning
 # after running out of memory in a check, in the open, while reading or
-# while serializing.
+# while serializing. The short open options -I, -D, -l and -y arrive as on
+# the command line.
 # usage: run.sh EBMC
 ebmc=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 cd "$(dirname "$0")"
@@ -12,6 +13,11 @@ normalize() { sed 's/"ebmc_version": *"[^"]*"/"ebmc_version": "*"/'; }
 for t in requests requests-depth requests-reset; do
   "$ebmc" --resident-worker < $t.jsonl | normalize > $t.out
 done
+# -I, -D, -l and -y: options.sv proves only if all four arrive
+"$ebmc" --resident-worker < requests-options.jsonl |
+  normalize > requests-options.out
+"$ebmc" -I include -D EVEN -l lib/one.v -y ydir options.sv --bound 3 |
+  grep '^\[' > options-cli.out
 "$ebmc" --resident-worker < requests-undriven.jsonl | normalize > requests-undriven.out
 # the command line on the source with the item appended gives the same verdicts
 "$ebmc" undriven-appended.sv --undriven const --bound 3 | grep '^\[' > undriven-appended.out
@@ -35,7 +41,9 @@ ${CXX:-c++} -shared -fPIC -o serializer-oom.so serializer-oom.cpp -ldl
     < serializer-oom.jsonl 2> serializer-oom.err; echo "exit=$?";
   cat serializer-oom.err ) > serializer-oom.out
 status=0
-for t in requests requests-depth requests-reset requests-undriven undriven-appended p-minus-1 requests-oom requests-oom-open requests-oom-read serializer-oom; do
+for t in requests requests-depth requests-reset requests-undriven \
+  undriven-appended p-minus-1 requests-options options-cli requests-oom \
+  requests-oom-open requests-oom-read serializer-oom; do
   if diff -u $t.expected $t.out; then echo "PASS $t"; else echo "FAIL $t"; status=1; fi
 done
 exit $status
