@@ -1,0 +1,3 @@
+{"ebmc_version": "*","id": 1,"ok": true,"protocol": 1,"top": "Verilog::$root","worker_state": "clean"}
+{"exit_code": 0,"id": 2,"ok": true,"properties": [{"bound": 3,"failing_frame": null,"identifier": "Verilog::$root.options.p_even","loop_start": null,"name": "options.p_even","status": "PROVED_WITH_BOUND","witness_certificate": "NONE"}],"worker_state": "clean"}
+{"id": 3,"ok": true}
