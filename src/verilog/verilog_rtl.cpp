@@ -1447,19 +1447,16 @@ static exprt update_array_element(exprt array, exprt index, exprt value)
   return with_exprt{std::move(array), std::move(index), std::move(value)};
 }
 
-/// Whether the given Verilog index of an element of the given (packed or
-/// unpacked) array lies in the declared range of the array, or an empty
-/// optional if every value of the type of the index does. The comparison
-/// is done in a signed type that is wide enough for the index and the
-/// bounds of the range, as on the read side (verilog_lowering.cpp).
-static std::optional<exprt> array_index_in_range(
+/// Whether the given Verilog index of an array element or a vector bit
+/// lies in the declared range low, ..., high, or an empty optional if
+/// every value of the type of the index does. The comparison is done in a
+/// signed type that is wide enough for the index and the bounds of the
+/// range, as on the read side (verilog_lowering.cpp).
+static std::optional<exprt> index_in_range(
   const exprt &index,
-  const verilog_array_typet &array_type)
+  const mp_integer &low,
+  const mp_integer &high)
 {
-  // the declared indices are offset, ..., offset + size - 1
-  auto low = array_type.offset();
-  auto high = low + array_type.size_int() - 1;
-
   // the values of the type of the index
   auto &index_type = index.type();
   auto index_bits = verilog_bits_opt(index_type);
@@ -1519,8 +1516,7 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
     auto old_value = read_lhs(src, state, blocking);
     auto index = substitute(bit_select.index(), state);
 
-    // Per 1800-2017 7.4.6, a write to an array with an index outside of
-    // the declared range performs no operation.
+    // 1800-2017 7.4.6 and 11.5.1: an out-of-range write is a no-op
     std::optional<exprt> in_range;
 
     // The with-expression uses the internal index, whereas the Verilog
@@ -1533,7 +1529,10 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
 
       // The range check uses the Verilog index, which the conversion to
       // the index type below may truncate.
-      in_range = array_index_in_range(index, array_type);
+      in_range = index_in_range(
+        index,
+        array_type.offset(),
+        array_type.offset() + array_type.size_int() - 1);
 
       index = typecast_exprt{std::move(index), index_type};
 
@@ -1573,6 +1572,7 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
       // A bit-select on a vector.
       auto width = verilog_bits(src.type());
       auto offset = to_verilog_vector_type(src.type()).offset();
+      in_range = index_in_range(index, offset, offset + width - 1);
 
       if(offset != 0)
         index = minus_exprt{index, from_integer(offset, index.type())};
@@ -1608,8 +1608,13 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
       return lower_lhs(src, std::move(new_value), state, blocking);
     }
 
-    with_exprt new_value{
-      std::move(old_value), std::move(index), std::move(rhs)};
+    exprt new_value = with_exprt{old_value, std::move(index), std::move(rhs)};
+
+    if(in_range.has_value())
+    {
+      new_value =
+        if_exprt{std::move(*in_range), std::move(new_value), old_value};
+    }
 
     // recursive call
     return lower_lhs(src, std::move(new_value), state, blocking);
