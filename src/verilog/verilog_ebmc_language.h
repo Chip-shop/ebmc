@@ -12,6 +12,8 @@ Author: Daniel Kroening, dkr@amazon.com
 #ifndef EBMC_VERILOG_LANGUAGE_H
 #define EBMC_VERILOG_LANGUAGE_H
 
+#include <util/symbol_table.h>
+
 #include <ebmc/ebmc_language.h>
 
 #include "verilog_parse_tree.h"
@@ -29,9 +31,32 @@ class symbol_tablet;
 class verilog_macro_tablet;
 class verilog_scopest;
 
+/// The type-checked module hierarchy that a transition system was built
+/// from, for adding property items to the model later.
+struct verilog_elaborationt
+{
+  /// the symbol table after type checking, before RTL construction
+  symbol_tablet symbol_table;
+  /// the standard of the first parse tree, used for the RTL and the
+  /// transition relation
+  verilog_standardt transition_standard;
+  /// the single top-level module and the standard of its file, which
+  /// is used to type check the hierarchy below it
+  irep_idt top_module;
+  verilog_standardt top_standard;
+  /// the standard of the file of each module, by base name
+  std::map<irep_idt, verilog_standardt> module_standard;
+  bool warn_implicit_nets = false;
+  bool allow_constant_oob_read = false;
+};
+
 class verilog_ebmc_languaget : public ebmc_languaget
 {
 public:
+  /// When set, transition_system() stores the type-checked hierarchy
+  /// here, for a design with a single top-level module.
+  std::optional<verilog_elaborationt> *elaboration = nullptr;
+
   verilog_ebmc_languaget(
     const cmdlinet &_cmdline,
     message_handlert &_message_handler)

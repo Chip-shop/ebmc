@@ -16,6 +16,8 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "verilog_standard.h"
 #include "verilog_undriven_report.h"
 
+#include <vector>
+
 class message_handlert;
 class symbol_table_baset;
 class transt;
@@ -36,5 +38,19 @@ transt verilog_transition_relation(
   const verilog_undriven_reportert & = {},
   std::set<irep_idt> *bound_input_ports = nullptr,
   const verilog_undriven_overridest & = {});
+
+class verilog_rtl_propertyt;
+
+/// Sets the values of the symbols of the given RTL properties of the
+/// given module as verilog_transition_relation() does. Used by the
+/// resident proof worker for properties added to an existing model.
+/// Returns false when a condition needs a $ND choice, whose numbering
+/// depends on the whole module. Throws ebmc_errort on failure.
+bool verilog_transition_relation_appended_properties(
+  symbol_table_baset &,
+  const irep_idt &module_identifier,
+  verilog_standardt,
+  const std::vector<verilog_rtl_propertyt> &,
+  message_handlert &);
 
 #endif // CPROVER_VERILOG_VERILOG_TRANSITION_RELATION_H

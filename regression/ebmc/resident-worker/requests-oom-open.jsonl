@@ -1,0 +1,2 @@
+{"op":"open_design","id":1,"args":["big.sv"]}
+{"op":"check","id":2,"args":["--bound","3"]}

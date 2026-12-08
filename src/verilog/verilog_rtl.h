@@ -20,6 +20,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <iosfwd>
 #include <map>
 #include <set>
+#include <string>
 #include <vector>
 
 class message_handlert;
@@ -282,5 +283,29 @@ verilog_rtlt verilog_rtl(
   verilog_undriven_modet = verilog_undriven_modet::SEQ,
   const verilog_undriven_reportert & = {},
   const verilog_undriven_overridest & = {});
+
+/// A property that can't be added to an existing RTL representation
+/// without changing the rest of it.
+class verilog_rtl_appended_unsupportedt
+{
+public:
+  std::string reason;
+};
+
+class verilog_assert_assume_cover_module_itemt;
+
+/// The RTL properties of the given type-checked property items, as
+/// verilog_rtl() builds them when the items are the last items of the
+/// given type-checked module instance. Used by the resident proof
+/// worker. Throws ebmc_errort on a conversion error, and
+/// verilog_rtl_appended_unsupportedt when the result would also change
+/// the RTL of the module, e.g. by adding auxiliary wires.
+std::vector<verilog_rtl_propertyt> verilog_rtl_appended_properties(
+  const symbol_table_baset &,
+  const irep_idt &root_module_identifier,
+  const symbolt &module_symbol,
+  const std::vector<verilog_assert_assume_cover_module_itemt> &,
+  verilog_standardt,
+  message_handlert &);
 
 #endif // CPROVER_VERILOG_VERILOG_RTL_H

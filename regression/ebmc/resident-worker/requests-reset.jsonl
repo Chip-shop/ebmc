@@ -1,0 +1,5 @@
+{"op":"open_design","id":1,"args":["reset.sv","--reset","counter.rst"]}
+{"op":"check","id":2,"args":["--bound","6"]}
+{"op":"check","id":3,"args":["--bound","6"],"inject":[{"module":"counter","item":"a_no_en: assume property (@(posedge clk) !en);"}]}
+{"op":"check","id":4,"args":["--bound","6"]}
+{"op":"close","id":5}

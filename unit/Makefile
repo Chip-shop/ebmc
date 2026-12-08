@@ -7,6 +7,7 @@ SRC = unit_tests.cpp
 SRC += ebmc/bdd_model_checker.cpp \
        ebmc/command_file.cpp \
        ebmc/netlist.cpp \
+       ebmc/resident_session.cpp \
        ebmc/smv_word_level.cpp \
        ebmc/transition_property.cpp \
        smvlang/expr2smv.cpp \
@@ -43,12 +44,14 @@ include $(CPROVER_DIR)/src/common
 
 CXXFLAGS += -D'LOCAL_IREP_IDS=<hw_cbmc_irep_ids.h>'
 
-OBJ += ../src/ebmc/bdd_model_checker$(OBJEXT) \
-       ../src/ebmc/command_file$(OBJEXT) \
-       ../src/ebmc/instrument_past$(OBJEXT) \
-       ../src/ebmc/netlist$(OBJEXT) \
-       ../src/ebmc/output_smv_word_level$(OBJEXT) \
-       ../src/ebmc/transition_property$(OBJEXT) \
+# all of EBMC but its main(), and the libraries that EBMC links
+OBJ += $(filter-out ../src/ebmc/main$(OBJEXT), \
+         $(wildcard ../src/ebmc/*$(OBJEXT) ../src/ebmc/*/*$(OBJEXT))) \
+       $(CPROVER_DIR)/src/goto-programs/xml_expr$(OBJEXT) \
+       $(CPROVER_DIR)/src/json/json$(LIBEXT) \
+       ../src/aiger/aiger$(LIBEXT) \
+       ../src/btor/btor$(LIBEXT) \
+       $(wildcard ../src/vhdl/vhdl$(LIBEXT)) \
        ../src/smvlang/smvlang$(LIBEXT) \
        ../src/temporal-logic/temporal-logic$(LIBEXT) \
        ../src/trans-netlist/trans-netlist$(LIBEXT) \
@@ -59,6 +62,7 @@ ifneq ($(BUILD_ENV),MSVC)
 SRC += new-ic3/ic3_solver.cpp
 INCLUDES += -I ../src/ic3/minisat
 OBJ += ../src/new-ic3/new-ic3$(LIBEXT) \
+       ../src/ic3/libic3$(LIBEXT) \
        ../src/ic3/minisat/build/release/lib/libminisat.a
 endif
 

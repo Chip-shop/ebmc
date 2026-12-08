@@ -1,0 +1,2 @@
+[undriven.p_q] always undriven.q == 4'b0000: REFUTED
+[undriven.p_stable] always (##1 undriven.u == $past(undriven.u)): PROVED up to bound 3

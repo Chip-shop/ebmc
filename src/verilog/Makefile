@@ -20,6 +20,7 @@ SRC = aval_bval_encoding.cpp \
       verilog_instantiate_module.cpp \
       verilog_initializer.cpp \
       verilog_interfaces.cpp \
+      verilog_inject.cpp \
       verilog_interpreter.cpp \
       verilog_language.cpp \
       verilog_lex.yy.cpp \

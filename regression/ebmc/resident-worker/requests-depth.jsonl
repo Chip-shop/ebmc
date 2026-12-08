@@ -1,0 +1,5 @@
+{"op":"open_design","id":1,"args":["depth.sv","--systemverilog"]}
+{"op":"check","id":2,"args":["--bound","1"]}
+{"op":"check","id":3,"args":["--bound","2"]}
+{"op":"check","id":4,"args":["--bound","1"]}
+{"op":"check","id":5,"args":["--k-induction","--bound","1"]}
