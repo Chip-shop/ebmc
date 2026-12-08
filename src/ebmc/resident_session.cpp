@@ -25,6 +25,7 @@ Author: EBMC contributors
 #include "property_checker.h"
 #include "resident_encoding.h"
 
+#include <exception>
 #include <map>
 #include <set>
 
@@ -44,6 +45,26 @@ namespace
 {
 using errort = resident_errort;
 using kindt = resident_errort::kindt;
+
+/// An exception of a callback of the caller, which passes the error
+/// mapping of open() unchanged
+struct callback_exceptiont
+{
+  std::exception_ptr exception;
+};
+
+template <typename F, typename... Args>
+void call_back(const F &callback, Args &...args)
+{
+  try
+  {
+    callback(args...);
+  }
+  catch(...)
+  {
+    throw callback_exceptiont{std::current_exception()};
+  }
+}
 
 /// Out of memory always poisons. Allocation-free: the message fits the
 /// string's own buffer.
@@ -283,8 +304,9 @@ ebmc_propertiest properties(
   return result;
 }
 
+/// the result of a property; moves its witness trace
 resident_propertyt
-result_of(const ebmc_propertiest::propertyt &p, const cmdlinet &cmdline)
+result_of(ebmc_propertiest::propertyt &p, const cmdlinet &cmdline)
 {
   resident_propertyt result;
   result.identifier = p.identifier;
@@ -311,6 +333,7 @@ result_of(const ebmc_propertiest::propertyt &p, const cmdlinet &cmdline)
            ? "_counterexample.vcd"
            : "_witness.vcd");
   }
+  result.witness_trace = std::move(p.witness_trace);
   return result;
 }
 } // namespace
@@ -366,6 +389,13 @@ try
       return bad_request("invalid configuration options");
 
     if(
+      !all_verilog &&
+      (options.undriven_reporter || !options.undriven_overrides.empty()))
+    {
+      return bad_request("undriven options need Verilog input");
+    }
+
+    if(
       options.undriven.has_value() && *options.undriven != "seq" &&
       *options.undriven != "const")
     {
@@ -378,7 +408,12 @@ try
     {
       verilog_ebmc_languaget language{cmdline, message_handler};
       language.elaboration = &new_design->elaboration;
-      transition_system = language.transition_system();
+      verilog_undriven_reportert reporter;
+      if(options.undriven_reporter)
+        reporter = [&options](const std::vector<verilog_undriven_nett> &nets)
+        { call_back(options.undriven_reporter, nets); };
+      transition_system =
+        language.transition_system(reporter, options.undriven_overrides);
     }
     else
       transition_system =
@@ -391,6 +426,8 @@ try
     new_design->transition_system.main_symbol =
       &new_design->transition_system.symbol_table.lookup_ref(
         new_design->transition_system.main_symbol->name);
+    if(options.prepare)
+      call_back(options.prepare, new_design->transition_system);
     if(new_design->elaboration.has_value())
       new_design->order.emplace(*new_design->elaboration);
 
@@ -415,21 +452,37 @@ try
     return errort{kindt::EBMC_ERROR, e.what(), CPROVER_EXIT_EXCEPTION};
   }
 }
+catch(const callback_exceptiont &e)
+{
+  std::rethrow_exception(e.exception);
+}
 // covers every allocation of the call
 catch(const std::bad_alloc &)
 {
   return out_of_memory();
 }
 
+std::variant<resident_modelt, resident_errort> resident_sessiont::model(
+  const resident_check_requestt &request,
+  message_handlert &message_handler)
+{
+  std::optional<resident_modelt> model;
+  auto result = check(request, message_handler, &model);
+  if(auto error = std::get_if<resident_errort>(&result))
+    return std::move(*error);
+  return std::move(*model);
+}
+
 std::variant<resident_check_resultt, resident_errort> resident_sessiont::check(
   const resident_check_requestt &request,
-  message_handlert &caller_message_handler)
+  message_handlert &caller_message_handler,
+  std::optional<resident_modelt> *model)
 try
 {
   error_recordert recorder{caller_message_handler};
   // EBMC may cast its message handler to ui_message_handlert
   ui_message_handlert message_handler{recorder};
-  auto result = run_check(request, message_handler);
+  auto result = run_check(request, message_handler, model);
   const auto state = is_poisoned ? resident_worker_statet::POISONED
                                  : resident_worker_statet::CLEAN;
   if(auto error = std::get_if<resident_errort>(&result))
@@ -451,10 +504,13 @@ catch(const std::bad_alloc &)
 std::variant<resident_check_resultt, resident_errort>
 resident_sessiont::run_check(
   const resident_check_requestt &request,
-  message_handlert &message_handler)
+  message_handlert &message_handler,
+  std::optional<resident_modelt> *model)
 {
   if(is_poisoned)
     return errort{kindt::POISONED, "an earlier check failed; reopen", {}};
+  if(model != nullptr && request.deadline.has_value())
+    return bad_request("deadline_ms is for checks only");
 
   const auto start = std::chrono::steady_clock::now();
   // honored by the solver calls of live BMC only
@@ -511,6 +567,13 @@ resident_sessiont::run_check(
       injection,
       design->order.has_value() ? &*design->order : nullptr,
       message_handler);
+
+    if(model != nullptr)
+    {
+      model->emplace(
+        resident_modelt{std::move(transition_system), std::move(selected)});
+      return resident_check_resultt{};
+    }
 
     if(cmdline.isset("buechi"))
       instrument_buechi(
@@ -569,6 +632,7 @@ resident_sessiont::run_check(
         if(!p.is_disabled())
           check_result.properties.push_back(result_of(p, cmdline));
     }
+    check_result.symbol_table = std::move(transition_system.symbol_table);
     return check_result;
   }
   catch(const resident_errort &error)

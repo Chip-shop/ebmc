@@ -18,10 +18,15 @@ Author: EBMC contributors
 #define CPROVER_EBMC_RESIDENT_SESSION_H
 
 #include <util/irep.h>
+#include <util/symbol_table.h>
+
+#include <verilog/verilog_undriven_report.h>
 
 #include "ebmc_properties.h"
+#include "transition_system.h"
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -49,6 +54,13 @@ struct resident_open_optionst
   /// checks. Off is for debugging: each check gets a fresh unwinding,
   /// conversion and solver.
   bool live = true;
+  /// For the Verilog front end: called with the read-but-undriven nets, and
+  /// the policies of individual undriven nets. Exceptions propagate.
+  verilog_undriven_reportert undriven_reporter;
+  verilog_undriven_overridest undriven_overrides;
+  /// Runs once on the elaborated model, before any check. Exceptions
+  /// propagate.
+  std::function<void(transition_systemt &)> prepare;
 };
 
 /// A module item appended before `endmodule` of a module
@@ -101,6 +113,8 @@ struct resident_propertyt
   std::optional<std::string> witness_path;
   using certificatet = ebmc_propertiest::propertyt::witness_certificatet;
   certificatet certificate;
+  /// the certified witness, in the symbols of the check
+  std::optional<trans_tracet> witness_trace;
 };
 
 /// A worker after a request: usable, or poisoned by an unrecoverable
@@ -117,6 +131,15 @@ struct resident_check_resultt
   int exit_code;
   std::vector<resident_propertyt> properties;
   resident_worker_statet state = resident_worker_statet::CLEAN;
+  /// the symbols of the check's model, which the witnesses refer to
+  symbol_tablet symbol_table;
+};
+
+/// The model and the properties of a check, before any solving
+struct resident_modelt
+{
+  transition_systemt model;
+  ebmc_propertiest properties;
 };
 
 /// A request that failed as a whole. ENGINE_ERROR leaves the worker clean
@@ -150,7 +173,15 @@ public:
 
   /// Runs one check; its messages go to \p message_handler
   std::variant<resident_check_resultt, resident_errort>
-  check(const resident_check_requestt &, message_handlert &);
+  check(const resident_check_requestt &request, message_handlert &handler)
+  {
+    return check(request, handler, nullptr);
+  }
+
+  /// The model and properties that check() would solve, with the inject
+  /// items, without solving; a request with a deadline is a bad request
+  std::variant<resident_modelt, resident_errort>
+  model(const resident_check_requestt &, message_handlert &);
 
   /// After an unrecoverable failure every check is refused
   bool poisoned() const;
@@ -162,8 +193,15 @@ public:
 
 private:
   explicit resident_sessiont(std::unique_ptr<designt>);
-  std::variant<resident_check_resultt, resident_errort>
-  run_check(const resident_check_requestt &, message_handlert &);
+  // with a model, stops before solving and stores the model there
+  std::variant<resident_check_resultt, resident_errort> check(
+    const resident_check_requestt &,
+    message_handlert &,
+    std::optional<resident_modelt> *model);
+  std::variant<resident_check_resultt, resident_errort> run_check(
+    const resident_check_requestt &,
+    message_handlert &,
+    std::optional<resident_modelt> *model);
   std::unique_ptr<designt> design;
   bool is_poisoned = false;
 };
