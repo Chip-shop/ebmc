@@ -80,6 +80,12 @@ public:
     const verilog_undriven_reportert &,
     const verilog_undriven_overridest &);
 
+  /// The RTL properties of module-level property items that are added at
+  /// the end of the given type-checked module instance. Throws errort.
+  std::vector<verilog_rtl_propertyt> build_appended_properties(
+    const symbolt &module_symbol,
+    const std::vector<verilog_assert_assume_cover_module_itemt> &);
+
 protected:
   const irep_idt module;
   const symbol_table_baset &symbol_table;
@@ -6957,6 +6963,29 @@ verilog_rtlt verilog_rtl_buildert::build(
   return std::move(rtl);
 }
 
+std::vector<verilog_rtl_propertyt>
+verilog_rtl_buildert::build_appended_properties(
+  const symbolt &module_symbol,
+  const std::vector<verilog_assert_assume_cover_module_itemt> &items)
+{
+  // the module's own 'default disable iff', as in build_module
+  default_disable_iff = {};
+
+  for(auto &module_item :
+      to_verilog_module_expr(module_symbol.value).module_items())
+  {
+    if(module_item.id() == ID_verilog_default_disable)
+      default_disable_iff = to_verilog_default_disable(module_item).cond();
+  }
+
+  for(auto &item : items)
+    build_property(item);
+
+  default_disable_iff = {};
+
+  return std::move(rtl.properties);
+}
+
 /*******************************************************************\
 
 Function: verilog_rtlt::output
@@ -7124,6 +7153,52 @@ verilog_rtlt verilog_rtl(
         auxiliary_symbol_table.lookup_ref(identifier));
 
     return rtl;
+  }
+  catch(verilog_rtl_buildert::errort error)
+  {
+    messaget message{message_handler};
+
+    if(error.what().empty())
+      message.error();
+    else
+    {
+      message.error().source_location = error.source_location();
+      message.error() << error.what() << messaget::eom;
+    }
+
+    throw ebmc_errort{}.with_exit_code(2);
+  }
+}
+
+std::vector<verilog_rtl_propertyt> verilog_rtl_appended_properties(
+  const symbol_table_baset &symbol_table,
+  const irep_idt &root_module_identifier,
+  const symbolt &module_symbol,
+  const std::vector<verilog_assert_assume_cover_module_itemt> &items,
+  verilog_standardt standard,
+  message_handlert &message_handler)
+{
+  symbol_tablet auxiliary_symbol_table;
+  const namespacet ns(symbol_table, auxiliary_symbol_table);
+
+  verilog_rtl_buildert builder(
+    standard,
+    symbol_table,
+    auxiliary_symbol_table,
+    ns,
+    root_module_identifier,
+    message_handler);
+
+  try
+  {
+    auto properties = builder.build_appended_properties(module_symbol, items);
+
+    // Auxiliary wires would add definitions to the transition relation.
+    if(!auxiliary_symbol_table.symbols.empty())
+      throw verilog_rtl_appended_unsupportedt{
+        "the property needs auxiliary wires"};
+
+    return properties;
   }
   catch(verilog_rtl_buildert::errort error)
   {

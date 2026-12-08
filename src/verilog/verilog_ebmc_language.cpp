@@ -854,6 +854,27 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
     return {};
   }
 
+  if(elaboration != nullptr && top_level_modules.size() == 1)
+  {
+    verilog_elaborationt result;
+    result.symbol_table = symbol_table;
+    result.transition_standard = parse_trees.front().standard;
+    result.top_module = top_level_modules.front();
+    result.top_standard = result.transition_standard;
+    for(auto &parse_tree : parse_trees)
+      for(const auto &item : parse_tree.items)
+        if(item.id() == ID_verilog_module)
+        {
+          auto base_name = to_verilog_module_source(item).base_name();
+          result.module_standard.emplace(base_name, parse_tree.standard);
+          if(base_name == result.top_module)
+            result.top_standard = parse_tree.standard;
+        }
+    result.warn_implicit_nets = cmdline.isset("warn-implicit-nets");
+    result.allow_constant_oob_read = cmdline.isset("allow-constant-oob-read");
+    elaboration->emplace(std::move(result));
+  }
+
   // generate the transition system from $root
   auto transition_system = create_transition_system(
     parse_trees.front().standard,

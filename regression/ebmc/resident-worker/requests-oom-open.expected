@@ -1,0 +1,2 @@
+{"error": {"kind": "out-of-memory","message": "Out of memory"},"exit_code": 6,"id": 1,"ok": false,"worker_state": "poisoned"}
+{"error": {"kind": "poisoned","message": "an earlier request failed; reopen"},"id": 2,"ok": false,"worker_state": "poisoned"}

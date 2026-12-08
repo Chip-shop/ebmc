@@ -1,0 +1,21 @@
+{"op":"check","id":1,"args":["--bound","3"]}
+{"op":"open_design","id":2,"args":["iso.sv","--bound","3"]}
+{"op":"open_design","id":3,"args":["iso.sv","--top","iso"]}
+{"op":"check","id":4,"args":["--bound","3","--property","iso.p_three"]}
+{"op":"check","id":5,"args":["--bound","3","--property","iso.p_wrap"]}
+{"op":"check","id":6,"args":["--bound","3","--property","iso.p_nine"]}
+{"op":"check","id":7,"args":["--bound","3","--property","iso.p_nine"]}
+{"op":"check","id":8,"args":["--bound","3","--property","iso.p_wrap"]}
+{"op":"check","id":9,"args":["--bound","3","--property","iso.p_three"]}
+{"op":"check","id":10,"args":["--bound","3","--show-trans"]}
+{"op":"check","id":11,"args":["--bound","3","--yices","--z3"]}
+{"op":"check","id":12,"args":["--k-induction","--bound","1","--property","iso.p_wrap"]}
+{"op":"check","id":13,"args":["--bound","2","--property","iso.p_three"],"inject":[{"module":"iso","item":"a_in_small: assume property (@(posedge clk) in < 4'd2);"}]}
+not json
+{"op":"check","id":14,"args":["--bound","3"],"deadline_ms":1000}
+{"op":"check","id":15,"args":["--bound","oops"]}
+{"op":"check","id":16,"args":["--bound","1","-p","1'b1"]}
+{"op":"check","id":17,"args":["--bound","1"],"inject":[{"module":"iso","item":"bad: assert property (@(posedge clk) missing_signal);"}]}
+{"op":"check","id":18,"args":["--bound","3","--property","iso.p_wrap"]}
+{"op":"check","id":19,"args":["--bound","3","-p-1"]}
+{"op":"close","id":20}

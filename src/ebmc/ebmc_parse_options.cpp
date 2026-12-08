@@ -37,6 +37,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "property_checker.h"
 #include "random_traces.h"
 #include "ranking_function.h"
+#include "resident_worker.h"
 #include "show_properties.h"
 #include "show_trans.h"
 
@@ -167,6 +168,9 @@ int ebmc_parse_optionst::doit()
 
   register_languages();
   format_hooks();
+
+  if(cmdline.isset("resident-worker"))
+    return resident_worker(cmdline);
 
   if(cmdline.isset("version"))
   {

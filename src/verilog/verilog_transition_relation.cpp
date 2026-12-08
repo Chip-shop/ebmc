@@ -77,6 +77,10 @@ public:
     std::set<irep_idt> *bound_input_ports,
     const verilog_undriven_overridest &);
 
+  /// Set the values of the given property symbols as convert() does.
+  /// Returns false when the conditions need nondeterministic choices.
+  bool convert_appended_properties(const std::vector<verilog_rtl_propertyt> &);
+
 protected:
   const irep_idt module;
   symbol_table_baset &symbol_table;
@@ -1500,6 +1504,16 @@ void verilog_transition_relationt::convert_properties(const verilog_rtlt &rtl)
   }
 }
 
+bool verilog_transition_relationt::convert_appended_properties(
+  const std::vector<verilog_rtl_propertyt> &properties)
+{
+  verilog_rtlt rtl;
+  rtl.properties = properties;
+  convert_properties(rtl);
+  // $ND choices are numbered per conversion.
+  return nondet_count == 0;
+}
+
 /*******************************************************************\
 
 Function: verilog_transition_relationt::convert
@@ -1630,6 +1644,44 @@ transt verilog_transition_relation(
   {
     return converter.convert(
       undriven_const, report_undriven, bound_input_ports, overrides);
+  }
+  catch(verilog_transition_relationt::errort error)
+  {
+    messaget message{message_handler};
+
+    if(error.what().empty())
+      message.error();
+    else
+    {
+      message.error().source_location = error.source_location();
+      message.error() << error.what() << messaget::eom;
+    }
+
+    throw ebmc_errort{}.with_exit_code(2);
+  }
+}
+
+bool verilog_transition_relation_appended_properties(
+  symbol_table_baset &symbol_table,
+  const irep_idt &module_identifier,
+  verilog_standardt standard,
+  const std::vector<verilog_rtl_propertyt> &properties,
+  message_handlert &message_handler)
+{
+  const namespacet ns(symbol_table);
+
+  verilog_transition_relationt converter(
+    standard,
+    symbol_table,
+    ns,
+    module_identifier,
+    false,
+    false,
+    message_handler);
+
+  try
+  {
+    return converter.convert_appended_properties(properties);
   }
   catch(verilog_transition_relationt::errort error)
   {

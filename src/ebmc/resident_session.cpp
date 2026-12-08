@@ -1,0 +1,570 @@
+/*******************************************************************\
+
+Module: Resident Proof Sessions
+
+Author: EBMC contributors
+
+\*******************************************************************/
+
+#include "resident_session.h"
+
+#include <util/cmdline.h>
+#include <util/config.h>
+#include <util/exception_utils.h>
+#include <util/exit_codes.h>
+#include <util/invariant.h>
+#include <util/ui_message.h>
+
+#include <verilog/verilog_ebmc_language.h>
+#include <verilog/verilog_inject.h>
+
+#include "build_transition_system.h"
+#include "ebmc_error.h"
+#include "ebmc_parse_options.h"
+#include "instrument_buechi.h"
+#include "property_checker.h"
+
+#include <map>
+#include <set>
+
+struct resident_sessiont::designt
+{
+  /// the open options in command-line form
+  std::vector<std::string> arguments;
+  std::optional<verilog_elaborationt> elaboration;
+  std::optional<verilog_instance_ordert> order;
+  // declared last: refers to nothing above
+  transition_systemt transition_system;
+};
+
+namespace
+{
+using errort = resident_errort;
+using kindt = resident_errort::kindt;
+
+/// Out of memory always poisons. Allocation-free: the message fits the
+/// string's own buffer.
+errort out_of_memory()
+{
+  return {
+    kindt::OUT_OF_MEMORY,
+    "Out of memory",
+    CPROVER_EXIT_INTERNAL_OUT_OF_MEMORY,
+    resident_worker_statet::POISONED};
+}
+
+errort bad_request(std::string message)
+{
+  return {kindt::BAD_REQUEST, std::move(message), {}};
+}
+
+/// Forwards the messages and keeps the text of the errors: the command
+/// line prints some errors, e.g., of a conversion, before it throws
+class error_recordert : public message_handlert
+{
+public:
+  explicit error_recordert(message_handlert &_next) : next(_next)
+  {
+  }
+
+  void print(unsigned level, const std::string &message) override
+  {
+    record(level, message);
+    next.print(level, message);
+  }
+
+  void print(
+    unsigned level,
+    const std::string &message,
+    const source_locationt &location) override
+  {
+    record(level, location.as_string() + ": " + message);
+    next.print(level, message, location);
+  }
+
+  void print(unsigned level, const xmlt &xml) override
+  {
+    next.print(level, xml);
+  }
+
+  void print(unsigned level, const jsont &json) override
+  {
+    next.print(level, json);
+  }
+
+  void flush(unsigned level) override
+  {
+    next.flush(level);
+  }
+
+  /// the message of an error that the exception does not carry
+  std::string message_of(const std::string &what) const
+  {
+    return what.empty() ? errors : what;
+  }
+
+private:
+  message_handlert &next;
+  std::string errors;
+
+  void record(unsigned level, const std::string &message)
+  {
+    if(level != messaget::M_ERROR || message.empty())
+      return;
+    if(!errors.empty())
+      errors += '\n';
+    errors += message;
+  }
+};
+
+/// the command line of the given arguments, with EBMC's options
+cmdlinet parse(const std::vector<std::string> &arguments)
+{
+  std::vector<const char *> argv{"ebmc"};
+  for(auto &argument : arguments)
+    argv.push_back(argument.c_str());
+  cmdlinet cmdline;
+  if(cmdline.parse(int(argv.size()), argv.data(), EBMC_OPTIONS))
+    throw bad_request("cannot parse the option " + cmdline.unknown_arg);
+  return cmdline;
+}
+
+void add(
+  std::vector<std::string> &arguments,
+  const char *option,
+  const std::vector<std::string> &values)
+{
+  for(auto &value : values)
+    arguments.insert(arguments.end(), {option, value});
+}
+
+void add(
+  std::vector<std::string> &arguments,
+  const char *option,
+  const std::optional<std::string> &value)
+{
+  if(value.has_value())
+    arguments.insert(arguments.end(), {option, *value});
+}
+
+void add(std::vector<std::string> &arguments, const char *option, bool value)
+{
+  if(value)
+    arguments.push_back(option);
+}
+
+std::vector<std::string> arguments(const resident_open_optionst &options)
+{
+  std::vector<std::string> result;
+  add(result, "-I", options.include_paths);
+  add(result, "-D", options.defines);
+  add(result, "-l", options.library_files);
+  add(result, "-y", options.library_dirs);
+  add(result, "--libext", options.library_extensions);
+  add(result, "--top", options.top);
+  add(result, "--module", options.module);
+  add(result, "--reset", options.reset);
+  add(result, "--undriven", options.undriven);
+  add(result, "--systemverilog", options.systemverilog);
+  add(result, "--vl2smv-extensions", options.vl2smv_extensions);
+  add(result, "--warn-implicit-nets", options.warn_implicit_nets);
+  add(result, "--allow-constant-oob-read", options.allow_constant_oob_read);
+  add(result, "--ignore-initial", options.ignore_initial);
+  add(result, "--initial-zero", options.initial_zero);
+  if(options.verbosity.has_value())
+    add(result, "--verbosity", std::to_string(*options.verbosity));
+  result.insert(result.end(), options.files.begin(), options.files.end());
+  return result;
+}
+
+/// the solver options a check may give
+const std::set<std::string> solvers = {
+  "bitwuzla",
+  "boolector",
+  "cvc5",
+  "mathsat",
+  "yices",
+  "z3",
+  "minisat",
+  "cadical",
+  "ipasir"};
+
+std::vector<std::string> arguments(const resident_check_requestt &request)
+{
+  using enginet = resident_check_requestt::enginet;
+  std::vector<std::string> result;
+  static const std::map<enginet, const char *> engines = {
+    {enginet::K_INDUCTION, "--k-induction"},
+    {enginet::BDD, "--bdd"},
+    {enginet::IC3, "--ic3"},
+    {enginet::NEW_IC3, "--new-ic3"},
+    {enginet::AIG, "--aig"}};
+  if(auto engine = engines.find(request.engine); engine != engines.end())
+    result.push_back(engine->second);
+  if(request.bound.has_value())
+    add(result, "--bound", std::to_string(*request.bound));
+  add(result, "--property", request.properties);
+  if(request.solver.has_value())
+  {
+    if(solvers.count(*request.solver) == 0)
+      throw bad_request("unknown solver " + *request.solver);
+    result.push_back("--" + *request.solver);
+  }
+  add(result, "--coi", request.coi);
+  add(result, "--coi-seed", request.coi_seed);
+  add(result, "--buechi", request.buechi);
+  add(result, "--finite-prefix", request.finite_prefix);
+  add(result, "--witness-lasso", request.witness_lasso);
+  add(result, "--witness-lasso-memory", request.witness_lasso_memory);
+  add(result, "--trace", request.trace);
+  add(result, "--waveform", request.waveform);
+  add(result, "--vcd", request.vcd);
+  add(result, "--json-result", request.json_result);
+  return result;
+}
+
+/// a copy of the resident model that owns its symbols
+transition_systemt copy_model(const transition_systemt &resident)
+{
+  transition_systemt copy = resident;
+  copy.main_symbol = &copy.symbol_table.lookup_ref(resident.main_symbol->name);
+  return copy;
+}
+
+/// The properties of the model as the command line selects them. New
+/// properties go where the command line creates them: after the
+/// properties of every instance that the type checker finishes no later
+/// than the instance of the new property.
+ebmc_propertiest properties(
+  const cmdlinet &cmdline,
+  const transition_systemt &transition_system,
+  const std::optional<verilog_injectiont> &injection,
+  const verilog_instance_ordert *order,
+  message_handlert &message_handler)
+{
+  if(cmdline.isset('p'))
+    return ebmc_propertiest::from_command_line(
+      cmdline, transition_system, message_handler);
+
+  auto result = ebmc_propertiest::from_transition_system(
+    transition_system, message_handler);
+
+  if(injection.has_value())
+  {
+    std::map<irep_idt, std::size_t> owner;
+    for(std::size_t i = 0; i < injection->properties.size(); i++)
+      owner[injection->properties[i].name] = injection->owners[i];
+
+    ebmc_propertiest::propertiest resident, injected;
+    for(auto &p : result.properties)
+      (owner.count(p.identifier) ? injected : resident).push_back(p);
+
+    ebmc_propertiest::propertiest merged;
+    auto next = injected.begin();
+    for(auto &p : resident)
+    {
+      auto key = order->owner(p.identifier);
+      while(next != injected.end() && owner[next->identifier] < key)
+        merged.push_back(*next++);
+      merged.push_back(p);
+    }
+    merged.insert(merged.end(), next, injected.end());
+
+    std::size_t number = 0;
+    for(auto &p : merged)
+      p.number = number++;
+    result.properties = std::move(merged);
+  }
+
+  result.select_property(cmdline, message_handler);
+  return result;
+}
+
+resident_propertyt
+result_of(const ebmc_propertiest::propertyt &p, const cmdlinet &cmdline)
+{
+  resident_propertyt result;
+  result.identifier = p.identifier;
+  result.name = p.name;
+  result.status = p.status;
+  result.reason = p.failure_reason;
+  result.certificate = p.witness_certificate;
+  if(
+    p.is_proved_with_bound() ||
+    p.status == ebmc_propertiest::propertyt::statust::REFUTED_WITH_BOUND)
+    result.bound = p.bound;
+  if(p.has_witness_trace())
+  {
+    const auto &trace = p.witness_trace.value();
+    result.failing_frame = trace.get_min_failing_timeframe();
+    result.loop_start = trace.loop_start;
+    // as report_results names the file
+    if(cmdline.isset("vcd"))
+      result.witness_path =
+        cmdline.get_value("vcd") + '.' + id2string(p.name) +
+        (p.is_refuted() ||
+             p.status ==
+               ebmc_propertiest::propertyt::statust::REFUTED_WITH_BOUND
+           ? "_counterexample.vcd"
+           : "_witness.vcd");
+  }
+  return result;
+}
+} // namespace
+
+resident_sessiont::resident_sessiont(std::unique_ptr<designt> _design)
+  : design(std::move(_design))
+{
+}
+
+resident_sessiont::~resident_sessiont() = default;
+
+bool resident_sessiont::poisoned() const
+{
+  return is_poisoned;
+}
+
+irep_idt resident_sessiont::top() const
+{
+  return design->transition_system.main_symbol->name;
+}
+
+std::variant<std::unique_ptr<resident_sessiont>, resident_errort>
+resident_sessiont::open(
+  const resident_open_optionst &options,
+  message_handlert &caller_message_handler)
+try
+{
+  error_recordert recorder{caller_message_handler};
+  // EBMC may cast its message handler to ui_message_handlert
+  ui_message_handlert message_handler{recorder};
+  messaget log{message_handler};
+  try
+  {
+    if(options.files.empty())
+      return bad_request("no input file given");
+
+    auto new_design = std::make_unique<designt>();
+    new_design->arguments = arguments(options);
+    auto cmdline = parse(new_design->arguments);
+
+    bool all_verilog = true;
+    for(auto &file : options.files)
+    {
+      const auto dot = file.rfind('.');
+      const auto ext = dot == std::string::npos ? "" : file.substr(dot);
+      if(ext == ".vv" || (!file.empty() && file[0] == '+'))
+        return bad_request("unsupported input " + file);
+      all_verilog = all_verilog && (ext == ".v" || ext == ".sv");
+    }
+
+    if(config.set(cmdline))
+      return bad_request("invalid configuration options");
+
+    if(
+      options.undriven.has_value() && *options.undriven != "seq" &&
+      *options.undriven != "const")
+    {
+      throw ebmc_errort{}.with_exit_code(2)
+        << "--undriven expects const or seq";
+    }
+
+    std::optional<transition_systemt> transition_system;
+    if(all_verilog)
+    {
+      verilog_ebmc_languaget language{cmdline, message_handler};
+      language.elaboration = &new_design->elaboration;
+      transition_system = language.transition_system();
+    }
+    else
+      transition_system =
+        ebmc_languagest{cmdline, message_handler}.transition_system();
+
+    if(!transition_system.has_value())
+      return bad_request("the options produce no model");
+
+    new_design->transition_system = std::move(*transition_system);
+    new_design->transition_system.main_symbol =
+      &new_design->transition_system.symbol_table.lookup_ref(
+        new_design->transition_system.main_symbol->name);
+    if(new_design->elaboration.has_value())
+      new_design->order.emplace(*new_design->elaboration);
+
+    return std::unique_ptr<resident_sessiont>(
+      new resident_sessiont(std::move(new_design)));
+  }
+  catch(const resident_errort &error)
+  {
+    return error;
+  }
+  catch(const ebmc_errort &e)
+  {
+    log.error() << e.what() << messaget::eom;
+    return errort{
+      kindt::EBMC_ERROR,
+      recorder.message_of(e.what()),
+      e.exit_code().value_or(6)};
+  }
+  catch(const cprover_exception_baset &e)
+  {
+    log.error() << e.what() << messaget::eom;
+    return errort{kindt::EBMC_ERROR, e.what(), CPROVER_EXIT_EXCEPTION};
+  }
+}
+// covers every allocation of the call
+catch(const std::bad_alloc &)
+{
+  return out_of_memory();
+}
+
+std::variant<resident_check_resultt, resident_errort> resident_sessiont::check(
+  const resident_check_requestt &request,
+  message_handlert &caller_message_handler)
+try
+{
+  error_recordert recorder{caller_message_handler};
+  // EBMC may cast its message handler to ui_message_handlert
+  ui_message_handlert message_handler{recorder};
+  auto result = run_check(request, message_handler);
+  const auto state = is_poisoned ? resident_worker_statet::POISONED
+                                 : resident_worker_statet::CLEAN;
+  if(auto error = std::get_if<resident_errort>(&result))
+  {
+    error->message = recorder.message_of(error->message);
+    error->state = state;
+  }
+  else
+    std::get<resident_check_resultt>(result).state = state;
+  return result;
+}
+// covers every allocation of the call
+catch(const std::bad_alloc &)
+{
+  is_poisoned = true;
+  return out_of_memory();
+}
+
+std::variant<resident_check_resultt, resident_errort>
+resident_sessiont::run_check(
+  const resident_check_requestt &request,
+  message_handlert &message_handler)
+{
+  if(is_poisoned)
+    return errort{kindt::POISONED, "an earlier check failed; reopen", {}};
+
+  // honored by the live encoding only
+  if(request.deadline.has_value())
+    return bad_request("deadline_ms needs the live encoding");
+
+  messaget log{message_handler};
+  try
+  {
+    // exactly the command line `ebmc <open options> <check options>`
+    auto all_arguments = design->arguments;
+    const auto check_arguments = arguments(request);
+    all_arguments.insert(
+      all_arguments.end(), check_arguments.begin(), check_arguments.end());
+    auto cmdline = parse(all_arguments);
+    // the expression is a value, never argument text (e.g., -p -1)
+    if(request.expression.has_value())
+      cmdline.set('p', *request.expression);
+
+    auto transition_system = copy_model(design->transition_system);
+
+    std::optional<verilog_injectiont> injection;
+    if(!request.inject.empty())
+    {
+      if(!design->elaboration.has_value())
+        return bad_request("inject needs a single-top Verilog design");
+      std::vector<verilog_injected_itemt> items;
+      for(auto &item : request.inject)
+        items.push_back({item.module, item.item});
+      injection = verilog_inject_properties(
+        *design->elaboration, *design->order, items, message_handler);
+      for(auto &symbol : injection->properties)
+        if(transition_system.symbol_table.add(symbol))
+          throw ebmc_errort{}.with_exit_code(2)
+            << "property identifier `" << symbol.base_name << "' already used";
+    }
+
+    auto selected = properties(
+      cmdline,
+      transition_system,
+      injection,
+      design->order.has_value() ? &*design->order : nullptr,
+      message_handler);
+
+    if(cmdline.isset("buechi"))
+      instrument_buechi(
+        transition_system, selected, cmdline.isset("new-ic3"), message_handler);
+
+    auto result =
+      property_checker(cmdline, transition_system, selected, message_handler);
+
+    if(result.status == property_checker_resultt::statust::ERROR)
+      return errort{
+        kindt::ENGINE_ERROR,
+        "the property checker reported an error",
+        result.exit_code()};
+
+    resident_check_resultt check_result;
+    check_result.exit_code = result.exit_code();
+    if(result.status == property_checker_resultt::statust::VERIFICATION_RESULT)
+    {
+      for(auto &p : result.properties)
+        if(!p.is_disabled())
+          check_result.properties.push_back(result_of(p, cmdline));
+    }
+    return check_result;
+  }
+  catch(const resident_errort &error)
+  {
+    return error;
+  }
+  catch(const verilog_injection_unsupportedt &e)
+  {
+    log.error() << "unsupported injection: " << e.reason << messaget::eom;
+    return bad_request("unsupported injection: " + e.reason);
+  }
+  catch(const ebmc_errort &e)
+  {
+    if(!e.what().empty())
+    {
+      if(e.location().is_not_nil())
+        log.error().source_location = e.location();
+      log.error() << "error: " << messaget::red << e.what() << messaget::reset
+                  << messaget::eom;
+    }
+    return errort{
+      kindt::EBMC_ERROR,
+      e.what(),
+      e.exit_code().value_or(CPROVER_EXIT_EXCEPTION)};
+  }
+  catch(const invalid_command_line_argument_exceptiont &e)
+  {
+    log.error() << e.what() << messaget::eom;
+    return errort{kindt::EBMC_ERROR, e.what(), CPROVER_EXIT_USAGE_ERROR};
+  }
+  catch(const cprover_exception_baset &e)
+  {
+    log.error() << e.what() << messaget::eom;
+    return errort{kindt::EBMC_ERROR, e.what(), CPROVER_EXIT_EXCEPTION};
+  }
+  catch(const std::bad_alloc &)
+  {
+    throw; // for check()
+  }
+  catch(const std::exception &e)
+  {
+    // the state after an unexpected exception is not trusted
+    log.error() << e.what() << messaget::eom;
+    is_poisoned = true;
+    return errort{kindt::ENGINE_ERROR, e.what(), CPROVER_EXIT_EXCEPTION};
+  }
+  catch(const invariant_failedt &e)
+  {
+    log.error() << e.what() << messaget::eom;
+    is_poisoned = true;
+    return errort{kindt::ENGINE_ERROR, e.what(), CPROVER_EXIT_EXCEPTION};
+  }
+}

@@ -27,3 +27,6 @@ unit/unit_tests
 # test outputs
 regression/**/*.log
 regression/**/*.out
+regression/ebmc/resident-worker/big.sv
+regression/ebmc/resident-worker/serializer-oom.so
+regression/ebmc/resident-worker/serializer-oom.err

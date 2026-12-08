@@ -1,0 +1,3 @@
+{"ebmc_version": "*","id": 1,"ok": true,"protocol": 1,"top": "Verilog::$root","worker_state": "clean"}
+{"error": {"kind": "out-of-memory","message": "Out of memory"},"exit_code": 6,"id": 2,"ok": false,"worker_state": "poisoned"}
+{"error": {"kind": "poisoned","message": "an earlier request failed; reopen"},"id": 3,"ok": false,"worker_state": "poisoned"}

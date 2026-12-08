@@ -39,6 +39,8 @@ SRC = \
       random_traces.cpp \
       ranking_function.cpp \
       report_results.cpp \
+      resident_session.cpp \
+      resident_worker.cpp \
       show_formula_solver.cpp \
       show_modules.cpp \
       show_properties.cpp \
@@ -58,6 +60,7 @@ OBJ+= $(CPROVER_DIR)/util/util$(LIBEXT) \
       $(CPROVER_DIR)/big-int/big-int$(LIBEXT) \
       $(CPROVER_DIR)/langapi/langapi$(LIBEXT) \
       $(CPROVER_DIR)/goto-programs/xml_expr$(OBJEXT) \
+      $(CPROVER_DIR)/json/json$(LIBEXT) \
       $(CPROVER_DIR)/solvers/solvers$(LIBEXT) \
       ../temporal-logic/temporal-logic$(LIBEXT) \
       ../trans-netlist/trans-netlist$(LIBEXT) \
