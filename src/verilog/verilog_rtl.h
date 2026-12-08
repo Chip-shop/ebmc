@@ -190,12 +190,6 @@ public:
   }
 };
 
-enum class verilog_undriven_modet
-{
-  SEQ,
-  CONST
-};
-
 /// The register-transfer level (RTL) representation of a Verilog
 /// module: a map from identifiers to a map from slices to the
 /// definition of the slice, the initial values, further constraints,
@@ -286,6 +280,7 @@ verilog_rtlt verilog_rtl(
   verilog_standardt,
   message_handlert &,
   verilog_undriven_modet = verilog_undriven_modet::SEQ,
-  const verilog_undriven_reportert & = {});
+  const verilog_undriven_reportert & = {},
+  const verilog_undriven_overridest & = {});
 
 #endif // CPROVER_VERILOG_VERILOG_RTL_H

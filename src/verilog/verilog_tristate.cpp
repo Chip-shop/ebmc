@@ -851,7 +851,7 @@ void verilog_resolve_nets(
     return expr;
   };
 
-  // Only --undriven const populates these ranges during synthesis.
+  // These ranges were selected for constant floating values during synthesis.
   // Leave the initial value unconstrained and hold it across transitions.
   // The physical drive of the corresponding bits remains high impedance.
   for(const auto &[id, ranges] : rtl.undriven)

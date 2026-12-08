@@ -74,7 +74,8 @@ public:
   transt convert(
     bool undriven_const,
     const verilog_undriven_reportert &,
-    std::set<irep_idt> *bound_input_ports);
+    std::set<irep_idt> *bound_input_ports,
+    const verilog_undriven_overridest &);
 
 protected:
   const irep_idt module;
@@ -1514,7 +1515,8 @@ Function: verilog_transition_relationt::convert
 transt verilog_transition_relationt::convert(
   bool undriven_const,
   const verilog_undriven_reportert &report_undriven,
-  std::set<irep_idt> *bound_input_ports)
+  std::set<irep_idt> *bound_input_ports,
+  const verilog_undriven_overridest &overrides)
 {
   symbolt &module_symbol = symbol_table.get_writeable_ref(module);
 
@@ -1531,7 +1533,8 @@ transt verilog_transition_relationt::convert(
     message_handler,
     undriven_const ? verilog_undriven_modet::CONST
                    : verilog_undriven_modet::SEQ,
-    report_undriven);
+    report_undriven,
+    overrides);
 
   if(bound_input_ports)
     *bound_input_ports = rtl.bound_input_ports;
@@ -1609,7 +1612,8 @@ transt verilog_transition_relation(
   message_handlert &message_handler,
   bool undriven_const,
   const verilog_undriven_reportert &report_undriven,
-  std::set<irep_idt> *bound_input_ports)
+  std::set<irep_idt> *bound_input_ports,
+  const verilog_undriven_overridest &overrides)
 {
   const namespacet ns(symbol_table);
 
@@ -1625,7 +1629,7 @@ transt verilog_transition_relation(
   try
   {
     return converter.convert(
-      undriven_const, report_undriven, bound_input_ports);
+      undriven_const, report_undriven, bound_input_ports, overrides);
   }
   catch(verilog_transition_relationt::errort error)
   {

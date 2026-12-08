@@ -45,7 +45,9 @@ public:
 
   /// Build the transition system and report floating reads from the same RTL.
   std::optional<transition_systemt>
-  transition_system(const verilog_undriven_reportert &);
+  transition_system(
+    const verilog_undriven_reportert &,
+    const verilog_undriven_overridest & = {});
 
   /// a Verilog parse tree forest
   using parse_treet = verilog_parse_treet;
@@ -99,7 +101,8 @@ protected:
     symbol_tablet &&,
     bool undriven_const,
     const verilog_undriven_reportert &,
-    bool record_port_bindings = false);
+    bool record_port_bindings = false,
+    const verilog_undriven_overridest & = {});
 
   void create_reset_logic(const std::string &, transition_systemt &);
 

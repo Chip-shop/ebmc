@@ -75,7 +75,10 @@ public:
 
   // throws errort on error
   verilog_rtlt
-  build(verilog_undriven_modet, const verilog_undriven_reportert &);
+  build(
+    verilog_undriven_modet,
+    const verilog_undriven_reportert &,
+    const verilog_undriven_overridest &);
 
 protected:
   const irep_idt module;
@@ -6902,17 +6905,46 @@ Function: verilog_rtl_buildert::build
 
 verilog_rtlt verilog_rtl_buildert::build(
   verilog_undriven_modet undriven,
-  const verilog_undriven_reportert &report_undriven)
+  const verilog_undriven_reportert &report_undriven,
+  const verilog_undriven_overridest &overrides)
 {
   const symbolt &module_symbol = ns.lookup(module);
 
   build_module(module_symbol);
   // Detect floating slices before finalizing the physical net drivers.
-  std::vector<verilog_undriven_nett> report;
-  if(report_undriven)
-    report = describe_undriven(ns, find_undriven(true));
-  if(undriven == verilog_undriven_modet::CONST)
-    rtl.undriven = find_undriven(false);
+  auto reads =
+    report_undriven ? find_undriven(true) : verilog_rtlt::undriven_mapt{};
+  if(undriven == verilog_undriven_modet::CONST || !overrides.empty())
+  {
+    std::set<irep_idt> inout_nets;
+    if(!overrides.empty())
+      for(std::size_t i = 0; i < inout_bits.size(); ++i)
+        inout_nets.insert(inout_bits[i].first);
+
+    auto ranges = find_undriven(false);
+    for(const auto &[name, mode] : overrides)
+    {
+      const irep_idt id = id2string(module) + "." + name;
+      if(inout_nets.count(id))
+        throw ebmc_errort{}.with_exit_code(2)
+          << "undriven override '" << name
+          << "' does not support aliases connected through an inout port";
+      auto it = ranges.find(id);
+      if(
+        it == ranges.end() || it->second.size() != 1 ||
+        it->second.front().width() != verilog_bits(ns.lookup(it->first).type))
+        throw ebmc_errort{}.with_exit_code(2)
+          << "undriven override '" << name
+          << "' does not name a wholly undriven net";
+      reads.erase(it->first);
+      if(mode == verilog_undriven_modet::SEQ)
+        ranges.erase(it);
+      else if(undriven == verilog_undriven_modet::SEQ)
+        rtl.undriven.insert(ranges.extract(it));
+    }
+    if(undriven == verilog_undriven_modet::CONST)
+      rtl.undriven = std::move(ranges);
+  }
 
   finish_net_drivers();
   // now that all drivers are known
@@ -6920,7 +6952,7 @@ verilog_rtlt verilog_rtl_buildert::build(
   mark_self_dependent_wires();
 
   if(report_undriven)
-    report_undriven(report);
+    report_undriven(describe_undriven(ns, reads));
 
   return std::move(rtl);
 }
@@ -7068,7 +7100,8 @@ verilog_rtlt verilog_rtl(
   verilog_standardt standard,
   message_handlert &message_handler,
   verilog_undriven_modet undriven,
-  const verilog_undriven_reportert &report_undriven)
+  const verilog_undriven_reportert &report_undriven,
+  const verilog_undriven_overridest &overrides)
 {
   // the auxiliary wires introduced by the builder
   symbol_tablet auxiliary_symbol_table;
@@ -7084,7 +7117,7 @@ verilog_rtlt verilog_rtl(
 
   try
   {
-    auto rtl = builder.build(undriven, report_undriven);
+    auto rtl = builder.build(undriven, report_undriven, overrides);
 
     for(auto &identifier : rtl.auxiliary_wires)
       rtl.auxiliary_symbols.push_back(
