@@ -1,0 +1,9 @@
+CORE
+out_of_range_index_write4.sv
+--bound 3
+^\[main\.p_keep\] .*: PROVED up to bound 3$
+^\[main\.p_dual\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring

@@ -1,0 +1,10 @@
+CORE
+out_of_range_index_dual_port1.sv
+--bound 3
+^\[main\.p_both\] .*: PROVED up to bound 3$
+^\[main\.p_one\] .*: PROVED up to bound 3$
+^\[main\.p_ctl\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
