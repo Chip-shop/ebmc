@@ -1447,12 +1447,12 @@ static exprt update_array_element(exprt array, exprt index, exprt value)
   return with_exprt{std::move(array), std::move(index), std::move(value)};
 }
 
-/// Whether the given Verilog index of an element of the given unpacked
-/// array lies in the declared range of the array, or an empty optional if
-/// every value of the type of the index does. The comparison is done
-/// in a signed type that is wide enough for the index and the bounds of
-/// the range, as on the read side (verilog_lowering.cpp).
-static std::optional<exprt> unpacked_array_index_in_range(
+/// Whether the given Verilog index of an element of the given (packed or
+/// unpacked) array lies in the declared range of the array, or an empty
+/// optional if every value of the type of the index does. The comparison
+/// is done in a signed type that is wide enough for the index and the
+/// bounds of the range, as on the read side (verilog_lowering.cpp).
+static std::optional<exprt> array_index_in_range(
   const exprt &index,
   const verilog_array_typet &array_type)
 {
@@ -1519,8 +1519,8 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
     auto old_value = read_lhs(src, state, blocking);
     auto index = substitute(bit_select.index(), state);
 
-    // Per 1800-2017 7.4.6, a write to an unpacked array with an index
-    // outside of the declared range performs no operation.
+    // Per 1800-2017 7.4.6, a write to an array with an index outside of
+    // the declared range performs no operation.
     std::optional<exprt> in_range;
 
     // The with-expression uses the internal index, whereas the Verilog
@@ -1533,8 +1533,7 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
 
       // The range check uses the Verilog index, which the conversion to
       // the index type below may truncate.
-      if(array_type.is_unpacked())
-        in_range = unpacked_array_index_in_range(index, array_type);
+      in_range = array_index_in_range(index, array_type);
 
       index = typecast_exprt{std::move(index), index_type};
 
