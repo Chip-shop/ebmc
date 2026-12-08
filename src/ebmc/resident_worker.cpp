@@ -27,8 +27,11 @@ Author: EBMC contributors
 #include "resident_session.h"
 #include "resident_worker.h"
 
+#include <cerrno>
 #include <charconv>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
 #include <fcntl.h>
 #include <iostream>
 #include <set>
@@ -429,7 +432,7 @@ json_objectt json_property(const resident_propertyt &p)
 class workert
 {
 public:
-  explicit workert(FILE *_out) : out(_out)
+  workert(FILE *_out, bool _live) : out(_out), live(_live)
   {
   }
 
@@ -468,6 +471,8 @@ public:
 
 private:
   FILE *out;
+  /// the resident encoding of every design: live, or off for debugging
+  bool live;
   std::unique_ptr<resident_sessiont> session;
   std::optional<unsigned> verbosity;
   /// after an unrecoverable failure; a successful open clears it
@@ -507,6 +512,7 @@ json_objectt workert::open(const json_objectt &request)
   auto arguments = string_array(request, "args");
   auto options =
     open_options_of(parse_arguments(arguments, open_options, "open_design"));
+  options.live = live;
   verbosity = options.verbosity;
   redirect_outputt redirect(optional_string(request, "log"));
   auto ui = message_handler();
@@ -563,9 +569,28 @@ json_objectt workert::check(const json_objectt &request)
       std::chrono::milliseconds{number(deadline->second.value, "deadline_ms")};
   }
 
+  // The log is opened before the check, its results after it. --vcd is
+  // the raw prefix of the files <prefix>.<property>_<suffix>.vcd.
+  const auto log = optional_string(request, "log");
+  if(log.has_value())
+  {
+    const auto path = [](const std::string &p)
+    { return std::filesystem::absolute(p).lexically_normal().string(); };
+    const auto log_path = path(*log);
+    const auto &json = check_request.json_result;
+    const auto &vcd = check_request.vcd;
+    if(
+      (json.has_value() && path(*json) == log_path) ||
+      (vcd.has_value() &&
+       (path(*vcd) == log_path || log_path.rfind(path(*vcd + '.'), 0) == 0)))
+    {
+      throw bad_requestt{"log must not be a result output path"};
+    }
+  }
+
   std::optional<std::variant<resident_check_resultt, resident_errort>> result;
   {
-    redirect_outputt redirect(optional_string(request, "log"));
+    redirect_outputt redirect(log);
     auto ui = message_handler();
     result = session->check(check_request, ui);
   }
@@ -642,9 +667,18 @@ int resident_worker(const cmdlinet &cmdline)
   std::size_t options = 0;
   for(const auto &name : cmdline.option_names())
     options += name.empty() ? 0 : 1;
-  if(!cmdline.args.empty() || options != 1)
+  const bool encoding = cmdline.isset("resident-encoding");
+  if(!cmdline.args.empty() || options != 1u + encoding)
   {
-    std::cerr << "--resident-worker takes no other arguments\n";
+    std::cerr << "--resident-worker takes only --resident-encoding\n";
+    return CPROVER_EXIT_USAGE_ERROR;
+  }
+  // live by default; off is for debugging
+  const std::string mode =
+    encoding ? cmdline.get_value("resident-encoding") : "live";
+  if(mode != "live" && mode != "off")
+  {
+    std::cerr << "--resident-encoding expects live or off\n";
     return CPROVER_EXIT_USAGE_ERROR;
   }
 
@@ -658,30 +692,51 @@ int resident_worker(const cmdlinet &cmdline)
   FILE *protocol = ::fdopen(protocol_fd, "w");
   if(protocol == nullptr)
     return CPROVER_EXIT_EXCEPTION;
+  // So does the original stdin: the solvers that EBMC starts read /dev/null.
+  const int request_fd = ::fcntl(0, F_DUPFD_CLOEXEC, 3);
+  const int null_fd = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+  if(request_fd < 0 || null_fd < 0 || ::dup2(null_fd, 0) < 0)
+    return CPROVER_EXIT_EXCEPTION;
+  ::close(null_fd);
+  FILE *requests = ::fdopen(request_fd, "r");
+  if(requests == nullptr)
+    return CPROVER_EXIT_EXCEPTION;
 
-  workert worker(protocol);
+  workert worker(protocol, mode == "live");
+  char *buffer = nullptr;
+  std::size_t capacity = 0;
   std::string line;
   while(true)
   {
-    // getline reports an allocation failure as a bad stream
-    try
-    {
-      std::getline(std::cin, line);
-    }
-    catch(const std::bad_alloc &)
-    {
-      std::cin.setstate(std::ios::badbit);
-    }
     std::optional<int> exit_code;
-    if(std::cin.bad())
-      exit_code = worker.out_of_memory();
-    // the end of the input closes the session
-    else if(std::cin.fail())
-      exit_code = 0;
-    else if(!line.empty())
-      exit_code = worker.request(line);
+    errno = 0;
+    const auto length = ::getline(&buffer, &capacity, requests);
+    if(length < 0)
+    {
+      // the end of the input closes the session; getline reports an
+      // allocation failure as ENOMEM
+      exit_code = std::feof(requests) ? 0
+                  : errno == ENOMEM   ? worker.out_of_memory()
+                                      : CPROVER_EXIT_EXCEPTION;
+    }
+    else
+    {
+      try
+      {
+        const bool newline = length > 0 && buffer[length - 1] == '\n';
+        line.assign(buffer, static_cast<std::size_t>(length) - newline);
+      }
+      catch(const std::bad_alloc &)
+      {
+        exit_code = worker.out_of_memory();
+      }
+      if(!exit_code.has_value() && !line.empty())
+        exit_code = worker.request(line);
+    }
     if(exit_code.has_value())
     {
+      std::free(buffer);
+      std::fclose(requests);
       std::fclose(protocol);
       return *exit_code;
     }

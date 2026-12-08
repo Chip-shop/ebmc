@@ -30,3 +30,9 @@ regression/**/*.out
 regression/ebmc/resident-worker/big.sv
 regression/ebmc/resident-worker/serializer-oom.so
 regression/ebmc/resident-worker/serializer-oom.err
+regression/ebmc/resident-worker/fd-probe.log
+regression/ebmc/resident-worker/probe/
+regression/ebmc/resident-worker/stall-count
+regression/ebmc/resident-worker/cert-*
+regression/ebmc/resident-worker/demo.*
+regression/ebmc/resident-worker/sub/

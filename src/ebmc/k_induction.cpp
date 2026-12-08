@@ -21,6 +21,7 @@ Author: Daniel Kroening, daniel.kroening@inf.ethz.ch
 #include "ebmc_solver_factory.h"
 #include "instrument_past.h"
 #include "liveness_to_safety.h"
+#include "resident_encoding.h"
 
 #include <fstream>
 
@@ -268,6 +269,11 @@ void k_inductiont::induction_base()
 {
   message.status() << "Induction Base" << messaget::eom;
 
+  // the base has its own resident key
+  auto store = resident_encoding();
+  if(store != nullptr)
+    store->phase = "kind-base";
+
   auto result = bmc(
     k,
     false, // convert_only
@@ -278,6 +284,9 @@ void k_inductiont::induction_base()
     solver_factory,
     message.get_message_handler(),
     coi_seed);
+
+  if(store != nullptr)
+    store->phase = "bmc";
 
   properties.properties = std::move(result.properties);
 }

@@ -1,0 +1,10 @@
+{"ebmc_version": "*","id": 1,"ok": true,"protocol": 1,"top": "Verilog::$root","worker_state": "clean"}
+{"error": {"kind": "timeout","message": "the deadline passed"},"id": 2,"ok": false,"worker_state": "clean"}
+{"exit_code": 0,"id": 3,"ok": true,"properties": [{"bound": 1,"failing_frame": null,"identifier": "Verilog::$root.hard.p_easy","loop_start": null,"name": "hard.p_easy","status": "PROVED_WITH_BOUND","witness_certificate": "NONE"}],"worker_state": "clean"}
+{"error": {"kind": "timeout","message": "the deadline passed"},"id": 4,"ok": false,"worker_state": "clean"}
+{"exit_code": 0,"id": 5,"ok": true,"properties": [{"bound": 1,"failing_frame": null,"identifier": "Verilog::$root.hard.p_easy","loop_start": null,"name": "hard.p_easy","status": "PROVED_WITH_BOUND","witness_certificate": "NONE"}],"worker_state": "clean"}
+{"error": {"kind": "bad-request","message": "deadline_ms needs BMC with MiniSAT or Yices"},"id": 6,"ok": false,"worker_state": "clean"}
+{"error": {"kind": "bad-request","message": "deadline_ms must be positive"},"id": 7,"ok": false,"worker_state": "clean"}
+{"error": {"kind": "bad-request","message": "invalid deadline_ms"},"id": 8,"ok": false,"worker_state": "clean"}
+{"error": {"kind": "bad-request","message": "invalid deadline_ms"},"id": 9,"ok": false,"worker_state": "clean"}
+{"id": 10,"ok": true}

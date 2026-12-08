@@ -1,0 +1,10 @@
+{"op":"open_design","id":1,"args":["hard.sv"]}
+{"op":"check","id":2,"args":["--bound","1","--yices","--property","hard.p_prime"],"deadline_ms":500}
+{"op":"check","id":3,"args":["--bound","1","--yices","--property","hard.p_easy"]}
+{"op":"check","id":4,"args":["--bound","1","--property","hard.p_prime"],"deadline_ms":500}
+{"op":"check","id":5,"args":["--bound","1","--property","hard.p_easy"]}
+{"op":"check","id":6,"args":["--k-induction","--bound","1"],"deadline_ms":500}
+{"op":"check","id":7,"args":["--bound","1","--property","hard.p_easy"],"deadline_ms":0}
+{"op":"check","id":8,"args":["--bound","1","--property","hard.p_easy"],"deadline_ms":-5}
+{"op":"check","id":9,"args":["--bound","1","--property","hard.p_easy"],"deadline_ms":1.5}
+{"op":"close","id":10}

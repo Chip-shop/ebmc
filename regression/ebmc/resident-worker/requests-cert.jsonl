@@ -1,0 +1,7 @@
+{"op":"open_design","id":1,"args":["parity.sv"]}
+{"op":"check","id":2,"args":["--bound","3","--yices","--property","parity.p_two","--json-result","cert-2.json"],"log":"cert-2.json"}
+{"op":"check","id":3,"args":["--bound","3","--yices","--property","parity.p_two","--vcd","demo"],"log":"demo.parity.p_two_counterexample.vcd"}
+{"op":"check","id":4,"args":["--bound","3","--yices","--property","parity.p_two","--vcd","sub/.."],"log":"sub/...parity.p_two_counterexample.vcd"}
+{"op":"check","id":5,"args":["--bound","3","--yices","--property","parity.p_two","--json-result","cert-2.json","--vcd","cert-2"],"deadline_ms":2000}
+{"op":"check","id":6,"args":["--bound","3","--yices","--property","parity.p_two","--json-result","cert-3.json"]}
+{"op":"close","id":7}

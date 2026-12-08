@@ -1,0 +1,5 @@
+{"ebmc_version": "*","id": 1,"ok": true,"protocol": 1,"top": "Verilog::$root","worker_state": "clean"}
+{"exit_code": 10,"id": 2,"ok": true,"properties": [{"bound": null,"failing_frame": null,"identifier": "Verilog::$root.parity.a_small","loop_start": null,"name": "parity.a_small","status": "ASSUMED","witness_certificate": "NONE"},{"bound": 3,"failing_frame": null,"identifier": "Verilog::$root.parity.p_low","loop_start": null,"name": "parity.p_low","status": "PROVED_WITH_BOUND","witness_certificate": "NONE"},{"bound": null,"failing_frame": 2,"identifier": "Verilog::$root.parity.p_two","loop_start": 49,"name": "parity.p_two","status": "REFUTED","witness_certificate": "LASSO"}],"worker_state": "clean"}
+{"id": 3,"ok": true}
+fds: 0 1 2
+one-shot stdin: /dev/null

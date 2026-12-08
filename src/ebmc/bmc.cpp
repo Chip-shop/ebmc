@@ -8,6 +8,9 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include "bmc.h"
 
+#include <util/cmdline.h>
+#include <util/expr_util.h>
+
 #include <solvers/prop/literal_expr.h>
 #include <trans-word-level/cone_of_influence.h>
 #include <trans-word-level/lasso.h>
@@ -15,9 +18,14 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <trans-word-level/unwind.h>
 
 #include "ebmc_error.h"
+#include "ebmc_solver_factory.h"
+#include "resident_encoding.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <fstream>
+#include <optional>
 
 void bmc_with_assumptions(
   std::size_t bound,
@@ -223,6 +231,449 @@ static bool have_supported_property(ebmc_propertiest &properties)
   return have_supported;
 }
 
+/// Converts the properties at the positions [first, last), in order, as
+/// bmc() does; returns whether lasso constraints are required.
+static bool convert_properties(
+  ebmc_propertiest &properties,
+  std::size_t first,
+  std::size_t last,
+  decision_proceduret &solver,
+  std::size_t no_timeframes,
+  message_handlert &message_handler)
+{
+  bool requires_lasso_constraints = false;
+
+  std::size_t position = 0;
+  for(auto &property : properties.properties)
+  {
+    if(position < first || position >= last)
+    {
+      position++;
+      continue;
+    }
+    position++;
+
+    if(property.is_disabled() || property.is_failure())
+      continue;
+
+    // Is it supported by the BMC engine?
+    if(!bmc_supports_property(property.normalized_expr))
+    {
+      property.failure("property not supported by BMC engine");
+      continue;
+    }
+
+    auto obligations = ::property(
+      property.normalized_expr,
+      !property.is_exists_path(),
+      message_handler,
+      no_timeframes);
+
+    if(uses_lasso_symbol(obligations))
+      requires_lasso_constraints = true;
+
+    property.timeframe_handles = handles(obligations, solver);
+
+    // If it's an assumption, then add it as constraint.
+    if(property.is_assumed())
+      solver.set_to_true(conjunction(property.timeframe_handles));
+  }
+
+  return requires_lasso_constraints;
+}
+
+static void solve_properties(
+  std::size_t bound,
+  bool bmc_with_assumptions,
+  const transition_systemt &transition_system,
+  ebmc_propertiest &properties,
+  decision_proceduret &solver,
+  message_handlert &message_handler)
+{
+  messaget message(message_handler);
+
+  message.status() << "Solving with " << solver.decision_procedure_text()
+                   << messaget::eom;
+
+  auto sat_start_time = std::chrono::steady_clock::now();
+
+  if(bmc_with_assumptions)
+  {
+    ::bmc_with_assumptions(
+      bound, transition_system, properties, solver, message_handler);
+  }
+  else
+  {
+    ::bmc_with_iterative_constraint_strengthening(
+      bound, transition_system, properties, solver, message_handler);
+  }
+
+  auto sat_stop_time = std::chrono::steady_clock::now();
+
+  message.statistics()
+    << "Solver time: "
+    << std::chrono::duration<double>(sat_stop_time - sat_start_time).count()
+    << messaget::eom;
+}
+
+/// releases the live context and detaches its base's recorder
+static void drop_live_context(resident_encodingt &store)
+{
+  if(!store.live_context.has_value())
+    return;
+  auto *base = store.live_context->base;
+  if(base != nullptr && base->sink != nullptr)
+    base->sink->detach();
+  store.live_context.reset();
+}
+
+/// Word-level BMC on the resident encoding. The base is the unwinding
+/// plus the background properties: the design assumptions that precede
+/// the first queried property in the conversion order. Returns nothing
+/// when the check cannot use the resident encoding.
+static std::optional<property_checker_resultt> resident_bmc(
+  resident_encodingt &store,
+  std::size_t bound,
+  bool bmc_with_assumptions,
+  const transt &trans_expr,
+  const transition_systemt &transition_system,
+  ebmc_propertiest &properties,
+  message_handlert &message_handler)
+{
+  const auto &cmdline = *store.cmdline;
+
+  // in-process MiniSAT, or Yices
+  for(const char *option :
+      {"bitwuzla", "boolector", "cvc5", "mathsat", "z3", "cadical", "ipasir"})
+  {
+    if(cmdline.isset(option))
+      return {};
+  }
+
+  const std::size_t no_timeframes = bound + 1;
+
+  // the background prefix
+  std::size_t first_query = 0;
+  std::vector<exprt> background;
+  for(auto &property : properties.properties)
+  {
+    if(
+      property.is_disabled() || property.is_failure() ||
+      !property.is_assumed() ||
+      store.injected_properties.count(property.identifier) != 0)
+    {
+      break;
+    }
+    background.push_back(property.normalized_expr);
+    first_query++;
+  }
+
+  // the converter copies do not carry function applications
+  auto has_function_application = [](const exprt &expr)
+  { return has_subexpr(expr, ID_function_application); };
+  if(
+    has_function_application(trans_expr) ||
+    std::any_of(background.begin(), background.end(), has_function_application))
+  {
+    return {};
+  }
+
+  const bool yices = cmdline.isset("yices");
+  resident_keyt key{
+    trans_expr,
+    no_timeframes,
+    transition_system.main_symbol->name,
+    store.phase,
+    yices,
+    std::move(background)};
+
+  messaget message(message_handler);
+
+  // lookup, comparing the full key; keep the list in use order
+  auto base_it = std::find_if(
+    store.bases.begin(),
+    store.bases.end(),
+    [&key](const resident_baset &base) { return base.key == key; });
+
+  if(base_it != store.bases.end())
+    store.bases.splice(store.bases.begin(), store.bases, base_it);
+  else
+  {
+    store.bases.emplace_front(std::move(key));
+    // a base whose construction fails is discarded
+    struct discard_on_throwt
+    {
+      resident_encodingt &store;
+      bool armed = true;
+      ~discard_on_throwt()
+      {
+        if(armed)
+          store.bases.pop_front();
+      }
+    } discard_on_throw{store};
+
+    auto &base = store.bases.front();
+    base.symbol_table = transition_system.symbol_table;
+    base.ns = std::make_unique<namespacet>(base.symbol_table);
+    base.messages.set_target(&message_handler);
+    decision_proceduret *converter;
+    if(yices)
+    {
+      base.smt2 =
+        make_ebmc_smt2_dec(smt2_convt::solvert::YICES, *base.ns, base.messages);
+      converter = base.smt2.get();
+    }
+    else
+    {
+      base.sink = std::make_unique<resident_cnft>(base.messages);
+      base.converter =
+        std::make_unique<resident_boolbvt>(*base.ns, *base.sink, base.messages);
+      converter = base.converter.get();
+    }
+
+    word_level_unwind_optionst unwind_options;
+    unwind_options.add_initial_state = true;
+    ::unwind(
+      base.key.trans,
+      base.messages,
+      *converter,
+      no_timeframes,
+      *base.ns,
+      unwind_options);
+
+    base.requires_lasso_constraints = convert_properties(
+      properties, 0, first_query, *converter, no_timeframes, base.messages);
+
+    auto property_it = properties.properties.begin();
+    for(std::size_t i = 0; i < first_query; i++, property_it++)
+      base.background_handles.push_back(property_it->timeframe_handles);
+
+    if(base.sink != nullptr)
+      base.sink->end_recording();
+    discard_on_throw.armed = false;
+  }
+
+  // evict the least recently used bases beyond max_bases, and inactive
+  // ones (all but the front) beyond the inactive budget
+  auto inactive_bytes = [&store]
+  {
+    std::size_t sum = 0;
+    for(auto it = std::next(store.bases.begin()); it != store.bases.end(); it++)
+      sum += it->bytes();
+    return sum;
+  };
+  while(store.bases.size() > store.max_bases ||
+        (store.bases.size() > 1 && inactive_bytes() > store.inactive_budget))
+  {
+    if(
+      store.live_context.has_value() &&
+      store.live_context->base == &store.bases.back())
+    {
+      drop_live_context(store);
+    }
+    store.bases.pop_back();
+  }
+
+  auto &base = store.bases.front();
+
+  // A query that fails (an exception, or an error of the decision
+  // procedure) discards its base and the live context.
+  struct release_on_exitt
+  {
+    resident_encodingt &store;
+    resident_baset *base;
+    bool failed = true;
+    ~release_on_exitt()
+    {
+      const bool live =
+        store.live_context.has_value() && store.live_context->base == base;
+      if(live && failed)
+        drop_live_context(store);
+      else if(!live && base->sink != nullptr)
+        base->sink->detach();
+      base->messages.set_target(nullptr);
+      if(failed)
+      {
+        store.bases.remove_if([this](const resident_baset &b)
+                              { return &b == base; });
+      }
+    }
+  } release_on_exit{store, &base};
+  base.messages.set_target(&message_handler);
+
+  std::unique_ptr<cnft> backend;
+  std::optional<resident_boolbvt> sat_solver;
+  std::optional<smt2_dect> smt2_solver;
+  std::optional<guarded_decision_proceduret> guarded;
+  decision_proceduret *solver;
+
+  // A live MiniSAT converter post-processes only once: a query that may
+  // need post-processing runs on a fresh solver with the base replayed.
+  bool deferred = false;
+  if(base.sink != nullptr)
+  {
+    for(const auto &property : properties.properties)
+    {
+      if(
+        !property.is_disabled() &&
+        base.converter->may_defer(property.normalized_expr))
+      {
+        deferred = true;
+        break;
+      }
+    }
+  }
+
+  if(deferred)
+  {
+    drop_live_context(store);
+    backend = make_ebmc_sat_solver(cmdline, message_handler);
+    message.status() << "Using " << backend->solver_text() << messaget::eom;
+    base.sink->attach(*backend);
+    sat_solver.emplace(*base.converter);
+    solver = &*sat_solver;
+  }
+  else
+  {
+    // the live context, rebuilt from the base when needed
+    auto &live = store.live_context;
+    const bool sat = base.smt2 == nullptr;
+    const bool rebuild =
+      !live.has_value() || live->base != &base ||
+      live->guards >= store.max_guards ||
+      (sat ? base.sink->added_bytes() >=
+               std::max<std::size_t>(base.bytes() / 4, std::size_t{1} << 20)
+           : !live->session->ok());
+
+    if(rebuild)
+    {
+      drop_live_context(store);
+      live.emplace();
+      live->base = &base;
+      if(sat)
+      {
+        // the backend outlives the check: it logs via the base's handler
+        live->backend = make_ebmc_sat_solver(cmdline, base.messages);
+        message.status() << "Using " << live->backend->solver_text()
+                         << messaget::eom;
+        base.sink->attach(*live->backend);
+        // a later query may reuse any base literal through the converter
+        const auto base_variables =
+          static_cast<literalt::var_not>(base.sink->base_variable_count());
+        for(literalt::var_not v = 1; v < base_variables; v++)
+          live->backend->set_frozen(literalt{v, false});
+        live->converter.emplace(*base.converter);
+        live->converter->set_all_frozen();
+      }
+      else
+      {
+        live->session = std::make_shared<smt2_live_sessiont>(
+          std::vector<std::string>{"yices-smt2", "--incremental"});
+      }
+    }
+
+    live->guards++;
+    if(sat)
+    {
+      // a deadline sets the limit before each solve
+      live->backend->set_time_limit_seconds(0);
+      // everything the query asserts is under a fresh activation literal
+      const literalt guard = base.sink->new_variable();
+      base.sink->set_frozen(guard);
+      guarded.emplace(*live->converter, literal_exprt{guard});
+      solver = &*guarded;
+    }
+    else
+    {
+      // the query is one push/pop scope on the session
+      live->session->set_deadline(
+        store.deadline.value_or(std::chrono::steady_clock::time_point::max()));
+      smt2_solver.emplace(*base.smt2, message_handler);
+      smt2_solver->set_live_session(live->session);
+      solver = &*smt2_solver;
+    }
+  }
+
+  // every solve of the check is bounded by its deadline
+  std::optional<deadline_decision_proceduret> bounded;
+  if(store.deadline.has_value())
+  {
+    // MiniSAT: the fallback's backend or the live one; Yices: none
+    propt *prop = backend != nullptr    ? backend.get()
+                  : guarded.has_value() ? store.live_context->backend.get()
+                                        : nullptr;
+    solver = &bounded.emplace(*solver, prop, *store.deadline);
+  }
+
+  auto property_it = properties.properties.begin();
+  for(std::size_t i = 0; i < first_query; i++, property_it++)
+    property_it->timeframe_handles = base.background_handles[i];
+
+  message.status() << "Properties" << messaget::eom;
+
+  const bool requires_lasso_constraints =
+    base.requires_lasso_constraints | convert_properties(
+                                        properties,
+                                        first_query,
+                                        properties.properties.size(),
+                                        *solver,
+                                        no_timeframes,
+                                        message_handler);
+
+  if(requires_lasso_constraints)
+  {
+    message.status() << "Adding lasso constraints" << messaget::eom;
+    lasso_constraints(*solver, no_timeframes, *base.ns, base.key.main_module);
+  }
+
+  auto failures = [&properties]
+  {
+    return std::count_if(
+      properties.properties.begin(),
+      properties.properties.end(),
+      [](const ebmc_propertiest::propertyt &p) { return p.is_failure(); });
+  };
+  const auto failures_before = failures();
+
+  solve_properties(
+    bound,
+    bmc_with_assumptions,
+    transition_system,
+    properties,
+    *solver,
+    message_handler);
+
+  // a live SMT2 query closes its scope; a failure there ends the session
+  // and fails the query
+  const bool scope_closed =
+    !smt2_solver.has_value() || smt2_solver->end_live_query();
+  bounded.reset();
+  guarded.reset();
+  sat_solver.reset();
+  smt2_solver.reset();
+  // keep the base unless the decision procedure reported an error
+  release_on_exit.failed = failures() != failures_before;
+  if(!scope_closed)
+  {
+    // no verdict of this query is published
+    message.error() << "SMT2 live session: closing the query scope failed"
+                    << messaget::eom;
+    for(auto &property : properties.properties)
+      if(
+        !property.is_disabled() && !property.is_assumed() &&
+        !property.is_failure())
+      {
+        property.witness_trace.reset();
+        property.failure("live SMT2 session: closing the query scope failed");
+      }
+    release_on_exit.failed = true;
+    // the request fails as a whole
+    store.scope_failed = true;
+  }
+
+  return property_checker_resultt{std::move(properties)};
+}
+
 property_checker_resultt bmc(
   std::size_t bound,
   bool convert_only,
@@ -265,6 +716,22 @@ property_checker_resultt bmc(
 
   message.status() << "Generating Decision Problem" << messaget::eom;
 
+  // the resident encoding of a resident session
+  if(auto store = resident_encoding();
+     store != nullptr && store->live && !convert_only)
+  {
+    auto result = resident_bmc(
+      *store,
+      bound,
+      bmc_with_assumptions,
+      trans_expr,
+      transition_system,
+      properties,
+      message_handler);
+    if(result.has_value())
+      return std::move(*result);
+  }
+
   // convert the transition system
   const namespacet ns(transition_system.symbol_table);
 
@@ -280,35 +747,13 @@ property_checker_resultt bmc(
   // convert the properties
   message.status() << "Properties" << messaget::eom;
 
-  bool requires_lasso_constraints = false;
-
-  for(auto &property : properties.properties)
-  {
-    if(property.is_disabled() || property.is_failure())
-      continue;
-
-    // Is it supported by the BMC engine?
-    if(!bmc_supports_property(property.normalized_expr))
-    {
-      property.failure("property not supported by BMC engine");
-      continue;
-    }
-
-    auto obligations = ::property(
-      property.normalized_expr,
-      !property.is_exists_path(),
-      message_handler,
-      no_timeframes);
-
-    if(uses_lasso_symbol(obligations))
-      requires_lasso_constraints = true;
-
-    property.timeframe_handles = handles(obligations, solver);
-
-    // If it's an assumption, then add it as constraint.
-    if(property.is_assumed())
-      solver.set_to_true(conjunction(property.timeframe_handles));
-  }
+  bool requires_lasso_constraints = convert_properties(
+    properties,
+    0,
+    properties.properties.size(),
+    solver,
+    no_timeframes,
+    message_handler);
 
   // lasso constraints, if needed
   if(requires_lasso_constraints)
@@ -345,28 +790,13 @@ property_checker_resultt bmc(
   }
   else
   {
-    message.status() << "Solving with " << solver.decision_procedure_text()
-                     << messaget::eom;
-
-    auto sat_start_time = std::chrono::steady_clock::now();
-
-    if(bmc_with_assumptions)
-    {
-      ::bmc_with_assumptions(
-        bound, transition_system, properties, solver, message_handler);
-    }
-    else
-    {
-      ::bmc_with_iterative_constraint_strengthening(
-        bound, transition_system, properties, solver, message_handler);
-    }
-
-    auto sat_stop_time = std::chrono::steady_clock::now();
-
-    message.statistics()
-      << "Solver time: "
-      << std::chrono::duration<double>(sat_stop_time - sat_start_time).count()
-      << messaget::eom;
+    solve_properties(
+      bound,
+      bmc_with_assumptions,
+      transition_system,
+      properties,
+      solver,
+      message_handler);
   }
 
   return property_checker_resultt{std::move(properties)};

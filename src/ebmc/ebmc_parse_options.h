@@ -56,7 +56,7 @@ Author: Daniel Kroening, kroening@kroening.com
   "(warn-implicit-nets)(allow-constant-oob-read)"                              \
   "(undriven):(undriven-report)"                                               \
   "(cutpoint):"                                                                \
-  "(resident-worker)"
+  "(resident-worker)(resident-encoding):"
 
 class ebmc_parse_optionst:public parse_options_baset
 {

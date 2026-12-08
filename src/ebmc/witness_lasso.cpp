@@ -23,6 +23,7 @@
 #include "instrument_buechi.h"
 #include "instrument_past.h"
 #include "property_checker.h"
+#include "resident_encoding.h"
 
 #include <algorithm>
 #include <charconv>
@@ -891,7 +892,10 @@ const char *certify(
                      << messaget::eom;
     property.inconclusive();
     // An SMT2 solver reports a failed allocation for the query as D_ERROR.
-    const auto *smt2 = dynamic_cast<const smt2_dect *>(&solver);
+    const decision_proceduret *dec = &solver;
+    if(auto bounded = dynamic_cast<const deadline_decision_proceduret *>(dec))
+      dec = &bounded->wrapped();
+    const auto *smt2 = dynamic_cast<const smt2_dect *>(dec);
     if(smt2 && smt2->query_out_of_memory())
       return memory_budget ? "lasso-memory-exhausted" : "lasso-out-of-memory";
     return "lasso-solver-error";
@@ -1274,12 +1278,15 @@ void certify_property_witnesses(
         report_inconclusive(p.name, t, messages);
   };
   bool certified = false;
+  // whether the requested address-space cap is in force
+  bool capped = false;
   try
   {
     tags.resize(result.properties.size(), nullptr);
     std::optional<lasso_memory_limitt> memory;
     if(memory_budget)
       memory.emplace(*memory_budget);
+    capped = memory.has_value() && memory->available();
     if(!memory || memory->available())
     {
       certify_pending_lassos(
@@ -1296,6 +1303,10 @@ void certify_property_witnesses(
   }
   catch(const std::bad_alloc &)
   {
+    // A resident check reports running out of memory as a whole, unless
+    // it happened under the requested cap.
+    if(!capped && resident_encoding() != nullptr)
+      throw;
     // Report after restoring the caller's address-space limit.
     reason =
       memory_budget ? "exhausted its memory budget" : "ran out of memory";

@@ -1,0 +1,4 @@
+{"ebmc_version": "*","id": 1,"ok": true,"protocol": 1,"top": "Verilog::$root","worker_state": "clean"}
+{"error": {"kind": "engine-error","message": "the live solver did not close the query"},"id": 2,"ok": false,"worker_state": "clean"}
+{"exit_code": 0,"id": 3,"ok": true,"properties": [{"bound": null,"failing_frame": null,"identifier": "Verilog::$root.parity.a_small","loop_start": null,"name": "parity.a_small","status": "ASSUMED","witness_certificate": "NONE"},{"bound": 3,"failing_frame": null,"identifier": "Verilog::$root.parity.p_low","loop_start": null,"name": "parity.p_low","status": "PROVED_WITH_BOUND","witness_certificate": "NONE"}],"worker_state": "clean"}
+{"id": 4,"ok": true}

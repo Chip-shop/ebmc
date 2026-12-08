@@ -1,0 +1,7 @@
+#!/bin/sh
+# A stand-in for yices-smt2 whose second start never answers: the
+# certification of a timed check, after its BMC session.
+n=$(($(cat "$STALL_COUNT" 2>/dev/null || echo 0) + 1))
+echo $n > "$STALL_COUNT"
+[ "$n" = 2 ] && exec sleep 60
+exec "$STALL_EXEC" "$@"
