@@ -585,7 +585,7 @@ exprt verilog_typecheck_exprt::convert_sva_rec(exprt expr)
       implicit_typecast(assignment.rhs(), assignment.lhs().type());
     }
     match.type() = verilog_sva_sequence_typet{};
-    return std::move(expr);
+    return expr;
   }
   switch(expr.operands().size())
   {

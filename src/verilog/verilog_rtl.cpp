@@ -3970,10 +3970,11 @@ void verilog_rtl_buildert::build_case(
       return;
     }
     const auto &[condition, body] = matches[count - 1];
+    const verilog_statementt &case_body = *body; // C++17: no captured bindings
     build_branches(
       condition,
       branch,
-      [&](statet &taken) { build_statement(*body, taken, frames); },
+      [&](statet &taken) { build_statement(case_body, taken, frames); },
       [&](statet &missed) { self(self, count - 1, missed); });
   };
   dispatch(dispatch, matches.size(), state);
