@@ -201,6 +201,15 @@ symbolt &compilert::add(const Symbol &s, const typet &t, std::string id)
 }
 void compilert::declare(const ValueSymbol &s, const PortSymbol *p, exprt &items)
 {
+  // Yosys reads these as universal quantifiers; an undriven net is weaker.
+  for(auto attribute : s.getParentScope()->getCompilation().getAttributes(s))
+    if(attribute->name == "allconst" || attribute->name == "allseq")
+      fail(
+        s.location,
+        "unsupported (* " + std::string(attribute->name) + " *) on " +
+          std::string(s.name) +
+          ": universal quantification is not supported; expand it over the "
+          "finite range instead");
   if(s.kind == SymbolKind::Net)
   {
     const auto &net = s.as<NetSymbol>();

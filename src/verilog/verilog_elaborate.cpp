@@ -99,12 +99,29 @@ static void record_net_kind(
   }
 }
 
+// Yosys reads these as universal quantifiers; an undriven net is weaker.
+static void reject_universal_attributes(const verilog_declt &decl)
+{
+  for(auto &attribute : decl.find(ID_verilog_attributes).get_sub())
+  {
+    const auto name = attribute.find(ID_name).get(ID_base_name);
+    if((name == "allconst" || name == "allseq") && !decl.declarators().empty())
+      throw typecheckt::errort{}.with_location(
+        decl.declarators().front().source_location())
+        << "unsupported (* " << name << " *) on "
+        << decl.declarators().front().base_name()
+        << ": universal quantification is not supported; expand it over "
+           "the finite range instead";
+  }
+}
+
 void verilog_typecheckt::collect_port_symbols(const verilog_declt &decl)
 {
   DATA_INVARIANT(decl.id() == ID_decl, "port declaration id");
   DATA_INVARIANT(
     decl.declarators().size() == 1,
     "port declarations must have one declarator");
+  reject_universal_attributes(decl);
 
   const auto &declarator = decl.declarators().front();
 
@@ -491,6 +508,8 @@ void verilog_typecheckt::collect_symbols(const verilog_declt &decl)
   if(decl.get_bool("explicit_strength"))
     throw errort{}.with_location(decl.source_location())
       << "unsupported explicit net strength";
+
+  reject_universal_attributes(decl);
 
   // There may be symbols in the type (say an enum).
   collect_symbols(decl.type());
