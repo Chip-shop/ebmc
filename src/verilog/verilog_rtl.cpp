@@ -37,6 +37,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "verilog_types.h"
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 #include <ostream>
 #include <set>
@@ -1525,16 +1526,27 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
       // A bit-select on a vector.
       auto width = verilog_bits(src.type());
       auto offset = to_verilog_vector_type(src.type()).offset();
-      in_range = index_in_range(index, offset, offset + width - 1);
-      // index - offset is exact modulo a type that holds every bit position
-      index =
-        typecast_exprt{std::move(index), unsignedbv_typet{address_bits(width)}};
+      const auto index_bits = verilog_bits_opt(index.type());
+      // a shift past width yields 0: no write (bv_utils: index <= size_t bits)
+      const bool index_is_position =
+        offset == 0 && !src.type().get_bool(ID_C_increasing) &&
+        index.type().id() == ID_unsignedbv && index_bits.has_value() &&
+        *index_bits <= width &&
+        *index_bits <= std::numeric_limits<std::size_t>::digits;
 
-      if(offset != 0)
-        index = minus_exprt{index, from_integer(offset, index.type())};
+      if(!index_is_position)
+      {
+        in_range = index_in_range(index, offset, offset + width - 1);
+        // index - offset is exact modulo a type that holds every bit position
+        index = typecast_exprt{
+          std::move(index), unsignedbv_typet{address_bits(width)}};
 
-      if(src.type().get_bool(ID_C_increasing))
-        index = minus_exprt{from_integer(width - 1, index.type()), index};
+        if(offset != 0)
+          index = minus_exprt{index, from_integer(offset, index.type())};
+
+        if(src.type().get_bool(ID_C_increasing))
+          index = minus_exprt{from_integer(width - 1, index.type()), index};
+      }
     }
 
     if(src.type().id() == ID_array)
