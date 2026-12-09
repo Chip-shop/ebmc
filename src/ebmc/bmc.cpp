@@ -20,6 +20,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "ebmc_error.h"
 #include "ebmc_solver_factory.h"
 #include "resident_encoding.h"
+#include "solver_child_limit.h"
 
 #include <algorithm>
 #include <chrono>
@@ -50,7 +51,11 @@ void bmc_with_assumptions(
 
     auto assumption = not_exprt{conjunction(property.timeframe_handles)};
 
-    decision_proceduret::resultt dec_result = solver(assumption);
+    decision_proceduret::resultt dec_result;
+    {
+      solver_child_limitt child_limit;
+      dec_result = solver(assumption);
+    }
 
     switch(dec_result)
     {
@@ -90,6 +95,13 @@ void bmc_with_assumptions(
       break;
 
     case decision_proceduret::resultt::D_ERROR:
+      if(solver_out_of_memory(solver))
+      {
+        message.status() << property.name << ": solver ran out of memory"
+                         << messaget::eom;
+        property.inconclusive();
+        break;
+      }
       message.error() << "Error from decision procedure" << messaget::eom;
       property.failure();
       break;
@@ -139,7 +151,11 @@ void bmc_with_iterative_constraint_strengthening(
     // This constraint is strenthened in each iteration.
     solver.set_to_true(disjunction(disjuncts));
 
-    decision_proceduret::resultt dec_result = solver();
+    decision_proceduret::resultt dec_result;
+    {
+      solver_child_limitt child_limit;
+      dec_result = solver();
+    }
 
     switch(dec_result)
     {
@@ -182,6 +198,16 @@ void bmc_with_iterative_constraint_strengthening(
       return;
 
     case decision_proceduret::resultt::D_ERROR:
+      if(solver_out_of_memory(solver))
+      {
+        message.status() << "solver ran out of memory" << messaget::eom;
+        for(auto &property : properties.properties)
+        {
+          if(property.is_unknown())
+            property.inconclusive();
+        }
+        return;
+      }
       for(auto &property : properties.properties)
       {
         if(property.is_unknown())
@@ -567,8 +593,11 @@ static std::optional<property_checker_resultt> resident_bmc(
       }
       else
       {
+        // the session starts its solver process now
+        solver_child_limitt child_limit;
         live->session = std::make_shared<smt2_live_sessiont>(
           std::vector<std::string>{"yices-smt2", "--incremental"});
+        live->session->start_out_of_memory = child_limit.starved();
       }
     }
 
@@ -585,6 +614,17 @@ static std::optional<property_checker_resultt> resident_bmc(
     }
     else
     {
+      // a session whose solver had no room to start runs no query: its
+      // properties are out of memory, and the next check starts afresh
+      if(live->session->start_out_of_memory)
+      {
+        message.status() << "solver ran out of memory" << messaget::eom;
+        for(auto &property : properties.properties)
+          if(property.is_unknown())
+            property.inconclusive();
+        drop_live_context(store);
+        return property_checker_resultt{std::move(properties)};
+      }
       // the query is one push/pop scope on the session
       live->session->set_deadline(
         store.deadline.value_or(std::chrono::steady_clock::time_point::max()));

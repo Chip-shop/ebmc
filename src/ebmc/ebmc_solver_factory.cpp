@@ -20,6 +20,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "ebmc_version.h"
 #include "resident_encoding.h"
 #include "show_formula_solver.h"
+#include "solver_child_limit.h"
 
 #include <fstream>
 #include <iostream>
@@ -195,8 +196,11 @@ ebmc_solver_factoryt ebmc_solver_factory(const cmdlinet &cmdline)
           // a live session from an empty base, which honors the deadline
           auto base = make_ebmc_smt2_dec(*smt2_solver, ns, message_handler);
           auto query = std::make_unique<smt2_dect>(*base, message_handler);
+          // the session starts its solver process now
+          solver_child_limitt child_limit;
           auto session = std::make_shared<smt2_live_sessiont>(
             std::vector<std::string>{"yices-smt2", "--incremental"});
+          session->start_out_of_memory = child_limit.starved();
           session->set_deadline(*deadline);
           query->set_live_session(session);
           return ebmc_solvert{std::make_unique<deadline_decision_proceduret>(
