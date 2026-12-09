@@ -25,6 +25,12 @@ typet verilog_lowering(typet);
 
 exprt verilog_lowering_cast(typecast_exprt);
 
+/// Lower one bit-select of a vector that is assigned to, whose operands have
+/// already been lowered: the extractbit without the range check of a read.
+/// The position is narrowed, so an out-of-range index aliases a valid bit;
+/// the caller must guard the write on the original index (index_in_range).
+exprt verilog_lower_bit_select_lvalue(exprt bit_select);
+
 /// The type checker needs the Verilog types of the symbols in the symbol
 /// table, e.g. verilog_real for a variable declared as real. The back-ends
 /// read the types of symbols from the symbol table, and need the lowered
