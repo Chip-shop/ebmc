@@ -1,0 +1,13 @@
+CORE
+bit_select_write_out_of_range2.sv
+--bound 3
+^\[main\.p_in\] .*: PROVED up to bound 3$
+^\[main\.p_out\] .*: PROVED up to bound 3$
+^\[main\.p_wide\] .*: PROVED up to bound 3$
+^\[main\.p_65\] .*: PROVED up to bound 3$
+^\[main\.p_cap\] .*: PROVED up to bound 3$
+^\[main\.p_cap_in\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
