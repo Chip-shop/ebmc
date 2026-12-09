@@ -1447,53 +1447,6 @@ static exprt update_array_element(exprt array, exprt index, exprt value)
   return with_exprt{std::move(array), std::move(index), std::move(value)};
 }
 
-/// Whether the given Verilog index of an array element or a vector bit
-/// lies in the declared range low, ..., high, or an empty optional if
-/// every value of the type of the index does. The comparison is done in a
-/// signed type that is wide enough for the index and the bounds of the
-/// range, as on the read side (verilog_lowering.cpp).
-static std::optional<exprt> index_in_range(
-  const exprt &index,
-  const mp_integer &low,
-  const mp_integer &high)
-{
-  // the values of the type of the index
-  auto &index_type = index.type();
-  auto index_bits = verilog_bits_opt(index_type);
-
-  if(index_bits.has_value() && *index_bits >= 1)
-  {
-    bool is_unsigned = index_type.id() == ID_bool ||
-                       index_type.id() == ID_unsignedbv ||
-                       index_type.id() == ID_verilog_unsignedbv;
-    bool is_signed =
-      index_type.id() == ID_signedbv || index_type.id() == ID_verilog_signedbv;
-
-    if(is_unsigned && power(2, *index_bits) - 1 <= high && low <= 0)
-      return {};
-
-    if(
-      is_signed && power(2, *index_bits - 1) - 1 <= high &&
-      low <= -power(2, *index_bits - 1))
-    {
-      return {};
-    }
-  }
-
-  std::size_t index_width =
-    numeric_cast_v<std::size_t>(verilog_bits_opt(index.type()).value_or(1));
-  auto bound = std::max(low < 0 ? -low : low, high < 0 ? -high : high) + 1;
-  std::size_t compare_width = std::max<std::size_t>(
-    index_width + 1, numeric_cast_v<std::size_t>(address_bits(bound)) + 1);
-  signedbv_typet compare_type{compare_width};
-
-  exprt wide_index = typecast_exprt{index, compare_type};
-
-  return and_exprt{
-    binary_relation_exprt{wide_index, ID_ge, from_integer(low, compare_type)},
-    binary_relation_exprt{wide_index, ID_le, from_integer(high, compare_type)}};
-}
-
 verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
   const exprt &lhs,
   exprt rhs,
@@ -1573,6 +1526,9 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
       auto width = verilog_bits(src.type());
       auto offset = to_verilog_vector_type(src.type()).offset();
       in_range = index_in_range(index, offset, offset + width - 1);
+      // index - offset is exact modulo a type that holds every bit position
+      index =
+        typecast_exprt{std::move(index), unsignedbv_typet{address_bits(width)}};
 
       if(offset != 0)
         index = minus_exprt{index, from_integer(offset, index.type())};
@@ -1793,6 +1749,13 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
       sel_width = *sel_width_opt;
 
       auto index = substitute(part_select.index(), state);
+      // the lowest internal bit may be negative or past the base
+      const auto index_bits = verilog_bits_opt(index.type()).value_or(32);
+      const signedbv_typet lsb_type{std::max(
+        numeric_cast_v<std::size_t>(index_bits) + 2,
+        address_bits((offset < 0 ? -offset : offset) + src_width + sel_width) +
+          2)};
+      index = typecast_exprt{std::move(index), lsb_type};
 
       // Mirror the read-side lowering (verilog_expr.cpp): compute the
       // lowest internal bit of the selection as an expression.
@@ -1823,8 +1786,14 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
         }
       }
 
-      lsb_internal =
-        typecast_exprt::conditional_cast(std::move(lsb_internal), index_type);
+      // a constant base, e.g. after loop unrolling, keeps the unsigned shift
+      if(!has_subexpr(lsb_internal, ID_symbol))
+      {
+        const auto lsb =
+          numeric_cast<mp_integer>(simplify_expr(lsb_internal, ns));
+        if(lsb.has_value() && *lsb >= 0 && *lsb < src_width)
+          lsb_internal = from_integer(*lsb, index_type);
+      }
     }
 
     auto sel_width_int = numeric_cast_v<std::size_t>(sel_width);
@@ -1836,18 +1805,57 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
     // A width-bit all-ones mask, extended to the base width and shifted
     // to the internal position of the selection.
     auto mask = from_integer(power(2, sel_width_int) - 1, bv_type);
-    auto shifted_mask = shl_exprt{mask, lsb_internal};
+    exprt shifted_mask, rhs_shifted;
+    if(lsb_internal.type() == index_type)
+    {
+      shifted_mask = shl_exprt{mask, lsb_internal};
 
-    // The right-hand side, truncated/zero-extended to the width of the
-    // base and shifted into position.
-    auto rhs_bv = typecast_exprt::conditional_cast(std::move(rhs), bv_type);
-    auto rhs_masked = bitand_exprt{std::move(rhs_bv), mask};
-    auto rhs_shifted = shl_exprt{std::move(rhs_masked), lsb_internal};
+      // The right-hand side, truncated/zero-extended to the width of the
+      // base and shifted into position.
+      auto rhs_bv = typecast_exprt::conditional_cast(std::move(rhs), bv_type);
+      auto rhs_masked = bitand_exprt{std::move(rhs_bv), mask};
+      rhs_shifted = shl_exprt{std::move(rhs_masked), lsb_internal};
+    }
+    else
+    {
+      // a signed lowest bit: shift in a frame with sel_width - 1 low pad bits
+      const auto pad = sel_width - 1;
+      const unsignedbv_typet frame_type{
+        numeric_cast_v<std::size_t>(src_width + pad)};
+      const unsignedbv_typet sel_type{sel_width_int};
+      const typecast_exprt distance{
+        plus_exprt{lsb_internal, from_integer(pad, lsb_internal.type())},
+        frame_type};
+      auto place = [&](exprt value) -> exprt
+      {
+        return extractbits_exprt{
+          shl_exprt{typecast_exprt{std::move(value), frame_type}, distance},
+          numeric_cast_v<std::size_t>(pad),
+          bv_type};
+      };
+      shifted_mask = place(from_integer(power(2, sel_width_int) - 1, sel_type));
+      rhs_shifted =
+        place(typecast_exprt::conditional_cast(std::move(rhs), sel_type));
+    }
 
     // base = (base & ~(mask << lsb)) | (rhs << lsb)
-    auto cleared =
-      bitand_exprt{std::move(old_value), bitnot_exprt{shifted_mask}};
-    auto combined = bitor_exprt{std::move(cleared), std::move(rhs_shifted)};
+    auto cleared = bitand_exprt{old_value, bitnot_exprt{shifted_mask}};
+    exprt combined = bitor_exprt{std::move(cleared), std::move(rhs_shifted)};
+
+    // no bit of the selection lies in the base: no write (1800-2017 11.5.1)
+    if(lsb_internal.type() != index_type)
+    {
+      combined = if_exprt{
+        and_exprt{
+          binary_relation_exprt{
+            lsb_internal, ID_gt, from_integer(-sel_width, lsb_internal.type())},
+          binary_relation_exprt{
+            lsb_internal,
+            ID_lt,
+            from_integer(src_width, lsb_internal.type())}},
+        std::move(combined),
+        std::move(old_value)};
+    }
 
     auto new_value =
       typecast_exprt::conditional_cast(std::move(combined), src.type());
