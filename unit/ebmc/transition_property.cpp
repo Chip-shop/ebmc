@@ -6,14 +6,23 @@ Author: Daniel Kroening, dkr@amazon.com
 
 \*******************************************************************/
 
+#include <util/tempdir.h>
+
+#include <ebmc/k_induction.h>
 #include <ebmc/transition_property.h>
 #include <solvers/flattening/boolbv.h>
 #include <solvers/sat/satcheck.h>
+#include <solvers/smt2/smt2_dec.h>
 #include <temporal-logic/ltl.h>
 #include <temporal-logic/normalize_property.h>
 #include <testing-utils/use_catch.h>
 #include <trans-word-level/next_symbol.h>
 #include <verilog/sva_expr.h>
+
+#include <sys/stat.h>
+
+#include <fstream>
+#include <utility>
 
 /// Build a transition system with a single Boolean state variable s
 /// and transition relation next(s) = rhs.
@@ -159,3 +168,33 @@ SCENARIO("transition property: unsupported liveness property")
 
   REQUIRE(result.properties.front().is_unsupported());
 }
+
+#ifdef __linux__
+SCENARIO("k-induction: a base case whose solver ran out of memory proves nothing")
+{
+  // s is free initially and false afterwards: 'always !s' may fail at
+  // step 0, yet it is inductive
+  auto s = symbol_exprt{"s", bool_typet()};
+  auto ts = make_transition_system("s", false_exprt());
+  auto properties = make_properties(sva_always_exprt{not_exprt{s}});
+  // the base solve runs a solver that fails as Yices does without memory
+  temp_dirt dir("k_induction_XXXXXX");
+  const std::string oom = dir("oom-solver");
+  std::ofstream(oom) << "#!/bin/sh\necho 'Out of memory' >&2\nexit 16\n";
+  chmod(oom.c_str(), 0700);
+  bool base = true;
+  const ebmc_solver_factoryt factory =
+    [&](const namespacet &ns, message_handlert &message_handler)
+  {
+    if(!std::exchange(base, false))
+      return test_solver_factory()(ns, message_handler);
+    return ebmc_solvert{std::make_unique<smt2_dect>(
+      ns, "", "", "QF_AUFBV", smt2_dect::solvert::YICES, oom, message_handler)};
+  };
+  null_message_handlert msg;
+
+  auto result = k_induction(1, false, ts, properties, factory, msg);
+
+  REQUIRE(result.properties.front().is_inconclusive());
+}
+#endif
