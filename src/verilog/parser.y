@@ -1161,7 +1161,7 @@ list_of_port_declarations: '(' ansi_port_declaration_brace ')' { $$=$2; }
 
 ansi_port_declaration_brace:
           attribute_instance_brace ansi_port_declaration
-                { init($$); mts($$, $2); }
+                { add_attributes($2, $1); init($$); mts($$, $2); }
           // Interface ports are a separate alternative here, rather than an
           // alternative of ansi_port_declaration, to keep the grammar LALR(1):
           // the leading identifier of an interface port has to be shifted
@@ -1169,7 +1169,7 @@ ansi_port_declaration_brace:
         | interface_port_declaration
                 { init($$); mts($$, $1); }
         | ansi_port_declaration_brace ',' attribute_instance_brace ansi_port_declaration
-                { $$=$1; mts($$, $4); }
+                { add_attributes($4, $3); $$=$1; mts($$, $4); }
         | ansi_port_declaration_brace ',' interface_port_declaration
                 { $$=$1; mts($$, $3); }
 
