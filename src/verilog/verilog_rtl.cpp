@@ -1573,6 +1573,9 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
       auto width = verilog_bits(src.type());
       auto offset = to_verilog_vector_type(src.type()).offset();
       in_range = index_in_range(index, offset, offset + width - 1);
+      // index - offset is exact modulo a type that holds every bit position
+      index =
+        typecast_exprt{std::move(index), unsignedbv_typet{address_bits(width)}};
 
       if(offset != 0)
         index = minus_exprt{index, from_integer(offset, index.type())};
