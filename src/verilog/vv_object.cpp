@@ -161,7 +161,7 @@ vv_objectt vv_objectt::read(const std::string &path)
   // data that follows and by the records read so far, not by a fixed size.
   auto number = [&]
   {
-    numbert n;
+    numbert n{};
     in >> std::ws;
     if(!std::isdigit(in.peek()) || !(in >> n))
       bad();
