@@ -1,0 +1,13 @@
+CORE
+part_select_write_wider1.sv
+--bound 3
+^\[main\.p_plus\] .*: PROVED up to bound 3$
+^\[main\.p_minus\] .*: PROVED up to bound 3$
+^\[main\.p_plus_hi\] .*: PROVED up to bound 3$
+^\[main\.p_minus_hi\] .*: PROVED up to bound 3$
+^\[main\.p_asc_plus\] .*: PROVED up to bound 3$
+^\[main\.p_asc_minus\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
