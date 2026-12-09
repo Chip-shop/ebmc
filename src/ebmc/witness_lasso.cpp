@@ -24,6 +24,7 @@
 #include "instrument_past.h"
 #include "property_checker.h"
 #include "resident_encoding.h"
+#include "solver_child_limit.h"
 
 #include <algorithm>
 #include <charconv>
@@ -877,7 +878,12 @@ const char *certify(
   }
   solver.set_to_true(disjunction(loops));
 
-  switch(solver())
+  decision_proceduret::resultt verdict;
+  {
+    solver_child_limitt child_limit;
+    verdict = solver();
+  }
+  switch(verdict)
   {
   case decision_proceduret::resultt::D_UNSATISFIABLE:
     message.status() << property.name << ": no witness loop within " << end
@@ -896,7 +902,7 @@ const char *certify(
     if(auto bounded = dynamic_cast<const deadline_decision_proceduret *>(dec))
       dec = &bounded->wrapped();
     const auto *smt2 = dynamic_cast<const smt2_dect *>(dec);
-    if(smt2 && smt2->query_out_of_memory())
+    if((smt2 && smt2->query_out_of_memory()) || solver_out_of_memory(solver))
       return memory_budget ? "lasso-memory-exhausted" : "lasso-out-of-memory";
     return "lasso-solver-error";
   }
@@ -1207,11 +1213,18 @@ void certify_property_witnesses(
           for(auto &h : handles)
             h = solver.handle(h);
           solver.set_to_false(conjunction(handles));
-          auto verdict = solver();
+          decision_proceduret::resultt verdict;
+          {
+            solver_child_limitt child_limit;
+            verdict = solver();
+          }
           if(verdict == decision_proceduret::resultt::D_ERROR)
           {
             p.witness_trace.reset();
-            p.failure("solver error checking full-model prefix");
+            if(solver_out_of_memory(solver))
+              p.inconclusive();
+            else
+              p.failure("solver error checking full-model prefix");
             continue;
           }
           if(verdict == decision_proceduret::resultt::D_SATISFIABLE)

@@ -50,6 +50,7 @@ SRC = \
       transition_property.cpp \
       transition_system.cpp \
       witness_lasso.cpp \
+      solver_child_limit.cpp \
       waveform.cpp \
       #empty line
 

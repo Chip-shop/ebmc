@@ -9,6 +9,7 @@ SRC += ebmc/bdd_model_checker.cpp \
        ebmc/netlist.cpp \
        ebmc/resident_session.cpp \
        ebmc/smv_word_level.cpp \
+       ebmc/solver_child_limit.cpp \
        ebmc/transition_property.cpp \
        smvlang/expr2smv.cpp \
        temporal-logic/hoa.cpp \
