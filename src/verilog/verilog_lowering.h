@@ -9,6 +9,10 @@ Author: Daniel Kroening, kroening@kroening.com
 #ifndef CPROVER_VERILOG_LOWERING_H
 #define CPROVER_VERILOG_LOWERING_H
 
+#include <util/mp_arith.h>
+
+#include <optional>
+
 class exprt;
 class symbol_table_baset;
 class typecast_exprt;
@@ -35,5 +39,15 @@ void verilog_lower_symbol_types(symbol_table_baset &);
 /// packed arrays, the most significant index occupy the most-significant
 /// bits). Non-aggregate expressions are returned unchanged.
 exprt to_bitvector(const exprt &);
+
+/// Whether the given Verilog index of an array element or a vector bit
+/// lies in the declared range low, ..., high, or an empty optional if
+/// every value of the type of the index does. The comparison is done in a
+/// signed type that is wide enough for the index and the bounds of the
+/// range, as for the reads of unpacked array elements.
+std::optional<exprt> index_in_range(
+  const exprt &index,
+  const mp_integer &low,
+  const mp_integer &high);
 
 #endif

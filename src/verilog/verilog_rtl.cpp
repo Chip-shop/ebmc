@@ -1447,53 +1447,6 @@ static exprt update_array_element(exprt array, exprt index, exprt value)
   return with_exprt{std::move(array), std::move(index), std::move(value)};
 }
 
-/// Whether the given Verilog index of an array element or a vector bit
-/// lies in the declared range low, ..., high, or an empty optional if
-/// every value of the type of the index does. The comparison is done in a
-/// signed type that is wide enough for the index and the bounds of the
-/// range, as on the read side (verilog_lowering.cpp).
-static std::optional<exprt> index_in_range(
-  const exprt &index,
-  const mp_integer &low,
-  const mp_integer &high)
-{
-  // the values of the type of the index
-  auto &index_type = index.type();
-  auto index_bits = verilog_bits_opt(index_type);
-
-  if(index_bits.has_value() && *index_bits >= 1)
-  {
-    bool is_unsigned = index_type.id() == ID_bool ||
-                       index_type.id() == ID_unsignedbv ||
-                       index_type.id() == ID_verilog_unsignedbv;
-    bool is_signed =
-      index_type.id() == ID_signedbv || index_type.id() == ID_verilog_signedbv;
-
-    if(is_unsigned && power(2, *index_bits) - 1 <= high && low <= 0)
-      return {};
-
-    if(
-      is_signed && power(2, *index_bits - 1) - 1 <= high &&
-      low <= -power(2, *index_bits - 1))
-    {
-      return {};
-    }
-  }
-
-  std::size_t index_width =
-    numeric_cast_v<std::size_t>(verilog_bits_opt(index.type()).value_or(1));
-  auto bound = std::max(low < 0 ? -low : low, high < 0 ? -high : high) + 1;
-  std::size_t compare_width = std::max<std::size_t>(
-    index_width + 1, numeric_cast_v<std::size_t>(address_bits(bound)) + 1);
-  signedbv_typet compare_type{compare_width};
-
-  exprt wide_index = typecast_exprt{index, compare_type};
-
-  return and_exprt{
-    binary_relation_exprt{wide_index, ID_ge, from_integer(low, compare_type)},
-    binary_relation_exprt{wide_index, ID_le, from_integer(high, compare_type)}};
-}
-
 verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
   const exprt &lhs,
   exprt rhs,

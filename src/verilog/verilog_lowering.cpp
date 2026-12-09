@@ -15,7 +15,10 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/expr_util.h>
 #include <util/floatbv_expr.h>
 #include <util/ieee_float.h>
+#include <util/namespace.h>
+#include <util/simplify_expr.h>
 #include <util/std_expr.h>
+#include <util/symbol_table.h>
 #include <util/symbol_table_base.h>
 
 #include "aval_bval_encoding.h"
@@ -1071,6 +1074,48 @@ static exprt packed_array_internal_index(
     std::move(in_range), typecast_exprt{internal, internal_type}, out_of_range};
 }
 
+std::optional<exprt> index_in_range(
+  const exprt &index,
+  const mp_integer &low,
+  const mp_integer &high)
+{
+  // the values of the type of the index
+  auto &index_type = index.type();
+  auto index_bits = verilog_bits_opt(index_type);
+
+  if(index_bits.has_value() && *index_bits >= 1)
+  {
+    bool is_unsigned = index_type.id() == ID_bool ||
+                       index_type.id() == ID_unsignedbv ||
+                       index_type.id() == ID_verilog_unsignedbv;
+    bool is_signed =
+      index_type.id() == ID_signedbv || index_type.id() == ID_verilog_signedbv;
+
+    if(is_unsigned && power(2, *index_bits) - 1 <= high && low <= 0)
+      return {};
+
+    if(
+      is_signed && power(2, *index_bits - 1) - 1 <= high &&
+      low <= -power(2, *index_bits - 1))
+    {
+      return {};
+    }
+  }
+
+  std::size_t index_width =
+    numeric_cast_v<std::size_t>(verilog_bits_opt(index.type()).value_or(1));
+  auto bound = std::max(low < 0 ? -low : low, high < 0 ? -high : high) + 1;
+  std::size_t compare_width = std::max<std::size_t>(
+    index_width + 1, numeric_cast_v<std::size_t>(address_bits(bound)) + 1);
+  signedbv_typet compare_type{compare_width};
+
+  exprt wide_index = typecast_exprt{index, compare_type};
+
+  return and_exprt{
+    binary_relation_exprt{wide_index, ID_ge, from_integer(low, compare_type)},
+    binary_relation_exprt{wide_index, ID_le, from_integer(high, compare_type)}};
+}
+
 exprt verilog_lowering_node(exprt expr)
 {
   const exprt &node = expr;
@@ -1792,13 +1837,39 @@ exprt verilog_lowering_node(exprt expr)
       auto offset = to_verilog_vector_type(src.type()).offset();
 
       auto index = bit_select.index();
+      if(is_aval_bval(index.type()))
+        index = typecast_exprt{aval(index), aval_bval_underlying(index.type())};
+      const unsignedbv_typet position_type{address_bits(width)};
+      const bool increasing = src.type().get_bool(ID_C_increasing);
+
+      // a constant index, e.g. after loop unrolling, is resolved here
+      if(!has_subexpr(index, ID_symbol))
+        index = simplify_expr(index, namespacet{symbol_tablet{}});
+      if(const auto value = numeric_cast<mp_integer>(index))
+      {
+        if(*value < offset || *value >= offset + width)
+          return false_exprt{};
+        const auto bit =
+          increasing ? offset + width - 1 - *value : *value - offset;
+        return extractbit_exprt{src, from_integer(bit, position_type)};
+      }
+
+      std::optional<exprt> in_range;
+      if(verilog_bits_opt(index.type()).has_value())
+      {
+        in_range = index_in_range(index, offset, offset + width - 1);
+        index = typecast_exprt{std::move(index), position_type};
+      }
 
       if(offset != 0)
         index = minus_exprt{index, from_integer(offset, index.type())};
 
-      if(src.type().get_bool(ID_C_increasing))
+      if(increasing)
         index = minus_exprt{from_integer(width - 1, index.type()), index};
 
+      // 1800-2017 11.5.1: out of range, 0; also for a four-state source (Bool)
+      if(in_range.has_value())
+        return if_exprt{*in_range, extractbit_exprt{src, index}, false_exprt{}};
       return extractbit_exprt{src, index};
     }
   }
