@@ -1116,6 +1116,39 @@ std::optional<exprt> index_in_range(
     binary_relation_exprt{wide_index, ID_le, from_integer(high, compare_type)}};
 }
 
+/// The numeric value of an index, in its declared signed or unsigned type
+static exprt numeric_index(exprt index)
+{
+  if(is_aval_bval(index.type()))
+    return typecast_exprt{aval(index), aval_bval_underlying(index.type())};
+  return index;
+}
+
+/// The bit of a vector at a Verilog index, without a range check
+static extractbit_exprt vector_bit(const exprt &src, exprt index)
+{
+  const auto width = verilog_bits(src.type());
+  const auto offset = to_verilog_vector_type(src.type()).offset();
+  if(verilog_bits_opt(index.type()).has_value())
+  {
+    index =
+      typecast_exprt{std::move(index), unsignedbv_typet{address_bits(width)}};
+  }
+  if(offset != 0)
+    index = minus_exprt{index, from_integer(offset, index.type())};
+  if(src.type().get_bool(ID_C_increasing))
+    index = minus_exprt{from_integer(width - 1, index.type()), index};
+  return extractbit_exprt{src, std::move(index)};
+}
+
+exprt verilog_lower_bit_select_lvalue(exprt expr)
+{
+  PRECONDITION(expr.id() == ID_verilog_bit_select);
+  const auto &bit_select = to_verilog_bit_select_expr(expr);
+  PRECONDITION(bit_select.src().type().id() != ID_array);
+  return vector_bit(bit_select.src(), numeric_index(bit_select.index()));
+}
+
 exprt verilog_lowering_node(exprt expr)
 {
   const exprt &node = expr;
@@ -1836,9 +1869,7 @@ exprt verilog_lowering_node(exprt expr)
       auto width = verilog_bits(src.type());
       auto offset = to_verilog_vector_type(src.type()).offset();
 
-      auto index = bit_select.index();
-      if(is_aval_bval(index.type()))
-        index = typecast_exprt{aval(index), aval_bval_underlying(index.type())};
+      auto index = numeric_index(bit_select.index());
       const unsignedbv_typet position_type{address_bits(width)};
       const bool increasing = src.type().get_bool(ID_C_increasing);
 
@@ -1856,21 +1887,13 @@ exprt verilog_lowering_node(exprt expr)
 
       std::optional<exprt> in_range;
       if(verilog_bits_opt(index.type()).has_value())
-      {
         in_range = index_in_range(index, offset, offset + width - 1);
-        index = typecast_exprt{std::move(index), position_type};
-      }
-
-      if(offset != 0)
-        index = minus_exprt{index, from_integer(offset, index.type())};
-
-      if(increasing)
-        index = minus_exprt{from_integer(width - 1, index.type()), index};
+      auto bit = vector_bit(src, std::move(index));
 
       // 1800-2017 11.5.1: out of range, 0; also for a four-state source (Bool)
       if(in_range.has_value())
-        return if_exprt{*in_range, extractbit_exprt{src, index}, false_exprt{}};
-      return extractbit_exprt{src, index};
+        return if_exprt{*in_range, std::move(bit), false_exprt{}};
+      return std::move(bit);
     }
   }
   else if(expr.id() == ID_member)

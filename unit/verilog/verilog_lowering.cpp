@@ -16,6 +16,7 @@ Author: Daniel Kroening, Amazon, dkr@amazon.com
 
 #include <testing-utils/use_catch.h>
 #include <verilog/aval_bval_encoding.h>
+#include <verilog/verilog_expr.h>
 #include <verilog/verilog_lowering.h>
 #include <verilog/verilog_types.h>
 
@@ -237,4 +238,26 @@ SCENARIO(
   REQUIRE(&lowered.read() != &source.read());
   REQUIRE(&lowered.operands().front().read() == &shared.read());
   REQUIRE(lowered.operands().back().type() == verilog_lowering(real));
+}
+
+SCENARIO("verilog_lower_bit_select_lvalue maps an assigned vector bit")
+{
+  // bit [1:-8] v; v[i] = ... with a 2-bit i, as written by veval
+  unsignedbv_typet vector_type{10};
+  vector_type.set(ID_C_offset, -8);
+  const symbol_exprt v{"v", vector_type};
+  const symbol_exprt i{"i", unsignedbv_typet{2}};
+  const verilog_bit_select_exprt bit_select{v, i, bool_typet{}};
+
+  // a read is range checked
+  REQUIRE(verilog_lowering(bit_select).id() == ID_if);
+
+  // an assigned bit is the extractbit of the vector, at i + 8
+  const unsignedbv_typet position_type{4};
+  REQUIRE(
+    verilog_lower_bit_select_lvalue(bit_select) ==
+    extractbit_exprt{
+      v,
+      minus_exprt{
+        typecast_exprt{i, position_type}, from_integer(-8, position_type)}});
 }
