@@ -197,4 +197,37 @@ SCENARIO("k-induction: a base case whose solver ran out of memory proves nothing
 
   REQUIRE(result.properties.front().is_inconclusive());
 }
+
+SCENARIO("k-induction: a step case whose solver ran out of memory proves nothing")
+{
+  // s' = s: 'always (s | !s)' passes the base case and is inductive
+  auto s = symbol_exprt{"s", bool_typet()};
+  auto ts = make_transition_system("s", s);
+  auto properties =
+    make_properties(sva_always_exprt{or_exprt{s, not_exprt{s}}});
+  properties.properties.push_back(properties.properties.front());
+  properties.properties.back().identifier = "test.q";
+  properties.properties.back().name = "test.q";
+  // solvers: the base, the step of test.p (out of memory), the step of test.q
+  temp_dirt dir("k_induction_XXXXXX");
+  const std::string oom = dir("oom-solver");
+  std::ofstream(oom) << "#!/bin/sh\necho 'Out of memory' >&2\nexit 16\n";
+  chmod(oom.c_str(), 0700);
+  std::size_t call = 0;
+  const ebmc_solver_factoryt factory =
+    [&](const namespacet &ns, message_handlert &message_handler)
+  {
+    if(call++ != 1)
+      return test_solver_factory()(ns, message_handler);
+    return ebmc_solvert{std::make_unique<smt2_dect>(
+      ns, "", "", "QF_AUFBV", smt2_dect::solvert::YICES, oom, message_handler)};
+  };
+  null_message_handlert msg;
+
+  auto result = k_induction(1, false, ts, properties, factory, msg);
+
+  REQUIRE(call == 3);
+  REQUIRE(result.properties.front().is_inconclusive());
+  REQUIRE(result.properties.back().is_proved());
+}
 #endif
