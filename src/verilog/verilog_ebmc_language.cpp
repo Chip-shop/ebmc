@@ -180,6 +180,20 @@ verilog_ebmc_languaget::parse_treest verilog_ebmc_languaget::parse()
   return parse_trees;
 }
 
+static void show_typed_rtl(
+  const symbol_tablet &symbol_table,
+  const irep_idt &module,
+  verilog_standardt standard,
+  message_handlert &message_handler)
+{
+  auto rtl = verilog_rtl(symbol_table, module, standard, message_handler);
+  symbol_tablet auxiliary_symbol_table;
+  for(auto &symbol : rtl.auxiliary_symbols)
+    auxiliary_symbol_table.add(symbol);
+  const namespacet ns(symbol_table, auxiliary_symbol_table);
+  rtl.output(ns, std::cout);
+}
+
 /// elaborates a given module
 void verilog_ebmc_languaget::elaborate_module(
   modulet &module,
@@ -204,24 +218,10 @@ void verilog_ebmc_languaget::elaborate_module(
     throw ebmc_errort{}.with_exit_code(2);
   }
 
-  // The RTL representation follows type checking and
-  // precedes synthesis.
   if(cmdline.isset("show-rtl"))
-  {
-    auto rtl = verilog_rtl(
-      symbol_table,
-      module.identifier,
-      module.parse_tree.standard,
+    show_typed_rtl(
+      symbol_table, module.identifier, module.parse_tree.standard,
       message_handler);
-
-    // the auxiliary wires of the RTL representation
-    symbol_tablet auxiliary_symbol_table;
-    for(auto &symbol : rtl.auxiliary_symbols)
-      auxiliary_symbol_table.add(symbol);
-
-    const namespacet ns(symbol_table, auxiliary_symbol_table);
-    rtl.output(ns, std::cout);
-  }
 
   // The transition relation is created from the RTL
   // representation when the $root module is converted.
@@ -753,6 +753,9 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
   const verilog_undriven_overridest &overrides)
 {
   messaget message(message_handler);
+  auto typed = typed_frontend == nullptr
+                 ? std::optional<verilog_elaborationt>{}
+                 : typed_frontend(cmdline, message_handler);
 
   //
   // preprocessing
@@ -772,7 +775,7 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
     return {};
   }
 
-  auto parse_trees = parse();
+  auto parse_trees = typed ? parse_treest{} : parse();
 
   // resolve library directories (-y)
   if(cmdline.isset('y') || cmdline.isset("libdir"))
@@ -804,15 +807,17 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
   // this also registers the compilation-unit level
   // bind directives (IEEE 1800-2017 23.11)
   //
-  symbol_tablet symbol_table = elaborate_compilation_units(parse_trees);
+  auto symbol_table = typed ? std::move(typed->symbol_table)
+                            : elaborate_compilation_units(parse_trees);
 
   //
   // determine the top-level modules
   //
   auto library_count =
     cmdline.get_values('l').size() + cmdline.get_values("libfile").size();
-  auto top_level_modules =
-    ::top_level_modules(parse_trees, cmdline, library_count);
+  auto top_level_modules = typed
+                             ? std::vector<irep_idt>{typed->top_module}
+                             : ::top_level_modules(parse_trees, cmdline, library_count);
 
   //
   // elaborate the module hierarchy
@@ -820,15 +825,24 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
 
   message.status() << "Converting" << messaget::eom;
 
-  elaborate_module_hierarchy(parse_trees, top_level_modules, symbol_table);
+  if(typed)
+  {
+    if(cmdline.isset("show-rtl"))
+      show_typed_rtl(
+        symbol_table, verilog_module_symbol(typed->top_module),
+        typed->transition_standard, message_handler);
+  }
+  else
+    elaborate_module_hierarchy(parse_trees, top_level_modules, symbol_table);
 
-  // check that the bind directives with an instance target
-  // have been applied
   check_bind_directives(symbol_table);
 
   // --show-rtl is handled between type checking and synthesis
   if(cmdline.isset("show-rtl"))
     return {};
+
+  const auto standard =
+    typed ? typed->transition_standard : parse_trees.front().standard;
 
   // Create the $root module instance
   create_root_module(top_level_modules, symbol_table);
@@ -849,16 +863,15 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
 
   if(cmdline.isset("undriven-report"))
   {
-    report_undriven_nets(
-      symbol_table, parse_trees.front().standard, message_handler);
+    report_undriven_nets(symbol_table, standard, message_handler);
     return {};
   }
 
   if(elaboration != nullptr && top_level_modules.size() == 1)
   {
-    verilog_elaborationt result;
+    auto result = typed ? std::move(*typed) : verilog_elaborationt{};
     result.symbol_table = symbol_table;
-    result.transition_standard = parse_trees.front().standard;
+    result.transition_standard = standard;
     result.top_module = top_level_modules.front();
     result.top_standard = result.transition_standard;
     for(auto &parse_tree : parse_trees)
@@ -877,7 +890,7 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
 
   // generate the transition system from $root
   auto transition_system = create_transition_system(
-    parse_trees.front().standard,
+    standard,
     std::move(symbol_table),
     cmdline.get_value("undriven") == "const",
     report_undriven,

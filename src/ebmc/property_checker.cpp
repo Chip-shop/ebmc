@@ -694,8 +694,24 @@ property_checker_resultt property_checker(
     instrument_past(transition_system, properties);
   }
 
+#ifdef HAVE_SLANG
+  ebmc_propertiest::propertiest frontend_unsupported;
+  for(auto it = properties.properties.begin(); it != properties.properties.end();)
+  {
+    auto current = it++;
+    if(current->is_unsupported() &&
+       !current->original_expr.get("#slang_unsupported").empty())
+      frontend_unsupported.splice(
+        frontend_unsupported.end(), properties.properties, current);
+  }
+#endif
+
   auto result = [&]() -> property_checker_resultt
   {
+#ifdef HAVE_SLANG
+    if(properties.properties.empty() && !frontend_unsupported.empty())
+      return property_checker_resultt{properties};
+#endif
     if(cmdline.isset("bdd") || cmdline.isset("show-bdds"))
     {
       return bdd_engine(
@@ -746,6 +762,26 @@ property_checker_resultt property_checker(
 
   if(result.status == property_checker_resultt::statust::VERIFICATION_RESULT)
   {
+#ifdef HAVE_SLANG
+    if(!frontend_unsupported.empty())
+    {
+      const auto dropped_assumption = std::any_of(
+        frontend_unsupported.begin(), frontend_unsupported.end(),
+        [](const auto &property) { return property.is_assumption(); });
+      if(dropped_assumption)
+        for(auto &property : result.properties)
+          if(property.is_refuted() || (property.is_exists_path() && property.is_proved()))
+          {
+            property.inconclusive();
+            property.witness_trace.reset();
+            property.witness_certificate =
+              ebmc_propertiest::propertyt::witness_certificatet::NONE;
+          }
+      result.properties.merge(
+        frontend_unsupported,
+        [](const auto &a, const auto &b) { return a.number < b.number; });
+    }
+#endif
     const namespacet ns{transition_system.symbol_table};
     certify_property_witnesses(
       cmdline,

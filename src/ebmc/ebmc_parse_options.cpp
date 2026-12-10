@@ -623,6 +623,9 @@ void ebmc_parse_optionst::help()
     " {y-l} {ufile}                  \t library file (modules are not top-level)\n"
     " {y+libfile+}{ufile}            \t library file (modules are not top-level)\n"
     " {y--systemverilog}             \t force SystemVerilog instead of Verilog\n"
+#ifdef HAVE_SLANG
+    " {y--frontend} {uebmc|slang|slang-strict}\t select the Verilog/SV frontend (default: ebmc)\n"
+#endif
     " {y--reset} {uexpr}             \t set up module reset\n"
     " {y--cutpoint} {unet}           \t replace the net's driver by a fresh input in every frame\n"
     " {y--ignore-initial}            \t disregard initial blocks\n"

@@ -79,10 +79,6 @@ ebmc_propertiest ebmc_propertiest::from_transition_system(
 
     if(symbol.is_property)
     {
-      std::string value_as_string = from_expr(ns, symbol.name, symbol.value);
-
-      message.debug() << "Property: " << value_as_string << messaget::eom;
-
       properties.properties.push_back(propertyt());
       properties.properties.back().number = properties.properties.size() - 1;
       properties.properties.back().identifier = symbol.name;
@@ -92,6 +88,22 @@ ebmc_propertiest ebmc_propertiest::from_transition_system(
       properties.properties.back().mode = symbol.mode;
       properties.properties.back().description =
         id2string(symbol.location.get_comment());
+
+#ifdef HAVE_SLANG
+      if(const auto &reason = symbol.type.get("#slang_unsupported"); !reason.empty())
+      {
+        auto &property = properties.properties.back();
+        if(symbol.type.get_bool("#slang_assumption"))
+          property.original_expr = sva_assume_exprt{nil_exprt{}};
+        property.original_expr.set("#slang_unsupported", reason);
+        property.description = "unsupported " + id2string(reason);
+        property.unsupported(id2string(reason));
+        continue;
+      }
+#endif
+      std::string value_as_string = from_expr(ns, symbol.name, symbol.value);
+
+      message.debug() << "Property: " << value_as_string << messaget::eom;
 
       // Don't try to prove assumption properties.
       if(properties.properties.back().is_assumption())
@@ -130,7 +142,11 @@ void ebmc_propertiest::select_property(
 
     // disable all assertions (not: assumptions)
     for(auto &p : properties)
-      if(!p.is_assumed())
+      if(!p.is_assumed()
+#ifdef HAVE_SLANG
+         && !(p.is_unsupported() && p.is_assumption())
+#endif
+      )
         p.status = propertyt::statust::DISABLED;
 
     for(auto &property_id : property_ids)
@@ -141,7 +157,12 @@ void ebmc_propertiest::select_property(
         if(p.name == property_id)
         {
           found = true;
-          p.status = propertyt::statust::UNKNOWN;
+#ifdef HAVE_SLANG
+          if(const auto &reason = p.original_expr.get("#slang_unsupported"); !reason.empty())
+            p.unsupported(id2string(reason));
+          else
+#endif
+            p.status = propertyt::statust::UNKNOWN;
           break;
         }
 
