@@ -17,7 +17,6 @@
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxPrinter.h>
 #include <slang/syntax/SyntaxTree.h>
-#include <slang/syntax/SyntaxVisitor.h>
 #include <verilog/convert_literals.h>
 #include <verilog/verilog_bind.h>
 #include <verilog/verilog_expr.h>
@@ -26,6 +25,7 @@
 
 #include <filesystem>
 #include <map>
+#include <set>
 
 namespace
 {
@@ -77,9 +77,13 @@ class loweringt
   const irep_idt root = verilog_module_symbol(verilog_root_module_name());
   std::string prefix;
   std::map<const Symbol *, irep_idt> identifiers;
+  std::map<const syntax::SyntaxNode *, irep_idt> block_ids;
+  std::set<irep_idt> initialized_port_declarations;
   const Symbol *clock = nullptr;
   const InstanceBodySymbol *scope = nullptr;
+  const syntax::ModuleDeclarationSyntax *module_source = nullptr;
   size_t assertion_counter = 0;
+  bool unevaluated_branch = false;
   symbol_tablet symbols;
   verilog_module_exprt items;
   std::vector<lowering_gapt> property_gaps;
@@ -232,7 +236,7 @@ class loweringt
       .str();
   }
 
-  exprt expression(const Expression &e) const
+  exprt expression(const Expression &e, bool as_lvalue = false) const
   {
     const auto at = e.sourceRange.start();
     if(const auto *ref = e.as_if<NamedValueExpression>())
@@ -266,7 +270,7 @@ class loweringt
     }
     if(const auto *c = e.as_if<ConversionExpression>())
     {
-      auto value = expression(c->operand());
+      auto value = expression(c->operand(), as_lvalue);
       return typecast_exprt::conditional_cast(std::move(value), t);
     }
     if(const auto *u = e.as_if<UnaryExpression>())
@@ -386,7 +390,7 @@ class loweringt
     {
       exprt::operandst parts;
       for(const auto *operand : c->operands())
-        parts.push_back(expression(*operand));
+        parts.push_back(expression(*operand, as_lvalue));
       return node(
         ID_concatenation,
         unsignedbv_typet{e.type->getBitWidth()},
@@ -394,11 +398,21 @@ class loweringt
     }
     if(const auto *s = e.as_if<ElementSelectExpression>())
     {
-      auto src = expression(s->value());
+      auto src = expression(s->value(), as_lvalue);
       const auto index = integer_constant(s->selector());
       if(!index)
         gap(at, "nonconstant bit select");
-      check_index(s->value(), *index, at);
+      const auto range = s->value().type->getFixedRange();
+      if(*index < range.lower() || *index > range.upper())
+      {
+        if(!unevaluated_branch || as_lvalue)
+          gap(at, "constant out-of-range select");
+        // Native type checking replaces the invalid read in a dead
+        // branch without issuing a diagnostic.
+        return s->value().type->isFourState()
+                 ? exprt{constant_exprt{"x", verilog_unsignedbv_typet{1}}}
+                 : exprt{false_exprt{}};
+      }
       return node(
         ID_verilog_bit_select,
         bool_typet{},
@@ -412,7 +426,7 @@ class loweringt
                       : kind == RangeSelectionKind::IndexedUp
                         ? ID_verilog_indexed_part_select_plus
                         : ID_verilog_indexed_part_select_minus;
-      auto src = expression(s->value());
+      auto src = expression(s->value(), as_lvalue);
       const auto right = part_select_bound(s->right());
       exprt left;
       if(kind == RangeSelectionKind::Simple)
@@ -480,6 +494,26 @@ class loweringt
     return typecast_exprt::conditional_cast(rhs, target);
   }
 
+  bool plain_nonansi_output(std::string_view name) const
+  {
+    if(!module_source)
+      return false;
+    for(const auto *member : module_source->members)
+      if(const auto *port = member->as_if<syntax::PortDeclarationSyntax>())
+        for(const auto *declarator : port->declarators)
+          if(declarator->name.valueText() == name)
+          {
+            const auto *header =
+              port->header->as_if<syntax::VariablePortHeaderSyntax>();
+            const auto *type =
+              header ? header->dataType->as_if<syntax::ImplicitTypeSyntax>()
+                     : nullptr;
+            return header && !header->varKeyword && type && !type->signing &&
+                   type->dimensions.empty() && declarator->dimensions.empty();
+          }
+    return false;
+  }
+
   void declare(const ValueSymbol &s, const PortSymbol *port, module_typet &mt)
   {
     check_attributes(s);
@@ -508,6 +542,18 @@ class loweringt
         gap(at, "port " + std::string(port->name));
       if(port->getInitializer())
         gap(at, "port declaration initializer");
+      if(!port->isAnsiPort && s.getInitializer())
+      {
+        if(
+          port->direction != ArgumentDirection::Out ||
+          result.type.id() != ID_bool ||
+          result.type.get(ID_C_verilog_vector_type) != ID_reg ||
+          !plain_nonansi_output(port->name))
+          gap(at, "initializer on a port redeclaration");
+        // A scalar output declaration already establishes the native type.
+        // The separate reg declaration supplies lvalue status and the value.
+        result.type.remove(ID_C_verilog_vector_type);
+      }
       result.is_input = port->direction == ArgumentDirection::In;
       result.is_output = !result.is_input;
       result.is_lvalue &= result.is_output;
@@ -584,7 +630,47 @@ class loweringt
     return verilog_statementt{ID_skip};
   }
 
-  verilog_statementt statement(const Statement &s, bool nonblocking)
+  void index_blocks()
+  {
+    // Native syntax IDs count per input file, including its includes.
+    // Unselected definitions still contribute IDs before type checking.
+    std::map<BufferID, std::size_t> next_id;
+    const auto id = [&](const syntax::SyntaxNode &node)
+    {
+      auto loc = sources.getFullyExpandedLoc(node.sourceRange().start());
+      while(const auto parent = sources.getIncludedFrom(loc.buffer()))
+        loc = sources.getFullyExpandedLoc(parent);
+      return std::to_string(next_id[loc.buffer()]++);
+    };
+    const auto visit = [&](auto &&self, const syntax::SyntaxNode &node) -> void
+    {
+      using syntax::SyntaxKind;
+      if(node.kind == SyntaxKind::BindDirective)
+        gap(node.sourceRange().start(), "bind directive");
+      if(
+        node.kind == SyntaxKind::SequentialBlockStatement &&
+        !node.as<syntax::BlockStatementSyntax>().blockName)
+        block_ids.emplace(&node, id(node));
+
+      if(
+        node.kind == SyntaxKind::HierarchicalInstance &&
+        !node.as<syntax::HierarchicalInstanceSyntax>().decl)
+        (void)id(node);
+
+      for(std::uint32_t child = 0; child < node.getChildCount(); ++child)
+        if(const auto *sub = node.childNode(child))
+          self(self, *sub);
+
+      if(
+        node.kind == SyntaxKind::ForLoopStatement ||
+        node.kind == SyntaxKind::EnumType)
+        (void)id(node);
+    };
+    for(const auto &tree : compilation.getSyntaxTrees())
+      visit(visit, tree->root());
+  }
+
+  verilog_statementt statement(const Statement &s)
   {
     const auto at = s.sourceRange.start();
     verilog_statementt result;
@@ -593,9 +679,35 @@ class loweringt
       if(const auto *a = b->body.as_if<ImmediateAssertionStatement>())
         return immediate(
           *a, b->blockSymbol ? std::string(b->blockSymbol->name) : "");
-      if(b->blockSymbol || b->blockKind != StatementBlockKind::Sequential)
-        gap(at, "named or parallel block");
-      return statement(b->body, nonblocking);
+      if(b->blockKind != StatementBlockKind::Sequential)
+        gap(at, "parallel block");
+      const auto *syntax =
+        b->syntax ? b->syntax->as_if<syntax::BlockStatementSyntax>() : nullptr;
+      if(!syntax)
+      {
+        if(b->blockSymbol)
+          gap(at, "implicit named block");
+        return statement(b->body);
+      }
+      result.id(ID_block);
+      if(syntax->blockName)
+        result.set(
+          ID_base_name, std::string(syntax->blockName->name.valueText()));
+      else if(const auto id = block_ids.find(syntax); id != block_ids.end())
+        result.set(ID_block_id, id->second);
+      else
+        gap(at, "unindexed sequential block");
+
+      if(const auto *list = b->body.as_if<StatementList>())
+      {
+        for(const auto *stmt : list->list)
+          result.operands().push_back(statement(*stmt));
+      }
+      else if(!syntax->items.empty())
+        result.operands().push_back(statement(b->body));
+
+      result.add_source_location() = location(sources, at);
+      return result;
     }
     if(const auto *a = s.as_if<ImmediateAssertionStatement>())
       return immediate(*a, "");
@@ -603,18 +715,87 @@ class loweringt
     {
       result.id(ID_block);
       for(const auto *stmt : stmts->list)
-        result.operands().push_back(statement(*stmt, nonblocking));
+        result.operands().push_back(statement(*stmt));
+    }
+    else if(const auto *cond = s.as_if<ConditionalStatement>())
+    {
+      if(
+        cond->check != UniquePriorityCheck::None ||
+        cond->conditions.size() != 1 || cond->conditions.front().pattern)
+        gap(at, "qualified or pattern if statement");
+      const auto &test = *cond->conditions.front().expr;
+      const auto constant = integer_constant(test);
+      const auto branch = [&](const Statement &body, bool selected)
+      {
+        const bool saved = unevaluated_branch;
+        unevaluated_branch |= !selected;
+        auto result = statement(body);
+        unevaluated_branch = saved;
+        return result;
+      };
+
+      result.id(ID_if);
+      result.operands() = {
+        boolean(expression(test)),
+        branch(cond->ifTrue, !constant || *constant != 0)};
+      if(cond->ifFalse)
+        result.operands().push_back(
+          branch(*cond->ifFalse, !constant || *constant == 0));
+    }
+    else if(const auto *cases = s.as_if<CaseStatement>())
+    {
+      if(
+        cases->condition != CaseStatementCondition::Normal ||
+        cases->check != UniquePriorityCheck::None)
+        gap(at, "qualified or wildcard case statement");
+      result.id(ID_verilog_case);
+      result.operands().push_back(expression(cases->expr));
+
+      // Slang keeps the default separately. Keep its source position in the
+      // typed module items, including when it precedes a matching group.
+      const auto *syntax =
+        s.syntax ? s.syntax->as_if<syntax::CaseStatementSyntax>() : nullptr;
+      if(!syntax)
+        gap(at, "case statement without source items");
+      auto group = cases->items.begin();
+      const auto add_item = [&](exprt values, const Statement &body)
+      {
+        exprt item{ID_case_item};
+        item.operands() = {std::move(values), statement(body)};
+        result.operands().push_back(std::move(item));
+      };
+      for(const auto *item : syntax->items)
+      {
+        if(
+          item->kind == syntax::SyntaxKind::DefaultCaseItem &&
+          cases->defaultCase)
+          add_item(exprt{ID_default}, *cases->defaultCase);
+        else if(
+          item->kind == syntax::SyntaxKind::StandardCaseItem &&
+          group != cases->items.end())
+        {
+          exprt values;
+          for(const auto *label : group->expressions)
+            values.operands().push_back(expression(*label));
+          add_item(std::move(values), *group->stmt);
+          ++group;
+        }
+        else
+          gap(at, "mismatched case items");
+      }
+      if(group != cases->items.end())
+        gap(at, "mismatched case items");
     }
     else if(const auto *st = s.as_if<ExpressionStatement>())
     {
       const auto *a = st->expr.as_if<AssignmentExpression>();
-      if(!a || a->op || a->timingControl || a->isNonBlocking() != nonblocking)
+      if(!a || a->op || a->timingControl)
         gap(at, "procedural assignment");
-      auto lhs = expression(a->left());
+      auto lhs = expression(a->left(), true);
       auto rhs = assignment_value(a->right(), lhs.type());
       result.id(
-        nonblocking ? ID_verilog_non_blocking_assign
-                    : ID_verilog_blocking_assign);
+        a->isNonBlocking() ? ID_verilog_non_blocking_assign
+                           : ID_verilog_blocking_assign);
       result.operands() = {std::move(lhs), std::move(rhs)};
     }
     else if(s.kind == StatementKind::Empty)
@@ -704,16 +885,19 @@ class loweringt
       auto edge = node(ID_posedge, bool_typet{}, {expression(event.expr)});
       auto guard = node(ID_verilog_event, bool_typet{}, {std::move(edge)});
       verilog_statementt event_guard{ID_event_guard};
-      event_guard.operands() = {std::move(guard), statement(timed->stmt, true)};
+      event_guard.operands() = {std::move(guard), statement(timed->stmt)};
       item.operands().push_back(std::move(event_guard));
     }
     else
-      item.operands().push_back(statement(*body, false));
+      item.operands().push_back(statement(*body));
     item.add_source_location() = location(sources, at);
     items.module_items().push_back(std::move(item));
   }
 
-  void declaration(const symbolt &symbol, const irep_idt &kind)
+  void declaration(
+    const symbolt &symbol,
+    const irep_idt &kind,
+    const Expression *initializer = nullptr)
   {
     verilog_declt decl;
     decl.set_class(kind);
@@ -722,6 +906,8 @@ class loweringt
     declarator.identifier(symbol.name);
     declarator.set(ID_base_name, symbol.base_name);
     declarator.type() = symbol.type;
+    if(initializer)
+      declarator.value() = assignment_value(*initializer, symbol.type);
     declarator.add_source_location() = symbol.location;
     decl.declarators().push_back(std::move(declarator));
     items.module_items().push_back(std::move(decl));
@@ -729,15 +915,18 @@ class loweringt
 
   void declaration_item(const ValueSymbol &s)
   {
-    if(s.getInitializer())
-      gap(s.location, "declaration initializer");
+    const auto *initializer = s.getInitializer();
     const auto &symbol = symbols.lookup_ref(identifiers.at(&s));
     const auto *net = s.as_if<NetSymbol>();
     if(
       !s.getSyntax() || (net && net->isImplicit) || symbol.is_input ||
       symbol.is_output)
+    {
+      if(initializer && !initialized_port_declarations.count(symbol.name))
+        gap(s.location, "initializer on a port redeclaration");
       return;
-    declaration(symbol, symbol.is_lvalue ? ID_reg : ID_wire);
+    }
+    declaration(symbol, symbol.is_lvalue ? ID_reg : ID_wire, initializer);
   }
 
   void nonansi_port_declarations(const syntax::ModuleDeclarationSyntax &module)
@@ -754,10 +943,30 @@ class loweringt
         const auto identifier = prefix + std::string(decl->name.valueText());
         const auto *symbol = symbols.lookup(identifier);
         if(symbol && (symbol->is_input || symbol->is_output))
+        {
+          const Expression *initializer = nullptr;
+          if(!direction && decl->initializer)
+          {
+            const Symbol *declared = scope->find(decl->name.valueText());
+            if(
+              !declared || (declared->kind != SymbolKind::Variable &&
+                            declared->kind != SymbolKind::Net))
+              gap(decl->sourceRange().start(), "unbound port redeclaration");
+            initializer = declared->as<ValueSymbol>().getInitializer();
+            if(
+              !symbol->is_output || declared->getSyntax() != decl ||
+              !initializer ||
+              !initialized_port_declarations.insert(symbol->name).second)
+              gap(
+                decl->sourceRange().start(),
+                "initializer on a port redeclaration");
+          }
           declaration(
             *symbol,
             direction ? (symbol->is_input ? ID_input : ID_output)
-                      : (symbol->is_lvalue ? ID_reg : ID_wire));
+                      : (symbol->is_lvalue ? ID_reg : ID_wire),
+            initializer);
+        }
       }
     };
     for(const auto *member : module.members)
@@ -783,18 +992,7 @@ public:
 
   symbol_tablet run(const InstanceSymbol &top)
   {
-    for(const auto &tree : compilation.getSyntaxTrees())
-    {
-      if(!tree->getMetadata().hasBindDirectives)
-        continue;
-      syntax::AllSyntaxVisitor visitor(
-        [&](const syntax::SyntaxNode &node)
-        {
-          if(node.kind == syntax::SyntaxKind::BindDirective)
-            gap(node.sourceRange().start(), "bind directive");
-        });
-      visitor.visit(tree->root());
-    }
+    index_blocks();
 
     const irep_idt name = std::string(top.name);
     const auto module = verilog_module_symbol(name);
@@ -802,6 +1000,8 @@ public:
     prefix = instance + ".";
     check_attributes(top);
     scope = &top.body;
+    if(const auto *source = top.getDefinition().getSyntax())
+      module_source = source->as_if<syntax::ModuleDeclarationSyntax>();
     module_typet mt;
     for(const auto *p : scope->getPortList())
     {
@@ -821,11 +1021,8 @@ public:
         declare(s.as<ValueSymbol>(), nullptr, mt);
     }
 
-    if(const auto *source = top.getDefinition().getSyntax())
-      if(
-        const auto *module_source =
-          source->as_if<syntax::ModuleDeclarationSyntax>())
-        nonansi_port_declarations(*module_source);
+    if(module_source)
+      nonansi_port_declarations(*module_source);
     for(const auto &s : scope->members())
     {
       check_attributes(s);
@@ -848,7 +1045,7 @@ public:
         if(ca.getDelay() || drive0 || drive1)
           gap(
             s.location, "delayed or strength-qualified continuous assignment");
-        auto lhs = expression(a.left());
+        auto lhs = expression(a.left(), true);
         auto rhs = assignment_value(a.right(), lhs.type());
         verilog_module_itemt item{ID_continuous_assign};
         item.operands().push_back(equal_exprt{std::move(lhs), std::move(rhs)});
@@ -858,6 +1055,9 @@ public:
       }
       case SymbolKind::ProceduralBlock:
         process(s.as<ProceduralBlockSymbol>());
+        break;
+      case SymbolKind::EmptyMember:
+        items.module_items().emplace_back(ID_verilog_empty_item);
         break;
       default:
         gap(s.location, "module member " + std::string(toString(s.kind)));
