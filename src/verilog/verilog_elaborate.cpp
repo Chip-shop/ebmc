@@ -115,6 +115,43 @@ static void reject_universal_attributes(const verilog_declt &decl)
   }
 }
 
+// Yosys's (* anyconst *) and (* anyseq *) mark the declared symbols, which
+// verilog_rtl.cpp elaborates whatever the undriven policy. An attribute is
+// enabled without a value or with the two-state constant 1, and disabled
+// with 0; anyseq wins over anyconst, as in Yosys.
+void verilog_typecheckt::mark_any_attribute(const verilog_declt &decl)
+{
+  irep_idt any;
+  for(auto &attribute : decl.find(ID_verilog_attributes).get_sub())
+  {
+    const auto name = attribute.find(ID_name).get(ID_base_name);
+    if(name != "anyconst" && name != "anyseq")
+      continue;
+    exprt value = static_cast<const exprt &>(attribute.find(ID_value));
+    if(value.is_not_nil())
+    {
+      convert_expr(value);
+      const auto constant = elaborate_constant_expression_check(value);
+      const auto number = numeric_cast<mp_integer>(constant);
+      if(
+        (constant.type().id() != ID_unsignedbv &&
+         constant.type().id() != ID_signedbv) ||
+        !number.has_value() || (*number != 0 && *number != 1))
+        throw errort{}.with_location(value.source_location())
+          << "unsupported attribute value: expected 0 or 1";
+      if(*number == 0)
+        continue;
+    }
+    if(any != "anyseq")
+      any = name;
+  }
+  if(!any.empty())
+    for(auto &declarator : decl.declarators())
+      if(auto symbol = symbol_table.get_writeable(
+           hierarchical_identifier(declarator.base_name())))
+        symbol->type.set("#verilog_any", any);
+}
+
 void verilog_typecheckt::collect_port_symbols(const verilog_declt &decl)
 {
   DATA_INVARIANT(decl.id() == ID_decl, "port declaration id");
@@ -199,6 +236,7 @@ void verilog_typecheckt::collect_port_symbols(const verilog_declt &decl)
 
     add_symbol(std::move(new_symbol));
   }
+  mark_any_attribute(decl);
 }
 
 irep_idt verilog_typecheckt::class_identifier(const irep_idt &base_name) const
@@ -926,6 +964,7 @@ void verilog_typecheckt::collect_symbols(const verilog_declt &decl)
   {
     DATA_INVARIANT(false, "unexpected decl class " + id2string(decl_class));
   }
+  mark_any_attribute(decl);
 }
 
 void verilog_typecheckt::collect_symbols(

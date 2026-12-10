@@ -228,6 +228,20 @@ void compilert::declare(const ValueSymbol &s, const PortSymbol *p, exprt &items)
              ? storage_type(s.getType(), s.location)
              : type(s.getType(), s.location);
   auto &symbol = add(s, t);
+  // (* anyconst *) and (* anyseq *), elaborated in verilog_rtl.cpp: enabled
+  // without a value or with the two-state constant 1, disabled with 0;
+  // anyseq wins
+  for(auto attribute : s.getParentScope()->getCompilation().getAttributes(s))
+    if(attribute->name == "anyconst" || attribute->name == "anyseq")
+    {
+      const auto &value = attribute->getValue();
+      const auto number =
+        value.isInteger() ? value.integer().as<uint64_t>() : std::nullopt;
+      if(!number || *number > 1)
+        fail(s.location, "unsupported attribute value: expected 0 or 1");
+      if(*number == 1 && symbol.type.get("#verilog_any") != "anyseq")
+        symbol.type.set("#verilog_any", std::string(attribute->name));
+    }
   if(signal_metadata.empty())
     object.metadata.add("signals");
   auto &info = signal_metadata[symbol.name];

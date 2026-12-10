@@ -7022,15 +7022,49 @@ verilog_rtlt verilog_rtl_buildert::build(
   // Detect floating slices before finalizing the physical net drivers.
   auto reads =
     report_undriven ? find_undriven(true) : verilog_rtlt::undriven_mapt{};
-  if(undriven == verilog_undriven_modet::CONST || !overrides.empty())
+  // Yosys's (* anyconst *) and (* anyseq *), whatever the undriven policy:
+  // a net through the undriven overrides; an anyseq variable holds no state
+  // (free in every cycle), an anyconst one holds like any unassigned one
+  auto all_overrides = overrides;
+  std::set<irep_idt> aliased; // ref and interface port bindings
+  for(const auto &[a, b] : interface_port_connections)
+    aliased.insert({a, b});
+  std::set<irep_idt> marked(declared_nets.begin(), declared_nets.end());
+  marked.insert(rtl.variables.begin(), rtl.variables.end());
+  for(const auto &id : marked)
+  {
+    const auto &symbol = ns.lookup(id);
+    const irep_idt any = symbol.type.get("#verilog_any");
+    if(any.empty())
+      continue;
+    const auto &type = symbol.type;
+    // its value must come from nowhere else: no assignment, initial value,
+    // continuous or port driver
+    if(
+      symbol.is_input ||
+      !(can_cast_type<bitvector_typet>(type) || type.id() == ID_bool) ||
+      rtl.identifier_map.count(id) || rtl.initial_values.count(id) ||
+      net_drivers.count(id) || rtl.forced.count(id) || aliased.count(id))
+      throw ebmc_errort{}.with_location(symbol.location)
+        << "unsupported (* " << any << " *) on " << symbol.display_name()
+        << ": only on an undriven, unassigned, uninitialized, non-input "
+           "bit-vector";
+    if(!rtl.variables.count(id))
+      all_overrides[id2string(id).substr(id2string(module).size() + 1)] =
+        any == "anyconst" ? verilog_undriven_modet::CONST
+                          : verilog_undriven_modet::SEQ;
+    else if(any == "anyseq")
+      rtl.variables.erase(id);
+  }
+  if(undriven == verilog_undriven_modet::CONST || !all_overrides.empty())
   {
     std::set<irep_idt> inout_nets;
-    if(!overrides.empty())
+    if(!all_overrides.empty())
       for(std::size_t i = 0; i < inout_bits.size(); ++i)
         inout_nets.insert(inout_bits[i].first);
 
     auto ranges = find_undriven(false);
-    for(const auto &[name, mode] : overrides)
+    for(const auto &[name, mode] : all_overrides)
     {
       const irep_idt id = id2string(module) + "." + name;
       if(inout_nets.count(id))

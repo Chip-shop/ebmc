@@ -1,0 +1,9 @@
+CORE
+any_values.sv
+--systemverilog -D X_CONST --top any_free --undriven seq --bound 1
+^.*unsupported attribute value: expected 0 or 1
+^EXIT=(2|6)$
+^SIGNAL=0$
+--
+--
+Only 0 and 1 are supported attribute values.

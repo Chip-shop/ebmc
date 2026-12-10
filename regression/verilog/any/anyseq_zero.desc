@@ -1,0 +1,10 @@
+CORE
+any_values.sv
+--systemverilog -D ZERO_SEQ --top any_free --undriven const --k-induction --bound 4
+^\[any_free\.p_stable\] .*: PROVED$
+^\[any_free\.p_free\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+(* anyseq = 0 *) is not enabled: the wire follows --undriven const.

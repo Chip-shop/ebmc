@@ -1,0 +1,9 @@
+CORE
+any_unsupported.sv
+--systemverilog -D ARRAY --bound 1
+^.*error: unsupported \(\* anyconst \*\) on main\.a
+^EXIT=(2|6)$
+^SIGNAL=0$
+--
+--
+An unpacked array is not supported with (* anyconst *); it is rejected, not ignored.

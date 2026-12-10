@@ -1,0 +1,9 @@
+CORE
+any_unsupported.sv
+--systemverilog --bound 1
+^.*unsupported \(\* anyseq \*\) on main\.w
+^EXIT=(2|6)$
+^SIGNAL=0$
+--
+--
+A driven (* anyseq *) wire is rejected.

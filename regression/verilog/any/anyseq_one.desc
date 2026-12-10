@@ -1,0 +1,10 @@
+CORE
+any_values.sv
+--systemverilog -D ONE_SEQ --top any_free --undriven const --k-induction --bound 4
+^\[any_free\.p_stable\] .*: REFUTED$
+^\[any_free\.p_free\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+(* anyseq = 1 *) is enabled.
