@@ -22,6 +22,7 @@ Author: Daniel Kroening, daniel.kroening@inf.ethz.ch
 #include "instrument_past.h"
 #include "liveness_to_safety.h"
 #include "resident_encoding.h"
+#include "solver_child_limit.h"
 
 #include <fstream>
 
@@ -389,7 +390,11 @@ void k_inductiont::induction_step()
       solver.set_to_false(tmp);
     }
 
-    decision_proceduret::resultt dec_result = solver();
+    decision_proceduret::resultt dec_result;
+    {
+      solver_child_limitt child_limit;
+      dec_result = solver();
+    }
 
     switch(dec_result)
     {
@@ -414,6 +419,13 @@ void k_inductiont::induction_step()
       break;
 
     case decision_proceduret::resultt::D_ERROR:
+      if(solver_out_of_memory(solver))
+      {
+        message.status() << p_it.name << ": solver ran out of memory"
+                         << messaget::eom;
+        p_it.inconclusive();
+        break;
+      }
       throw ebmc_errort() << "Error from decision procedure";
 
     default:
