@@ -218,9 +218,12 @@ void verilog_ebmc_languaget::elaborate_module(
     throw ebmc_errort{}.with_exit_code(2);
   }
 
+  // The RTL representation follows type checking and precedes synthesis.
   if(cmdline.isset("show-rtl"))
     show_typed_rtl(
-      symbol_table, module.identifier, module.parse_tree.standard,
+      symbol_table,
+      module.identifier,
+      module.parse_tree.standard,
       message_handler);
 
   // The transition relation is created from the RTL
@@ -815,9 +818,9 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
   //
   auto library_count =
     cmdline.get_values('l').size() + cmdline.get_values("libfile").size();
-  auto top_level_modules = typed
-                             ? std::vector<irep_idt>{typed->top_module}
-                             : ::top_level_modules(parse_trees, cmdline, library_count);
+  auto top_level_modules =
+    typed ? std::vector<irep_idt>{typed->top_module}
+          : ::top_level_modules(parse_trees, cmdline, library_count);
 
   //
   // elaborate the module hierarchy
@@ -829,12 +832,15 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
   {
     if(cmdline.isset("show-rtl"))
       show_typed_rtl(
-        symbol_table, verilog_module_symbol(typed->top_module),
-        typed->transition_standard, message_handler);
+        symbol_table,
+        verilog_module_symbol(typed->top_module),
+        typed->transition_standard,
+        message_handler);
   }
   else
     elaborate_module_hierarchy(parse_trees, top_level_modules, symbol_table);
 
+  // check that the bind directives with an instance target have been applied
   check_bind_directives(symbol_table);
 
   // --show-rtl is handled between type checking and synthesis

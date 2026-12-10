@@ -169,6 +169,19 @@ int ebmc_parse_optionst::doit()
   register_languages();
   format_hooks();
 
+#ifdef HAVE_SLANG
+  const auto frontend = cmdline.get_value("frontend");
+  if(frontend == "slang" || frontend == "slang-strict")
+    for(const auto *option :
+        {"resident-worker", "resident-encoding", "warn-implicit-nets"})
+      if(cmdline.isset(option))
+      {
+        messaget{ui_message_handler}.error()
+          << "slang frontend cannot honor --" << option << messaget::eom;
+        return 2;
+      }
+#endif
+
   if(cmdline.isset("resident-worker"))
     return resident_worker(cmdline);
 

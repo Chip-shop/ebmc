@@ -1,0 +1,11 @@
+CORE
+main.sv
+--frontend slang --initial-zero --numbered-trace --bdd
+^\[main\.guard\].*: UNSUPPORTED: property Assume$
+^\[main\.verdict\].*: INCONCLUSIVE$
+^EXIT=10$
+^SIGNAL=0$
+--
+^\[main\.verdict\].*: REFUTED
+^Counterexample
+^Writing VCD file

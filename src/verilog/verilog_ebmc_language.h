@@ -55,7 +55,8 @@ class verilog_ebmc_languaget : public ebmc_languaget
 public:
   // An empty result requests a fresh native parse and elaboration.
   using elaboratort = std::optional<verilog_elaborationt> (*)(
-    const cmdlinet &, message_handlert &);
+    const cmdlinet &,
+    message_handlert &);
   elaboratort typed_frontend = nullptr;
 
   /// When set, transition_system() stores the type-checked hierarchy

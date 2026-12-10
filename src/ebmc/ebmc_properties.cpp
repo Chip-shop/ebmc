@@ -90,7 +90,8 @@ ebmc_propertiest ebmc_propertiest::from_transition_system(
         id2string(symbol.location.get_comment());
 
 #ifdef HAVE_SLANG
-      if(const auto &reason = symbol.type.get("#slang_unsupported"); !reason.empty())
+      if(const auto &reason = symbol.type.get("#slang_unsupported");
+         !reason.empty())
       {
         auto &property = properties.properties.back();
         if(symbol.type.get_bool("#slang_assumption"))
@@ -142,9 +143,10 @@ void ebmc_propertiest::select_property(
 
     // disable all assertions (not: assumptions)
     for(auto &p : properties)
-      if(!p.is_assumed()
+      if(
+        !p.is_assumed()
 #ifdef HAVE_SLANG
-         && !(p.is_unsupported() && p.is_assumption())
+        && !(p.is_unsupported() && p.is_assumption())
 #endif
       )
         p.status = propertyt::statust::DISABLED;
@@ -158,7 +160,8 @@ void ebmc_propertiest::select_property(
         {
           found = true;
 #ifdef HAVE_SLANG
-          if(const auto &reason = p.original_expr.get("#slang_unsupported"); !reason.empty())
+          if(const auto &reason = p.original_expr.get("#slang_unsupported");
+             !reason.empty())
             p.unsupported(id2string(reason));
           else
 #endif

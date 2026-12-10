@@ -696,11 +696,13 @@ property_checker_resultt property_checker(
 
 #ifdef HAVE_SLANG
   ebmc_propertiest::propertiest frontend_unsupported;
-  for(auto it = properties.properties.begin(); it != properties.properties.end();)
+  for(auto it = properties.properties.begin();
+      it != properties.properties.end();)
   {
     auto current = it++;
-    if(current->is_unsupported() &&
-       !current->original_expr.get("#slang_unsupported").empty())
+    if(
+      current->is_unsupported() &&
+      !current->original_expr.get("#slang_unsupported").empty())
       frontend_unsupported.splice(
         frontend_unsupported.end(), properties.properties, current);
   }
@@ -766,14 +768,21 @@ property_checker_resultt property_checker(
     if(!frontend_unsupported.empty())
     {
       const auto dropped_assumption = std::any_of(
-        frontend_unsupported.begin(), frontend_unsupported.end(),
+        frontend_unsupported.begin(),
+        frontend_unsupported.end(),
         [](const auto &property) { return property.is_assumption(); });
       if(dropped_assumption)
         for(auto &property : result.properties)
-          if(property.is_refuted() || (property.is_exists_path() && property.is_proved()))
+          if(
+            property.is_refuted() ||
+            property.status ==
+              ebmc_propertiest::propertyt::statust::REFUTED_WITH_BOUND ||
+            (property.is_exists_path() &&
+             (property.is_proved() || property.is_proved_with_bound())))
           {
             property.inconclusive();
             property.witness_trace.reset();
+            property.witness_depth_hint.reset();
             property.witness_certificate =
               ebmc_propertiest::propertyt::witness_certificatet::NONE;
           }
