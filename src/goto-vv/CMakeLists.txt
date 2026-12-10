@@ -18,3 +18,16 @@ target_include_directories(goto-vv PRIVATE "${EBMC_SRC}" "${CBMC}")
 target_compile_definitions(goto-vv PRIVATE "LOCAL_IREP_IDS=<hw_cbmc_irep_ids.h>")
 target_link_libraries(goto-vv PRIVATE slang::slang
   "${EBMC_SRC}/verilog/verilog.a" "${CBMC}/util/util.a" "${CBMC}/big-int/big-int.a")
+
+if(EBMC_SLANG)
+  if(NOT SLANG_SOURCE OR BUILD_SHARED_LIBS OR SLANG_USE_CPPTRACE)
+    message(FATAL_ERROR "SLANG=1 requires patched SLANG_SOURCE and static slang without cpptrace")
+  endif()
+  add_library(slang-ebmc STATIC ../slang-to-ebmc/slang_frontend.cpp)
+  target_include_directories(slang-ebmc PRIVATE "${EBMC_SRC}" "${CBMC}")
+  target_compile_definitions(slang-ebmc PRIVATE "LOCAL_IREP_IDS=<hw_cbmc_irep_ids.h>")
+  target_link_libraries(slang-ebmc PRIVATE slang::slang)
+  # Make links EBMC's C++17 objects with this C++20 target and its dependencies.
+  file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/slang-ebmc.libs"
+    CONTENT "$<TARGET_FILE:slang-ebmc> $<TARGET_FILE:slang::slang> $<TARGET_FILE:fmt::fmt>\n")
+endif()

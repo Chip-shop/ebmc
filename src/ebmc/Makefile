@@ -93,6 +93,24 @@ endif
 include ../config.inc
 include ../common
 
+ifeq ($(SLANG),1)
+  # A relative BUILD is interpreted by the goto-vv submake.
+  SLANG_BUILD := $(if $(filter /%,$(BUILD)),$(BUILD),../goto-vv/$(or $(BUILD),build))
+  SLANG_LIBS_FILE := $(SLANG_BUILD)/slang-ebmc.libs
+  SLANG_LIBS := $(shell cat "$(SLANG_LIBS_FILE)")
+  OBJ += $(SLANG_LIBS)
+  CXXFLAGS += -DHAVE_SLANG
+  LIBS += -pthread
+  $(filter %$(OBJEXT),$(SRC:.cpp=$(OBJEXT))): .slang-enabled
+  ifneq ($(strip $(shell cat .slang-enabled 2>/dev/null)),$(SLANG_LIBS))
+    .PHONY: .slang-enabled
+  endif
+  .slang-enabled: $(SLANG_LIBS_FILE)
+	cp $< $@
+else ifneq ($(wildcard .slang-enabled),)
+  $(filter %$(OBJEXT),$(SRC:.cpp=$(OBJEXT))): slang-disabled
+endif
+
 # get version from git
 GIT_INFO = $(shell git describe --tags --always --dirty || echo "n/a")
 RELEASE_INFO = const char *EBMC_VERSION="$(EBMC_VERSION) ($(GIT_INFO))";
@@ -113,9 +131,12 @@ ifneq ($(wildcard ../vhdl/Makefile),)
   CXXFLAGS += -DHAVE_VHDL
 endif
 
-CLEANFILES = $(GIT_INFO_FILE) ebmc$(EXEEXT)
+CLEANFILES = $(GIT_INFO_FILE) ebmc$(EXEEXT) .slang-enabled
 
 all: ebmc$(EXEEXT)
+
+.PHONY: slang-disabled
+slang-disabled:
 
 ifdef HYPER_RESOLUTION
 CXXFLAGS += -DHYPER
@@ -129,3 +150,8 @@ endif
 
 ebmc$(EXEEXT): $(OBJ)
 	$(LINKBIN)
+ifneq ($(SLANG),1)
+ifneq ($(wildcard .slang-enabled),)
+	rm -f .slang-enabled
+endif
+endif

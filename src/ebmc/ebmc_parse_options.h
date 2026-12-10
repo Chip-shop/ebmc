@@ -14,6 +14,12 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "ebmc_version.h"
 
+#ifdef HAVE_SLANG
+#  define EBMC_FRONTEND_OPTION "(frontend):"
+#else
+#  define EBMC_FRONTEND_OPTION ""
+#endif
+
 #define EBMC_OPTIONS                                                           \
   "(diameter)(ediameter)"                                                      \
   "(diatest)(statebits):(bound):(max-bound):"                                  \
@@ -56,7 +62,7 @@ Author: Daniel Kroening, kroening@kroening.com
   "(warn-implicit-nets)(allow-constant-oob-read)"                              \
   "(undriven):(undriven-report)"                                               \
   "(cutpoint):"                                                                \
-  "(resident-worker)(resident-encoding):"
+  "(resident-worker)(resident-encoding):" EBMC_FRONTEND_OPTION
 
 class ebmc_parse_optionst:public parse_options_baset
 {

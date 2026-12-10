@@ -1,0 +1,11 @@
+CORE
+main.sv
+--frontend slang --initial-zero --bound 3 -D UNSUPPORTED_ONLY
+^\[main\.guard\].*: UNSUPPORTED: property Assume$
+^\[main\.verdict\].*: UNSUPPORTED: property Assert$
+^EXIT=10$
+^SIGNAL=0$
+--
+^\[main\.verdict\].*: REFUTED
+^Counterexample
+^Writing VCD file

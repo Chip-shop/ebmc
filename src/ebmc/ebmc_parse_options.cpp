@@ -169,6 +169,27 @@ int ebmc_parse_optionst::doit()
   register_languages();
   format_hooks();
 
+#ifdef HAVE_SLANG
+  const auto reject_slang_options = [&]()
+  {
+    const auto frontend = cmdline.get_value("frontend");
+    if(frontend != "slang" && frontend != "slang-strict")
+      return false;
+
+    for(const auto *option :
+        {"resident-worker", "resident-encoding", "warn-implicit-nets"})
+      if(cmdline.isset(option))
+      {
+        messaget{ui_message_handler}.error()
+          << "slang frontend cannot honor --" << option << messaget::eom;
+        return true;
+      }
+    return false;
+  };
+  if(reject_slang_options())
+    return 2;
+#endif
+
   if(cmdline.isset("resident-worker"))
     return resident_worker(cmdline);
 
@@ -181,6 +202,10 @@ int ebmc_parse_optionst::doit()
   try
   {
     expand_command_files(cmdline);
+#ifdef HAVE_SLANG
+    if(reject_slang_options())
+      return 2;
+#endif
     check_coi_seed_options(cmdline);
     if(
       cmdline.isset("trace-assumptions") && !cmdline.isset("random-traces") &&
@@ -623,6 +648,9 @@ void ebmc_parse_optionst::help()
     " {y-l} {ufile}                  \t library file (modules are not top-level)\n"
     " {y+libfile+}{ufile}            \t library file (modules are not top-level)\n"
     " {y--systemverilog}             \t force SystemVerilog instead of Verilog\n"
+#ifdef HAVE_SLANG
+    " {y--frontend} {uebmc|slang|slang-strict}\t select the Verilog/SV frontend (default: ebmc)\n"
+#endif
     " {y--reset} {uexpr}             \t set up module reset\n"
     " {y--cutpoint} {unet}           \t replace the net's driver by a fresh input in every frame\n"
     " {y--ignore-initial}            \t disregard initial blocks\n"

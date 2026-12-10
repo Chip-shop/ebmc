@@ -18,6 +18,10 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <smvlang/smv_ebmc_language.h>
 #include <verilog/verilog_ebmc_language.h>
 
+#ifdef HAVE_SLANG
+#  include <slang-to-ebmc/slang_frontend.h>
+#endif
+
 #include "ebmc_error.h"
 #include "transition_system.h"
 
@@ -48,6 +52,15 @@ std::optional<transition_systemt> ebmc_languagest::transition_system()
   {
     throw ebmc_errort{} << "no input file given";
   }
+
+#ifdef HAVE_SLANG
+  const auto frontend = cmdline.get_value("frontend");
+  if(
+    cmdline.isset("frontend") && frontend != "ebmc" && frontend != "slang" &&
+    frontend != "slang-strict")
+    throw ebmc_errort{}.with_exit_code(2)
+      << "--frontend expects ebmc, slang, or slang-strict";
+#endif
 
   auto extensions = file_extensions(cmdline.args);
   auto ext_used = [&extensions](const char *ext)
@@ -96,7 +109,12 @@ std::optional<transition_systemt> ebmc_languagest::transition_system()
   }
   else if(have_verilog)
   {
-    return verilog_ebmc_languaget{cmdline, message_handler}.transition_system();
+    auto language = verilog_ebmc_languaget{cmdline, message_handler};
+#ifdef HAVE_SLANG
+    if(frontend == "slang" || frontend == "slang-strict")
+      language.typed_frontend = slang_elaborate;
+#endif
+    return language.transition_system();
   }
   else if(have_aiger)
   {
