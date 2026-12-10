@@ -1,0 +1,9 @@
+CORE
+any_reject.sv
+--systemverilog -D REF --top main --bound 1
+^.*unsupported \(\* anyconst \*\) on main\.x
+^EXIT=(2|6)$
+^SIGNAL=0$
+--
+--
+A marked variable bound to a ref port is rejected: the child drives it.

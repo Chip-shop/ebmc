@@ -1354,6 +1354,10 @@ void verilog_transition_relationt::convert_initial_values(
       if(rtl.initial_values.find(identifier) != rtl.initial_values.end())
         continue;
 
+      // an explicit (* anyconst *) keeps its free initial value
+      if(!symbol.type.get("#verilog_any").empty())
+        continue;
+
       auto initializer_opt = verilog_default_initializer(symbol.type);
 
       if(!initializer_opt.has_value())

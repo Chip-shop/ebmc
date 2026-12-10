@@ -1,0 +1,10 @@
+CORE
+any_values.sv
+--systemverilog -D ZERO_CONST --top any_free --undriven seq --k-induction --bound 4
+^\[any_free\.p_stable\] .*: REFUTED$
+^\[any_free\.p_free\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+(* anyconst = 0 *) is not enabled: the wire follows --undriven seq.

@@ -1,0 +1,10 @@
+CORE
+any.sv
+--systemverilog -D CONST_WIRE --top any_free --undriven seq --k-induction --bound 4
+^\[any_free\.p_stable\] .*: PROVED$
+^\[any_free\.p_free\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+(* anyconst *) on a wire has a free initial value and then stays constant, also under --undriven seq.

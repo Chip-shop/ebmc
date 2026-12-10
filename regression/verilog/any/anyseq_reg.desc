@@ -1,0 +1,10 @@
+CORE
+any.sv
+--systemverilog -D SEQ_REG --top any_free --undriven const --k-induction --bound 4
+^\[any_free\.p_stable\] .*: REFUTED$
+^\[any_free\.p_free\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+(* anyseq *) on a reg is free in every cycle, whatever the undriven policy.

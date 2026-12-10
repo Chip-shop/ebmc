@@ -1,0 +1,10 @@
+CORE
+any.sv
+--systemverilog -D SEQ_WIRE --top any_free --undriven const --k-induction --bound 4
+^\[any_free\.p_stable\] .*: REFUTED$
+^\[any_free\.p_free\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+(* anyseq *) on a wire is free in every cycle, also under --undriven const.

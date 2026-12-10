@@ -1,0 +1,11 @@
+CORE
+any_btor.sv
+--systemverilog --undriven seq --btor2
+^([0-9]+) state ([0-9]+) .*main\.x::undriven_0$
+^[0-9]+ next [0-9]+ ([0-9]+) \1$
+^[0-9]+ constraint [0-9]+$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+(* anyconst *) exports as a constant state (next = itself) that the net equals, also under --undriven seq.

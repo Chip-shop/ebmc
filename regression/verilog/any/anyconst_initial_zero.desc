@@ -1,0 +1,10 @@
+CORE
+any.sv
+--systemverilog -D CONST_REG --top any_free --undriven seq --k-induction --bound 4 --initial-zero
+^\[any_free\.p_stable\] .*: PROVED$
+^\[any_free\.p_free\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+--initial-zero does not fix the free initial value of an (* anyconst *) reg.

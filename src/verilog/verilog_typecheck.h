@@ -133,6 +133,7 @@ protected:
   void
   collect_symbols(const typet &, const verilog_parameter_declt::declaratort &);
   void collect_port_symbols(const verilog_declt &);
+  void mark_any_attribute(const verilog_declt &);
   std::vector<irep_idt> symbols_added;
   std::set<irep_idt> let_symbols;
 

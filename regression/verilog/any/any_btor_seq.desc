@@ -1,0 +1,10 @@
+CORE
+any_btor.sv
+--systemverilog -D SEQ --btor2
+^[0-9]+ input [0-9]+ .*main\.x$
+^EXIT=0$
+^SIGNAL=0$
+--
+^[0-9]+ state [0-9]+ .*main\.x$
+--
+(* anyseq *) exports as a BTOR2 input.
