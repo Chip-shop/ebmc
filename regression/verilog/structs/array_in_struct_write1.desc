@@ -1,0 +1,10 @@
+CORE
+array_in_struct_write1.sv
+--bound 3 --yices
+^\[main\.p0\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$
+--
+^.*error
+--
+The write stores the element as a bit-vector in the flattened struct.
