@@ -1,0 +1,12 @@
+; the init value has neither the array's sort nor its element sort
+1 sort bitvec 1
+2 sort bitvec 2
+3 sort bitvec 4
+4 sort array 2 3
+5 const 2 00
+6 state 4 mem
+7 init 4 6 5
+8 state 2 idx
+9 read 3 6 8
+10 redor 1 9
+11 bad 10

@@ -1,0 +1,13 @@
+; an array state initialized with an element value: the constant array 0
+1 sort bitvec 1
+2 sort bitvec 2
+3 sort bitvec 4
+4 sort array 2 3
+5 const 3 0000
+6 state 4 mem
+7 init 4 6 5
+8 next 4 6 6
+9 state 2 idx
+10 read 3 6 9
+11 neq 1 10 5
+12 bad 11

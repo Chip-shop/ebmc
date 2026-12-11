@@ -602,6 +602,19 @@ static transition_systemt build_transition_system(const btor2_modelt &model)
       // init <sid> <state_nid> <value_nid>
       auto state_expr = node_to_expr(node.args[0], model, expr_map);
       auto value_expr = node_to_expr(node.args[1], model, expr_map);
+      // BTOR2: an array state may be initialized with a value of its
+      // element sort, which means the constant array
+      if(
+        state_expr.type().id() == ID_array &&
+        value_expr.type() == to_array_type(state_expr.type()).element_type())
+      {
+        value_expr =
+          array_of_exprt{value_expr, to_array_type(state_expr.type())};
+      }
+      if(value_expr.type() != state_expr.type())
+        throw ebmc_errort{} << "BTOR2: sort of init value does not match "
+                               "the state (node "
+                            << id << ")";
       init_exprs.push_back(equal_exprt{state_expr, value_expr});
     }
     else if(node.tag == "next")

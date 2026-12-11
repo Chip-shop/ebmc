@@ -1,0 +1,15 @@
+; an array state initialized with another array state of the same sort
+1 sort bitvec 1
+2 sort bitvec 2
+3 sort bitvec 4
+4 sort array 2 3
+5 state 4 a
+6 state 4 b
+7 init 4 5 6
+8 next 4 5 5
+9 next 4 6 6
+10 state 2 idx
+11 read 3 5 10
+12 read 3 6 10
+13 neq 1 11 12
+14 bad 13
