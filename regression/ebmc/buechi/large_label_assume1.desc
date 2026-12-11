@@ -1,0 +1,14 @@
+CORE
+large_label_assume1.sv
+--buechi --bound 3
+^\[main\.a0\] .*: ASSUMED$
+^\[main\.a1\] .*: ASSUMED$
+^\[main\.a2\] .*: ASSUMED$
+^\[main\.a3\] .*: ASSUMED$
+^\[main\.p0\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$
+--
+unsupported Buechi assumption
+--
+Large labels in supported assumptions convert without a stack overflow.
