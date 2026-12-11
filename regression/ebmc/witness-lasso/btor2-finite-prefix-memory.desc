@@ -1,0 +1,12 @@
+CORE
+btor2-finite-prefix-memory.btor2
+--new-ic3 --witness-lasso-memory 1
+^deep: witness-certification: inconclusive reason=lasso-memory-unavailable$
+^\[deep\] : INCONCLUSIVE$
+^\[never\] : PROVED$
+^EXIT=10$
+^SIGNAL=0$
+--
+finite bad frame
+--
+The finite-prefix replay runs under the lasso search's memory cap and catch.

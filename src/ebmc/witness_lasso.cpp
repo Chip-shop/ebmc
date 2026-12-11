@@ -1283,20 +1283,57 @@ void certify_property_witnesses(
             return std::make_tuple(verdict, std::move(trace), out_of_memory);
           };
           const char *how = "replayed engine trace";
-          auto [verdict, trace, out_of_memory] = prefix(engine_trace);
-          if(
-            engine_trace &&
-            verdict == decision_proceduret::resultt::D_UNSATISFIABLE)
+          auto verdict = decision_proceduret::resultt::D_ERROR;
+          std::optional<trans_tracet> trace;
+          bool out_of_memory = false;
+          // under the address-space cap and catch of the lasso search below
+          const auto memory_budget = witness_memory_budget(cmdline);
+          const char *memory_tag = nullptr;
+          bool capped = false;
+          try
           {
-            messaget{messages}.status()
-              << p.name << ": the engine trace does not replay on the full "
-              << "model; searching at depth " << depth << messaget::eom;
-            how = "search";
-            std::tie(verdict, trace, out_of_memory) = prefix(nullptr);
+            std::optional<lasso_memory_limitt> memory;
+            if(memory_budget)
+              memory.emplace(*memory_budget);
+            capped = memory.has_value() && memory->available();
+            if(memory && !memory->available())
+              memory_tag = "lasso-memory-unavailable";
+            else
+            {
+              std::tie(verdict, trace, out_of_memory) = prefix(engine_trace);
+              if(
+                engine_trace &&
+                verdict == decision_proceduret::resultt::D_UNSATISFIABLE)
+              {
+                messaget{messages}.status()
+                  << p.name << ": the engine trace does not replay on the "
+                  << "full model; searching at depth " << depth
+                  << messaget::eom;
+                how = "search";
+                std::tie(verdict, trace, out_of_memory) = prefix(nullptr);
+              }
+              else if(!engine_trace)
+                how = "search";
+            }
           }
-          else if(!engine_trace)
-            how = "search";
+          catch(const std::bad_alloc &)
+          {
+            if(!capped && resident_encoding() != nullptr)
+              throw;
+            memory_tag =
+              memory_budget ? "lasso-memory-exhausted" : "lasso-out-of-memory";
+          }
+          catch(const std::length_error &)
+          {
+            memory_tag = "lasso-size-exceeded";
+          }
           p.witness_trace.reset();
+          if(memory_tag)
+          {
+            p.inconclusive();
+            report_inconclusive(p.name, memory_tag, messages);
+            continue;
+          }
           if(verdict == decision_proceduret::resultt::D_ERROR)
           {
             if(out_of_memory)
