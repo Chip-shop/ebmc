@@ -58,6 +58,9 @@ public:
   std::optional<std::size_t> loop_start;
   // A finite bad prefix in a structurally total transition system.
   bool total_extension = false;
+  // A finite bad prefix that is itself a counterexample, under the finite
+  // safety semantics of AIGER and BTOR2 (no infinite extension).
+  bool finite_prefix = false;
 
   // Finite traces end at the first violation; a lasso includes its suffix.
   std::size_t last_timeframe_to_show() const

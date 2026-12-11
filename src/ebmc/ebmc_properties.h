@@ -52,7 +52,14 @@ public:
     } status = statust::UNKNOWN;
 
     std::size_t bound = 0;
-    enum class witness_certificatet { NONE, LASSO, TOTAL_PREFIX, TOTAL_BDD };
+    enum class witness_certificatet
+    {
+      NONE,
+      LASSO,
+      TOTAL_PREFIX,
+      TOTAL_BDD,
+      FINITE_PREFIX
+    };
     witness_certificatet witness_certificate = witness_certificatet::NONE;
     std::optional<trans_tracet> witness_trace;
     // Depth reported by an engine that does not export the actual trace.
