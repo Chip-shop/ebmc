@@ -106,6 +106,9 @@ public:
   std::optional<std::tuple<irep_idt, std::size_t, bool>>
     latch_bit(literalt) const;
 
+  /// Keep the obligation chain so that a refutation carries its cubes.
+  bool record_chain = false;
+
 private:
   message_handlert &message_handler;
 

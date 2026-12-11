@@ -23,6 +23,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <ebmc/liveness_to_safety.h>
 #include <ebmc/netlist.h>
 #include <ebmc/report_results.h>
+#include <ebmc/witness_lasso.h>
 #include <temporal-logic/ctl.h>
 #include <temporal-logic/ltl.h>
 #include <temporal-logic/temporal_logic.h>
@@ -241,6 +242,7 @@ static ic3_resultt check_property(
     prop_netlist, property.normalized_expr, ns, message_handler);
 
   ic3_solvert solver{prop_netlist, prop_lit, message_handler};
+  solver.record_chain = chain != nullptr;
   auto result = solver.solve();
   if(chain && result.outcome == ic3_resultt::outcomet::REFUTED)
     *chain = cube_trace(netlist, solver, result, message_handler);
@@ -379,8 +381,7 @@ property_checker_resultt new_ic3_engine(
     // AIGER/BTOR2 only: the chain is an untrusted hint for the replay in
     // certify_property_witnesses
     std::optional<trans_tracet> chain;
-    const bool want_chain =
-      transition_system.finite_safety_semantics && !property.is_exists_path();
+    const bool want_chain = finite_prefix_eligible(transition_system, property);
     auto result = check_property(
       netlist, property, ns, message_handler, want_chain ? &chain : nullptr);
     apply_result(property, result.outcome);

@@ -911,9 +911,17 @@ std::optional<ic3_resultt> ic3_solvert::block_frame(std::size_t k)
     std::vector<proof_obligationt>,
     std::greater<proof_obligationt>>
     obligations;
-  // obligation chain: each cube with the index of its successor's entry
+  // obligation chain, kept only when requested: each cube with the index
+  // of its successor's entry
   constexpr auto root = std::numeric_limits<std::size_t>::max();
   std::vector<std::pair<cubet, std::size_t>> chain;
+  const auto record = [&](const cubet &cube, std::size_t successor)
+  {
+    if(!record_chain)
+      return root;
+    chain.emplace_back(cube, successor);
+    return chain.size() - 1;
+  };
 
   while(true)
   {
@@ -921,8 +929,9 @@ std::optional<ic3_resultt> ic3_solvert::block_frame(std::size_t k)
     if(!bad_cube.has_value())
       return std::nullopt;
 
-    chain.emplace_back(bad_cube.value(), root);
-    obligations.push({bad_cube.value(), k, 0, chain.size() - 1});
+    // the queue is empty: earlier roots are blocked
+    chain.clear();
+    obligations.push({bad_cube.value(), k, 0, record(*bad_cube, root)});
 
     while(!obligations.empty())
     {
@@ -953,9 +962,8 @@ std::optional<ic3_resultt> ic3_solvert::block_frame(std::size_t k)
       auto pred = solve_relative(level - 1, cube);
       if(pred.has_value())
       {
-        chain.emplace_back(pred.value(), node);
         obligations.push(
-          {pred.value(), level - 1, depth + 1, chain.size() - 1});
+          {pred.value(), level - 1, depth + 1, record(*pred, node)});
         obligations.push({std::move(cube), level, depth, node});
       }
       else

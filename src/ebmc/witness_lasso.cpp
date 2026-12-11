@@ -1081,6 +1081,17 @@ void certify_pending_lassos(
 }
 } // namespace
 
+bool finite_prefix_eligible(
+  const transition_systemt &system,
+  const ebmc_propertiest::propertyt &property)
+{
+  // eligibility is decided on the property as written, since Buechi
+  // instrumentation can turn liveness into an error-sink automaton
+  return system.finite_safety_semantics && !property.is_exists_path() &&
+         invariant(property.original_expr) &&
+         invariant(property.normalized_expr);
+}
+
 std::optional<std::size_t>
 witness_lasso_budget(const cmdlinet &cmdline, std::optional<std::size_t> depth)
 {
@@ -1195,11 +1206,7 @@ void certify_property_witnesses(
           std::ref(total_value));
         if(!total_transition(original_system, reduced.trans, total_value))
         {
-          // eligibility is decided on the property as written, since Buechi
-          // instrumentation can turn liveness into an error-sink automaton
-          if(
-            !original_system.finite_safety_semantics || p.is_exists_path() ||
-            !invariant(p.original_expr) || !invariant(p.normalized_expr))
+          if(!finite_prefix_eligible(original_system, p))
           {
             need_witness = true;
             continue;
