@@ -820,6 +820,44 @@ class loweringt
     return *event;
   }
 
+  exprt event_term(const TimingControl &timing) const
+  {
+    const auto *event = timing.as_if<SignalEventControl>();
+    if(!event)
+      gap(
+        timing.sourceRange.start(),
+        "timing control " + std::string(toString(timing.kind)));
+    if(event->iffCondition || event->edge == EdgeKind::BothEdges)
+      gap(timing.sourceRange.start(), "qualified sensitivity event");
+
+    auto signal = expression(event->expr);
+    if(event->edge == EdgeKind::None)
+      return signal;
+    return node(
+      event->edge == EdgeKind::PosEdge ? ID_posedge : ID_negedge,
+      bool_typet{},
+      {std::move(signal)});
+  }
+
+  exprt legacy_event(const TimingControl &timing) const
+  {
+    if(timing.kind == TimingControlKind::ImplicitEvent)
+      return typecast_exprt{
+        exprt{ID_verilog_star_event, typet{}}, bool_typet{}};
+    if(timing.syntax && timing.syntax->kind == syntax::SyntaxKind::EventControl)
+      return boolean(event_term(timing));
+
+    exprt::operandst terms;
+    if(const auto *list = timing.as_if<EventListControl>())
+    {
+      for(const auto *event : list->events)
+        terms.push_back(event_term(*event));
+    }
+    else
+      terms.push_back(event_term(timing));
+    return node(ID_verilog_event, bool_typet{}, std::move(terms));
+  }
+
   void property(const ConcurrentAssertionStatement &a, std::string label)
   {
     const auto at = a.sourceRange.start();
@@ -871,19 +909,31 @@ class loweringt
       return;
     }
     const bool ff = p.procedureKind == ProceduralBlockKind::AlwaysFF;
-    if(!ff && p.procedureKind != ProceduralBlockKind::AlwaysComb)
+    const bool legacy = p.procedureKind == ProceduralBlockKind::Always;
+    if(!ff && !legacy && p.procedureKind != ProceduralBlockKind::AlwaysComb)
       gap(at, "procedure " + std::string(toString(p.procedureKind)));
     verilog_module_itemt item{
-      ff ? ID_verilog_always_ff : ID_verilog_always_comb};
-    if(ff)
+      ff       ? ID_verilog_always_ff
+      : legacy ? ID_verilog_always
+               : ID_verilog_always_comb};
+    if(ff || legacy)
     {
       const auto *timed = body->as_if<TimedStatement>();
       if(!timed)
-        gap(at, "always_ff without event control");
-      const auto &event = posedge(timed->timing);
-      clock = event.expr.getSymbolReference();
-      auto edge = node(ID_posedge, bool_typet{}, {expression(event.expr)});
-      auto guard = node(ID_verilog_event, bool_typet{}, {std::move(edge)});
+        gap(
+          at,
+          ff ? "always_ff without event control"
+             : "always without event control");
+      exprt guard;
+      if(ff)
+      {
+        const auto &event = posedge(timed->timing);
+        clock = event.expr.getSymbolReference();
+        auto edge = node(ID_posedge, bool_typet{}, {expression(event.expr)});
+        guard = node(ID_verilog_event, bool_typet{}, {std::move(edge)});
+      }
+      else
+        guard = legacy_event(timed->timing);
       verilog_statementt event_guard{ID_event_guard};
       event_guard.operands() = {std::move(guard), statement(timed->stmt)};
       item.operands().push_back(std::move(event_guard));

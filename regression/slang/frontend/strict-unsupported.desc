@@ -1,6 +1,6 @@
 CORE
 main.sv
---frontend slang-strict -D LEGACY --bound 3
-slang frontend: procedure Always not supported
+--frontend slang-strict -D PROCEDURAL_LOOP --bound 3
+slang frontend: implicit named block not supported
 ^EXIT=2$
 ^SIGNAL=0$

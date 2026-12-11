@@ -1,7 +1,6 @@
 CORE
 main.sv
---frontend slang --top legacy_partial --bound 3
-slang frontend: procedure Always at .* not supported; using --frontend ebmc for this design
+--frontend slang-strict --top legacy_partial --bound 3
 Making legacy_partial.q a wire
 ^\[legacy_partial\.p\].*: PROVED up to bound 3$
 ^EXIT=0$
