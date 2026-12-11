@@ -38,6 +38,7 @@
 #include <set>
 #include <stdexcept>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #ifndef _WIN32
@@ -1150,6 +1151,8 @@ void certify_property_witnesses(
   for(auto &p : result.properties)
   {
     p.witness_certificate = certificate::NONE;
+    // consumed here or nowhere: no stale chain survives, e.g. in a session
+    const auto engine_cube_trace = std::exchange(p.engine_cube_trace, {});
     if(p.is_inconclusive() || p.is_unsupported() || p.is_failure())
       p.witness_trace.reset();
     if(
@@ -1207,10 +1210,9 @@ void certify_property_witnesses(
           // model. First replay the engine's own trace with its values pinned,
           // then search at the same depth.
           // the engine's trace, or new IC3's untrusted cube chain
-          const auto *engine_trace = p.witness_trace ? &*p.witness_trace
-                                     : p.engine_cube_trace
-                                       ? &*p.engine_cube_trace
-                                       : nullptr;
+          const auto *engine_trace = p.witness_trace     ? &*p.witness_trace
+                                     : engine_cube_trace ? &*engine_cube_trace
+                                                         : nullptr;
           if(!bad && engine_trace)
             bad = engine_trace->get_min_failing_timeframe();
           const auto depth =
@@ -1235,6 +1237,7 @@ void certify_property_witnesses(
                   }
                   else if(
                     a.lhs.id() == ID_extractbit && a.rhs.is_constant() &&
+                    a.rhs.type().id() == ID_bool &&
                     to_extractbit_expr(a.lhs).src().id() == ID_symbol &&
                     to_extractbit_expr(a.lhs).index().is_constant())
                   {
@@ -1285,7 +1288,6 @@ void certify_property_witnesses(
           else if(!engine_trace)
             how = "search";
           p.witness_trace.reset();
-          p.engine_cube_trace.reset();
           if(verdict == decision_proceduret::resultt::D_ERROR)
           {
             if(out_of_memory)

@@ -35,6 +35,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "ic3_solver.h"
 
 #include <algorithm>
+#include <sstream>
 
 static bool new_ic3_supports_property(const exprt &expr)
 {
@@ -204,8 +205,7 @@ static trans_tracet cube_trace(
   trace.states.resize(std::max<std::size_t>(result.counterexample_length, 1));
   for(std::size_t t = 0; t < result.counterexample_cubes.size(); ++t)
   {
-    auto &debug = message.debug();
-    debug << "counterexample cube " << t << ':';
+    std::ostringstream debug;
     for(const auto l : result.counterexample_cubes[t])
       if(const auto bit = solver.latch_bit(l))
       {
@@ -219,7 +219,9 @@ static trans_tracet cube_trace(
         if(show)
           debug << ' ' << id << '[' << index << "]=" << value;
       }
-    debug << messaget::eom;
+    if(show)
+      message.debug() << "counterexample cube " << t << ':' << debug.str()
+                      << messaget::eom;
   }
   trace.states.back().property_failed = true;
   return trace;
