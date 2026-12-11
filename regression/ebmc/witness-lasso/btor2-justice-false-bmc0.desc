@@ -1,6 +1,7 @@
 CORE
 btor2-justice-false-buechi.btor2
 --bound 0 --buechi
+^EXIT=10$
 ^SIGNAL=0$
 --
 REFUTED

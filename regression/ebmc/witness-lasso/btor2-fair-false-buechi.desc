@@ -1,6 +1,7 @@
 CORE
 btor2-fair-false-buechi.btor2
 --new-ic3 --buechi
+^EXIT=10$
 ^SIGNAL=0$
 --
 REFUTED

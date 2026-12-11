@@ -1,6 +1,7 @@
 CORE
 aiger-justice-false-buechi.aag
 --new-ic3 --buechi
+^EXIT=10$
 ^SIGNAL=0$
 --
 REFUTED
