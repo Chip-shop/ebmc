@@ -1,0 +1,9 @@
+CORE
+large_label_sva1.sv
+--buechi --bound 3
+^\[main\.p\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+A 32-comparison state predicate; its label conversion overflowed the stack.

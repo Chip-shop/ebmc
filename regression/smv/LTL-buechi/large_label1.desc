@@ -1,0 +1,13 @@
+CORE buechi
+large_label1.smv
+--buechi --bound 3
+^\[spec1\] F G .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+The state predicate has 28 atomic propositions.  ltl2tgba prints the
+edge labels as sums of products, and the label for this CNF would have
+2^14 cubes, whose recursive conversion overflowed the stack.  The
+label parser now builds n-ary disjunctions and conjunctions.

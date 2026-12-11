@@ -275,8 +275,9 @@ void instrument_buechi(
 
       property.normalized_expr = conjunction(property_conjuncts);
 
-      message.debug() << "New property: " << format(property.normalized_expr)
-                      << messaget::eom;
+      if(message_handler.get_verbosity() >= messaget::M_DEBUG)
+        message.debug() << "New property: " << format(property.normalized_expr)
+                        << messaget::eom;
     }
     catch(const ltl_to_buechi_unsupportedt &error)
     {

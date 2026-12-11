@@ -432,31 +432,36 @@ hoat::labelt hoa_parsert::parse_label()
 hoat::labelt hoa_parsert::parse_label_expr_or()
 {
   // label-expr ::= label-expr "|" label-expr
-  auto irep = parse_label_expr_and();
+  // n-ary, so long disjunctions do not nest
+  irept::subt operands{parse_label_expr_and()};
 
   while(tokenizer.peek().text == "|")
   {
     tokenizer.consume();
-    auto rhs = parse_label_expr_and();
-    irep = irept{"|", {}, {std::move(irep), std::move(rhs)}};
+    operands.push_back(parse_label_expr_and());
   }
 
-  return irep;
+  if(operands.size() == 1)
+    return std::move(operands.front());
+
+  return irept{"|", {}, std::move(operands)};
 }
 
 hoat::labelt hoa_parsert::parse_label_expr_and()
 {
   // label-expr ::= label-expr "&" label-expr
-  auto irep = parse_label_expr_primary();
+  irept::subt operands{parse_label_expr_primary()};
 
   while(tokenizer.peek().text == "&")
   {
     tokenizer.consume();
-    auto rhs = parse_label_expr_primary();
-    irep = irept{"&", {}, {std::move(irep), std::move(rhs)}};
+    operands.push_back(parse_label_expr_primary());
   }
 
-  return irep;
+  if(operands.size() == 1)
+    return std::move(operands.front());
+
+  return irept{"&", {}, std::move(operands)};
 }
 
 hoat::labelt hoa_parsert::parse_label_expr_primary()
@@ -503,29 +508,31 @@ static void output(std::ostream &out, const hoat::labelt &label)
 {
   if(label.id() == "|")
   {
-    DATA_INVARIANT(label.get_sub().size() == 2, "| must have two operands");
-    auto &lhs = label.get_sub()[0];
-    auto &rhs = label.get_sub()[1];
-    output(out, lhs);
-    out << label.id();
-    output(out, rhs);
+    DATA_INVARIANT(label.get_sub().size() >= 2, "| must have operands");
+    bool first = true;
+    for(auto &op : label.get_sub())
+    {
+      if(!first)
+        out << label.id();
+      first = false;
+      output(out, op);
+    }
   }
   else if(label.id() == "&")
   {
-    DATA_INVARIANT(label.get_sub().size() == 2, "& must have two operands");
-    auto &lhs = label.get_sub()[0];
-    auto &rhs = label.get_sub()[1];
-    if(lhs.id() == "|")
-      out << '(';
-    output(out, lhs);
-    if(lhs.id() == "|")
-      out << ')';
-    if(rhs.id() == "|")
-      out << '(';
-    out << label.id();
-    output(out, rhs);
-    if(rhs.id() == "|")
-      out << ')';
+    DATA_INVARIANT(label.get_sub().size() >= 2, "& must have operands");
+    bool first = true;
+    for(auto &op : label.get_sub())
+    {
+      if(!first)
+        out << label.id();
+      first = false;
+      if(op.id() == "|")
+        out << '(';
+      output(out, op);
+      if(op.id() == "|")
+        out << ')';
+    }
   }
   else if(label.id() == "!")
   {

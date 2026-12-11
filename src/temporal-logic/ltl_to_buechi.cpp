@@ -66,13 +66,13 @@ exprt hoa_label_to_expr(
   }
   else if(label.id() == "|")
   {
-    PRECONDITION(operands.size() == 2);
-    return or_exprt{operands};
+    PRECONDITION(operands.size() >= 2);
+    return or_exprt{std::move(operands)};
   }
   else if(label.id() == "&")
   {
-    PRECONDITION(operands.size() == 2);
-    return and_exprt{operands};
+    PRECONDITION(operands.size() >= 2);
+    return and_exprt{std::move(operands)};
   }
   else if(label.id() == "!")
   {
@@ -158,7 +158,9 @@ buechi_transt ltl_to_buechi(
 
     auto hoa = hoat::from_string(hoa_stream.str());
 
-    message.debug() << hoa << messaget::eom;
+    // formatting a large automaton is costly; skip it unless it is shown
+    if(message_handler.get_verbosity() >= messaget::M_DEBUG)
+      message.debug() << hoa << messaget::eom;
 
     if(!hoa.has_buechi_acceptance())
       throw ebmc_errort{} << "expected HOA Buchi acceptance: 1 Inf(0)";
@@ -280,15 +282,17 @@ buechi_transt ltl_to_buechi(
 
     auto error_signal = disjunction(error_disjuncts);
 
-    message.debug() << "Buechi error signal: " << format(error_signal)
-                    << messaget::eom;
+    if(message_handler.get_verbosity() >= messaget::M_DEBUG)
+      message.debug() << "Buechi error signal: " << format(error_signal)
+                      << messaget::eom;
 
     auto trans = functional
                    ? exprt{equal_exprt{buechi_next_state, std::move(next_state)}}
                    : disjunction(trans_disjuncts);
 
-    message.debug() << "Buechi transition constraint: " << format(trans)
-                    << messaget::eom;
+    if(message_handler.get_verbosity() >= messaget::M_DEBUG)
+      message.debug() << "Buechi transition constraint: " << format(trans)
+                      << messaget::eom;
 
     return {
       buechi_state,
