@@ -1,0 +1,10 @@
+CORE
+smv-invar-dead-end.smv
+--bound 4
+^\[.*\] .*: INCONCLUSIVE$
+^EXIT=10$
+^SIGNAL=0$
+--
+REFUTED
+finite safety semantics
+--

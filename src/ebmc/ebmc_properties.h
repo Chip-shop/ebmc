@@ -62,6 +62,9 @@ public:
     };
     witness_certificatet witness_certificate = witness_certificatet::NONE;
     std::optional<trans_tracet> witness_trace;
+    // Untrusted, partial trace of an engine refutation of an AIGER/BTOR2
+    // bad-state property; only the finite-prefix replay reads it.
+    std::optional<trans_tracet> engine_cube_trace;
     // Depth reported by an engine that does not export the actual trace.
     std::optional<std::size_t> witness_depth_hint;
     std::optional<std::string> failure_reason;

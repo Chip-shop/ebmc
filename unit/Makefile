@@ -6,6 +6,7 @@ SRC = unit_tests.cpp
 # Test source files
 SRC += ebmc/bdd_model_checker.cpp \
        ebmc/command_file.cpp \
+       ebmc/finite_prefix.cpp \
        ebmc/netlist.cpp \
        ebmc/resident_session.cpp \
        ebmc/smv_word_level.cpp \

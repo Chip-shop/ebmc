@@ -1,0 +1,10 @@
+CORE
+aiger-finite-prefix-deep.aag
+--new-ic3
+^.*: finite bad frame 49 certified on the full model \(replayed engine trace; AIGER/BTOR2 finite safety semantics\)$
+^\[.*\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+certifying witness loop
+--

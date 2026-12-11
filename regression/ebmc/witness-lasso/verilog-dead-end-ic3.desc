@@ -1,0 +1,11 @@
+CORE
+verilog-dead-end-ic3.sv
+--new-ic3
+^EXIT=(0|10)$
+^SIGNAL=0$
+--
+^\[main\.p\] .*: REFUTED$
+finite safety semantics
+--
+Infinite-trace semantics: no infinite path satisfies the assumption, so the
+assertion must not be REFUTED (PROVED or INCONCLUSIVE are both sound).

@@ -1,6 +1,7 @@
 #include "witness_lasso.h"
 
 #include <util/arith_tools.h>
+#include <util/bitvector_expr.h>
 #include <util/expr_util.h>
 #include <util/simplify_expr.h>
 
@@ -1191,7 +1192,126 @@ void certify_property_witnesses(
           std::ref(total_value));
         if(!total_transition(original_system, reduced.trans, total_value))
         {
-          need_witness = true;
+          if(
+            !original_system.finite_safety_semantics || p.is_exists_path() ||
+            !invariant(p.normalized_expr))
+          {
+            need_witness = true;
+            continue;
+          }
+          // AIGER 1.9 (Sec. 3) and BTOR2 (CAV 2018, Sec. 2): a finite
+          // initialized path on which every invariant constraint holds up to
+          // and including the bad state is a counterexample; no infinite
+          // extension is needed. unwind() asserts INIT at frame 0, INVAR in
+          // every frame 0..depth and TRANS between them, on the full original
+          // model. First replay the engine's own trace with its values pinned,
+          // then search at the same depth.
+          // the engine's trace, or new IC3's untrusted cube chain
+          const auto *engine_trace = p.witness_trace ? &*p.witness_trace
+                                     : p.engine_cube_trace
+                                       ? &*p.engine_cube_trace
+                                       : nullptr;
+          if(!bad && engine_trace)
+            bad = engine_trace->get_min_failing_timeframe();
+          const auto depth =
+            bad.value_or(p.witness_depth_hint.value_or(*budget));
+          const namespacet ns{original_system.symbol_table};
+          const auto prefix = [&](const trans_tracet *pinned)
+          {
+            auto backend = ebmc_solver_factory(solver_options)(ns, messages);
+            auto &solver = backend.decision_procedure();
+            unwind(original_system.trans_expr, messages, solver, depth + 1, ns);
+            if(pinned)
+            {
+              for(std::size_t t = 0; t <= depth && t < pinned->states.size();
+                  ++t)
+                for(const auto &a : pinned->states[t].assignments)
+                  if(
+                    a.lhs.id() == ID_symbol && a.rhs.is_constant() &&
+                    a.lhs.type() == a.rhs.type())
+                  {
+                    solver.set_to_true(equal_exprt{
+                      timeframe_symbol(t, to_symbol_expr(a.lhs)), a.rhs});
+                  }
+                  else if(
+                    a.lhs.id() == ID_extractbit && a.rhs.is_constant() &&
+                    to_extractbit_expr(a.lhs).src().id() == ID_symbol &&
+                    to_extractbit_expr(a.lhs).index().is_constant())
+                  {
+                    // a latch bit that a partial cube specifies
+                    const auto &bit = to_extractbit_expr(a.lhs);
+                    solver.set_to_true(equal_exprt{
+                      extractbit_exprt{
+                        timeframe_symbol(t, to_symbol_expr(bit.src())),
+                        bit.index()},
+                      a.rhs});
+                  }
+            }
+            auto handles =
+              ::property(p.normalized_expr, true, messages, depth + 1);
+            for(auto &h : handles)
+              h = solver.handle(h);
+            solver.set_to_false(conjunction(handles));
+            decision_proceduret::resultt verdict;
+            {
+              solver_child_limitt child_limit;
+              verdict = solver();
+            }
+            std::optional<trans_tracet> trace;
+            if(verdict == decision_proceduret::resultt::D_SATISFIABLE)
+              trace = compute_trans_trace(
+                handles,
+                solver,
+                depth + 1,
+                ns,
+                original_system.main_symbol->name);
+            const bool out_of_memory =
+              verdict == decision_proceduret::resultt::D_ERROR &&
+              solver_out_of_memory(solver);
+            return std::make_tuple(verdict, std::move(trace), out_of_memory);
+          };
+          const char *how = "replayed engine trace";
+          auto [verdict, trace, out_of_memory] = prefix(engine_trace);
+          if(
+            engine_trace &&
+            verdict == decision_proceduret::resultt::D_UNSATISFIABLE)
+          {
+            messaget{messages}.status()
+              << p.name << ": the engine trace does not replay on the full "
+              << "model; searching at depth " << depth << messaget::eom;
+            how = "search";
+            std::tie(verdict, trace, out_of_memory) = prefix(nullptr);
+          }
+          else if(!engine_trace)
+            how = "search";
+          p.witness_trace.reset();
+          p.engine_cube_trace.reset();
+          if(verdict == decision_proceduret::resultt::D_ERROR)
+          {
+            if(out_of_memory)
+              p.inconclusive();
+            else
+              p.failure("solver error checking full-model prefix");
+            continue;
+          }
+          if(!trace)
+          {
+            messaget{messages}.status()
+              << p.name << ": no full-model bad prefix was established within "
+              << depth << " transitions" << messaget::eom;
+            report_inconclusive(p.name, "no-full-model-prefix", messages);
+            p.inconclusive();
+            continue;
+          }
+          p.witness_trace = std::move(trace);
+          p.witness_trace->loop_start.reset();
+          p.witness_trace->finite_prefix = true;
+          p.witness_certificate = certificate::FINITE_PREFIX;
+          messaget{messages}.status()
+            << p.name << ": finite bad frame "
+            << p.witness_trace->get_min_failing_timeframe().value_or(depth)
+            << " certified on the full model (" << how
+            << "; AIGER/BTOR2 finite safety semantics)" << messaget::eom;
           continue;
         }
         // A COI witness is a projection. Establish a reachable full-model

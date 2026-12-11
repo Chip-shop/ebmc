@@ -455,6 +455,7 @@ static transition_systemt build_transition_system(const btor2_modelt &model)
   const irep_idt module_id = "btor2::main";
 
   transition_systemt result;
+  result.finite_safety_semantics = true;
 
   // Map from BTOR2 node ID to CBMC expression
   std::map<std::size_t, exprt> expr_map;

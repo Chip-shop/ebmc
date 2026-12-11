@@ -1,0 +1,12 @@
+CORE
+btor2-finite-prefix-deep.btor2
+--new-ic3
+^deep: finite bad frame 60 certified on the full model \(replayed engine trace; AIGER/BTOR2 finite safety semantics\)$
+^\[deep\] : REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+certifying witness loop
+--
+AIGER 1.9 Sec. 3 and BTOR2 (CAV 2018) Sec. 2: a finite path on which the
+constraints hold up to and including the bad state is a counterexample.

@@ -12,8 +12,6 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include "ic3_solver.h"
 
-#include "initial_model_cache.h"
-
 #include <util/invariant.h>
 
 #include <ic3/minisat/minisat/core/Solver.h>
@@ -22,9 +20,12 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <trans-netlist/bmc_map.h>
 #include <trans-netlist/unwind_netlist.h>
 
+#include "initial_model_cache.h"
+
 #include <algorithm>
 #include <chrono>
 #include <iomanip>
+#include <limits>
 #include <queue>
 #include <unordered_set>
 
@@ -192,14 +193,16 @@ void ic3_solvert::collect_latches_and_inputs(
     const var_mapt::vart &var = v_it->second;
     if(var.is_latch())
     {
-      for(const auto &bit : var.bits)
+      for(std::size_t i = 0; i < var.bits.size(); ++i)
       {
+        const auto &bit = var.bits[i];
         literalt current = bmc_map.translate(0, bit.current);
         if(current.is_constant())
           continue;
         literalt next = bmc_map.translate(0, bit.next);
         current_to_latch[current.var_no()] = latches.size();
         latches.push_back({current, next});
+        latch_bits.emplace_back(v_it->first, i);
       }
     }
     else if(var.is_input() || var.is_nondet())
@@ -353,6 +356,18 @@ literalt ic3_solvert::to_next(literalt l) const
   const auto &latch = latches[it->second];
   // l might be positive or negative relative to latch.current
   return latch.next ^ (l.sign() != latch.current.sign());
+}
+
+std::optional<std::tuple<irep_idt, std::size_t, bool>>
+ic3_solvert::latch_bit(literalt l) const
+{
+  // cube literals are latch.current or its negation (extract_state)
+  const auto it = current_to_latch.find(l.var_no());
+  if(it == current_to_latch.end())
+    return {};
+  const auto &[id, bit] = latch_bits[it->second];
+  return std::make_tuple(
+    id, bit, l.sign() == latches[it->second].current.sign());
 }
 
 cubet ic3_solvert::extract_state(const IctMinisat::Solver &S)
@@ -878,6 +893,8 @@ struct proof_obligationt
   // Number of transitions from this cube to the property-violating
   // state; used for the counterexample length when refuting.
   std::size_t depth;
+  // the cube's entry in the obligation chain (bookkeeping only)
+  std::size_t node;
 
   bool operator>(const proof_obligationt &other) const
   {
@@ -894,6 +911,9 @@ std::optional<ic3_resultt> ic3_solvert::block_frame(std::size_t k)
     std::vector<proof_obligationt>,
     std::greater<proof_obligationt>>
     obligations;
+  // obligation chain: each cube with the index of its successor's entry
+  constexpr auto root = std::numeric_limits<std::size_t>::max();
+  std::vector<std::pair<cubet, std::size_t>> chain;
 
   while(true)
   {
@@ -901,11 +921,12 @@ std::optional<ic3_resultt> ic3_solvert::block_frame(std::size_t k)
     if(!bad_cube.has_value())
       return std::nullopt;
 
-    obligations.push({bad_cube.value(), k, 0});
+    chain.emplace_back(bad_cube.value(), root);
+    obligations.push({bad_cube.value(), k, 0, chain.size() - 1});
 
     while(!obligations.empty())
     {
-      auto [cube, level, depth] = obligations.top();
+      auto [cube, level, depth, node] = obligations.top();
       obligations.pop();
 
       if(is_blocked(cube, level))
@@ -917,7 +938,10 @@ std::optional<ic3_resultt> ic3_solvert::block_frame(std::size_t k)
         // depth transitions away: depth + 1 states in total.
         message.status() << "Property refuted with counterexample of length "
                          << depth + 1 << messaget::eom;
-        return ic3_resultt::refuted(depth + 1);
+        std::vector<cubet> cubes;
+        for(auto n = node; n != root; n = chain[n].second)
+          cubes.push_back(chain[n].first);
+        return ic3_resultt::refuted(depth + 1, std::move(cubes));
       }
 
       if(level == 0)
@@ -929,8 +953,10 @@ std::optional<ic3_resultt> ic3_solvert::block_frame(std::size_t k)
       auto pred = solve_relative(level - 1, cube);
       if(pred.has_value())
       {
-        obligations.push({pred.value(), level - 1, depth + 1});
-        obligations.push({std::move(cube), level, depth});
+        chain.emplace_back(pred.value(), node);
+        obligations.push(
+          {pred.value(), level - 1, depth + 1, chain.size() - 1});
+        obligations.push({std::move(cube), level, depth, node});
       }
       else
       {
@@ -939,7 +965,7 @@ std::optional<ic3_resultt> ic3_solvert::block_frame(std::size_t k)
 
         // Re-queue at level+1 to push the blocking clause higher
         if(level + 1 <= k)
-          obligations.push({std::move(cube), level + 1, depth});
+          obligations.push({std::move(cube), level + 1, depth, node});
       }
     }
   }

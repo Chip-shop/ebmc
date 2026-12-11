@@ -113,6 +113,7 @@ static transition_systemt build_transition_system(const struct aiger &model)
   const irep_idt module_id = "aiger::main";
 
   transition_systemt result;
+  result.finite_safety_semantics = true;
 
   // Map from AIGER variable index to symbol identifier
   std::map<unsigned, irep_idt> var_map;

@@ -19,6 +19,7 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include <memory>
 #include <optional>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -58,14 +59,20 @@ struct ic3_resultt
   /// state before a minimal-length one is explored.
   std::size_t counterexample_length = 0;
 
+  /// When REFUTED, the cubes of the obligation chain that reached an
+  /// initial state, one per timeframe 0, ..., length - 1 (empty when the
+  /// initial state itself is bad). Partial: unset latches are don't-cares.
+  std::vector<cubet> counterexample_cubes;
+
   static ic3_resultt proved()
   {
-    return {outcomet::PROVED, 0};
+    return {outcomet::PROVED, 0, {}};
   }
 
-  static ic3_resultt refuted(std::size_t counterexample_length)
+  static ic3_resultt
+  refuted(std::size_t counterexample_length, std::vector<cubet> cubes = {})
   {
-    return {outcomet::REFUTED, counterexample_length};
+    return {outcomet::REFUTED, counterexample_length, std::move(cubes)};
   }
 };
 
@@ -93,6 +100,11 @@ public:
   /// Run the IC3 algorithm. Returns PROVED or REFUTED; when refuted,
   /// the result includes the length of the counterexample trace.
   ic3_resultt solve();
+
+  /// The latch bit (symbol, bit index) and its value that a literal of
+  /// a counterexample cube sets; empty for other literals.
+  std::optional<std::tuple<irep_idt, std::size_t, bool>>
+    latch_bit(literalt) const;
 
 private:
   message_handlert &message_handler;
@@ -130,6 +142,8 @@ private:
   };
 
   std::vector<latch_infot> latches;
+  // the (symbol, bit index) of each latch, parallel to latches
+  std::vector<std::pair<irep_idt, std::size_t>> latch_bits;
   std::unordered_map<unsigned, std::size_t> current_to_latch;
 
   null_message_handlert solver_message_handler;

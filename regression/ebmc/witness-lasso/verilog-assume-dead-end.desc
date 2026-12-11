@@ -1,0 +1,13 @@
+CORE
+verilog-assume-dead-end.sv
+--bound 0
+^main\.finite_bad: no witness loop within 48 transitions$
+^\[main\.finite_bad\] .*: INCONCLUSIVE$
+^EXIT=10$
+^SIGNAL=0$
+--
+REFUTED
+finite safety semantics
+--
+Infinite-trace semantics: a prefix that dead-ends against an assumption is
+not a counterexample, unlike a BTOR2 or AIGER constraint.
