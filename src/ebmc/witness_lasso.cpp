@@ -1195,9 +1195,11 @@ void certify_property_witnesses(
           std::ref(total_value));
         if(!total_transition(original_system, reduced.trans, total_value))
         {
+          // eligibility is decided on the property as written, since Buechi
+          // instrumentation can turn liveness into an error-sink automaton
           if(
             !original_system.finite_safety_semantics || p.is_exists_path() ||
-            !invariant(p.normalized_expr))
+            !invariant(p.original_expr) || !invariant(p.normalized_expr))
           {
             need_witness = true;
             continue;
