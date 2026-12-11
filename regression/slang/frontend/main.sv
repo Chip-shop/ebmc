@@ -1,9 +1,11 @@
 module main(input wire clk, data);
   wire y;
   assign y = data;
-`ifdef LEGACY
+`ifdef PROCEDURAL_LOOP
   logic ignored;
-  always @(posedge clk) ignored <= data;
+  always @(posedge clk)
+    for(int i = 0; i < 1; i++)
+      ignored <= data;
 `endif
   check_y: assert property (@(posedge clk) y == data);
 endmodule

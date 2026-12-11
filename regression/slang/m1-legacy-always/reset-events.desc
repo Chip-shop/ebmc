@@ -1,0 +1,6 @@
+CORE
+main.sv
+--frontend slang-strict --top reset_events --initial-zero --bound 3
+^\[reset_events\.p\].*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$
