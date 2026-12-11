@@ -1,0 +1,9 @@
+CORE
+vector-event.sv
+--frontend slang --top vector_event --initial-zero --bound 3
+will only trigger on changes to the first bit
+^\[vector_event\.p\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc for this design

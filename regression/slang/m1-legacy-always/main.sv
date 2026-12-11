@@ -55,3 +55,14 @@ module multiple_clocks(input wire clk1, clk2, d, output reg q1, q2
   );
 `endif
 endmodule
+
+module mixed_sensitivity(input wire clk, rst_n, d, output reg q, expected);
+  always @(posedge clk or rst_n) q <= d;
+  always @(posedge clk) expected <= d;
+  p: assert property (@(posedge clk) q == expected);
+endmodule
+
+module expression_sensitivity(input wire clk, a, b, output reg q);
+  always @(a & b) q = a | b;
+  p: assert property (@(posedge clk) q == (a | b));
+endmodule
