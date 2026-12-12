@@ -1,11 +1,11 @@
 CORE
 btor2-guarded-duplicate-next.btor2
 --bound 0
-^finite_bad: finite bad frame 0 certified on the full model \(replayed engine trace; AIGER/BTOR2 finite safety semantics\)$
+^finite_bad: finite bad frame 0 has an infinite extension by totality$
 ^\[finite_bad\] : REFUTED$
 ^EXIT=10$
 ^SIGNAL=0$
 --
-infinite extension by totality
 certifying witness loop
+finite safety semantics
 --

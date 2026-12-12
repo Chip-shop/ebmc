@@ -229,6 +229,45 @@ static transition_systemt build_transition_system(const struct aiger &model)
     trans_exprs.push_back(equal_exprt{next_latch, next_val});
   }
 
+  // AIGER 1.9: constraints hold up to the bad state, not after it
+  exprt held_before = true_exprt{}, held = true_exprt{};
+  if(model.num_constraints != 0)
+  {
+    exprt::operandst constraints;
+    for(std::size_t i = 0; i < model.num_constraints; i++)
+      constraints.push_back(lit_to_expr(model.constraints[i].lit, var_map));
+    auxiliary_symbolt ok{"aiger::constraints_held", bool_typet{}, mode};
+    ok.base_name = "constraints_held";
+    ok.module = module_id;
+    const bool clash = result.symbol_table.add(ok);
+    CHECK_RETURN(!clash);
+    const symbol_exprt ok_expr = ok.symbol_expr();
+    init_exprs.push_back(ok_expr);
+    trans_exprs.push_back(equal_exprt{
+      next_symbol_exprt{ok_expr},
+      and_exprt{ok_expr, conjunction(constraints)}});
+    held_before = ok_expr;
+    // a wire, so that a property carries one symbol, not every constraint
+    symbolt now{"aiger::constraints_hold_now", bool_typet{}, mode};
+    now.base_name = "constraints_hold_now";
+    now.module = module_id;
+    now.is_auxiliary = true;
+    const bool now_clash = result.symbol_table.add(now);
+    CHECK_RETURN(!now_clash);
+    held = now.symbol_expr();
+    invar_exprs.push_back(
+      equal_exprt{held, and_exprt{ok_expr, conjunction(constraints)}});
+  }
+  const auto guarded = [](exprt e, const exprt &guard)
+  { return guard.is_true() ? e : and_exprt{std::move(e), guard}; };
+  // a path that violates the constraints is no liveness counterexample
+  const auto unless_violated = [&held_before](exprt e)
+  {
+    return held_before.is_true()
+             ? e
+             : or_exprt{std::move(e), not_exprt{held_before}};
+  };
+
   // Outputs and properties.
   // In AIGER 1.0, outputs are bad-state signals (output=1 means bad).
   // In AIGER 1.9+, explicit 'bad' signals are used instead.
@@ -265,7 +304,8 @@ static transition_systemt build_transition_system(const struct aiger &model)
       prop_symbol.pretty_name = name;
       prop_symbol.module = module_id;
       prop_symbol.is_property = true;
-      prop_symbol.value = G_exprt{not_exprt{symbol_exprt{id, bool_typet{}}}};
+      prop_symbol.value =
+        G_exprt{not_exprt{guarded(symbol_exprt{id, bool_typet{}}, held)}};
 
       add_symbol(std::move(prop_symbol));
     }
@@ -284,7 +324,7 @@ static transition_systemt build_transition_system(const struct aiger &model)
     prop_symbol.pretty_name = name;
     prop_symbol.module = module_id;
     prop_symbol.is_property = true;
-    prop_symbol.value = G_exprt{not_exprt{bad_expr}};
+    prop_symbol.value = G_exprt{not_exprt{guarded(bad_expr, held)}};
 
     add_symbol(std::move(prop_symbol));
   }
@@ -302,8 +342,8 @@ static transition_systemt build_transition_system(const struct aiger &model)
 
     exprt::operandst conjuncts;
     for(std::size_t j = 0; j < model.justice[i].size; j++)
-      conjuncts.push_back(
-        G_exprt{F_exprt{lit_to_expr(model.justice[i].lits[j], var_map)}});
+      conjuncts.push_back(G_exprt{F_exprt{
+        unless_violated(lit_to_expr(model.justice[i].lits[j], var_map))}});
 
     symbolt prop_symbol{prop_id, bool_typet(), mode};
     prop_symbol.base_name = name;
@@ -329,16 +369,9 @@ static transition_systemt build_transition_system(const struct aiger &model)
     prop_symbol.pretty_name = name;
     prop_symbol.module = module_id;
     prop_symbol.is_property = true;
-    prop_symbol.value = G_exprt{F_exprt{fair_expr}};
+    prop_symbol.value = G_exprt{F_exprt{unless_violated(fair_expr)}};
 
     add_symbol(std::move(prop_symbol));
-  }
-
-  // Constraints (environment assumptions)
-  for(std::size_t i = 0; i < model.num_constraints; i++)
-  {
-    exprt constraint_expr = lit_to_expr(model.constraints[i].lit, var_map);
-    invar_exprs.push_back(constraint_expr);
   }
 
   // Module symbol

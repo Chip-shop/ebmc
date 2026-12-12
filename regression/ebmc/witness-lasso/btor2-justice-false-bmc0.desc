@@ -1,12 +1,11 @@
 CORE
 btor2-justice-false-buechi.btor2
 --bound 0 --buechi
-^EXIT=10$
+^\[justice9\] : PROVED up to bound 0$
+^EXIT=0$
 ^SIGNAL=0$
 --
 REFUTED
 finite safety semantics
 --
-Eligibility for finite-prefix certification is decided on the property as
-written: a liveness property must not be certified by a finite prefix even
-when its Buechi automaton has an error sink.
+No infinite path satisfies the constraint, so the justice property is not refuted, also at bound 0.

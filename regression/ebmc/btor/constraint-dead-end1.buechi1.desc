@@ -1,0 +1,10 @@
+CORE
+constraint-dead-end1.btor2
+--bound 1 --buechi --verbosity 10
+^ltl2tgba property: !G!\(a[0-9]+&a[0-9]+\)$
+^EXIT=(6|10)$
+^SIGNAL=0$
+--
+--
+The property reaches ltl2tgba as two atoms: the bad state and constraints_hold_now.
+EXIT=6 without ltl2tgba: the property is printed before ltl2tgba runs.

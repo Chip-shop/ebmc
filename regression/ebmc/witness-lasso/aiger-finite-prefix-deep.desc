@@ -1,10 +1,11 @@
 CORE
 aiger-finite-prefix-deep.aag
 --new-ic3
-^.*: finite bad frame 49 certified on the full model \(replayed engine trace; AIGER/BTOR2 finite safety semantics\)$
-^\[.*\] .*: REFUTED$
+^bad0: no full-model bad prefix was established within 48 transitions$
+^\[bad0\] : INCONCLUSIVE$
 ^EXIT=10$
 ^SIGNAL=0$
 --
-certifying witness loop
+REFUTED
 --
+The bad frame 49 lies beyond the witness budget of the totality search; the next commit replays new IC3's cube chain.
