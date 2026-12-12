@@ -1336,7 +1336,14 @@ void certify_property_witnesses(
           {
             p.witness_trace.reset();
             if(out_of_memory)
+            {
               p.inconclusive();
+              report_inconclusive(
+                p.name,
+                memory_budget ? "lasso-memory-exhausted"
+                              : "lasso-out-of-memory",
+                messages);
+            }
             else
               p.failure("solver error checking full-model prefix");
             continue;

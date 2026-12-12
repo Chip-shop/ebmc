@@ -6,6 +6,7 @@ Module: Address-Space Limit of External Solver Processes
 
 #include "solver_child_limit.h"
 
+#include <solvers/prop/prop_conv_solver.h>
 #include <solvers/smt2/smt2_dec.h>
 
 #include "resident_encoding.h"
@@ -190,6 +191,9 @@ bool solver_out_of_memory(const decision_proceduret &solver)
   const decision_proceduret *procedure = &solver;
   if(auto bounded = dynamic_cast<const deadline_decision_proceduret *>(procedure))
     procedure = &bounded->wrapped();
+  // the in-process reduction catches its own allocation failure
+  if(auto prop = dynamic_cast<const prop_conv_solvert *>(procedure))
+    return prop->out_of_memory();
   const auto *smt2 = dynamic_cast<const smt2_dect *>(procedure);
   return smt2 != nullptr && smt2->solver_out_of_memory();
 }
