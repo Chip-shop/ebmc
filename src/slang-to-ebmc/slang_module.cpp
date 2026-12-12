@@ -17,7 +17,10 @@ symbolt
 loweringt::named_symbol(irep_idt base, const typet &t, SourceLocation at) const
 {
   symbolt symbol{current.prefix + id2string(base), t, ID_Verilog};
-  symbol.module = root;
+  // Generate scopes and explicit genvars belong to the typed module.
+  symbol.module = t.id() == ID_named_block || t.id() == ID_verilog_genvar
+                    ? current.module
+                    : root;
   symbol.base_name = base;
   symbol.pretty_name = strip_verilog_root_prefix(symbol.name);
   symbol.value = nil_exprt{};
@@ -130,6 +133,18 @@ void loweringt::declare(
     else if(init && init->as_if<ValueExpressionBase>())
     {
       const auto *parameter = &init->as<ValueExpressionBase>().symbol;
+      const auto *source = parameter->as_if<ParameterSymbol>();
+      const auto *written = s.getDeclaredType()->getTypeSyntax();
+      const auto *implicit =
+        written ? written->as_if<syntax::ImplicitTypeSyntax>() : nullptr;
+      if(
+        source && source->isFromGenvar() &&
+        (!written ||
+         (implicit && implicit->dimensions.empty() && !implicit->signing)))
+      {
+        result.type.set(ID_C_verilog_type, ID_integer);
+        result.value.type() = result.type;
+      }
       if(const auto found = identifiers.find(parameter);
          found != identifiers.end())
       {
@@ -166,7 +181,7 @@ void loweringt::declaration(
   if(auto raw = declaration_type(written, wire_port))
   {
     decl.type() = std::move(*raw);
-    auto scope = std::string(current.scope->getDefinition().name) + ".";
+    auto scope = current.lexical_prefix;
     if(redeclared)
       scope += id2string(symbol.base_name);
     declarator.set(ID_scope, scope);
@@ -203,7 +218,42 @@ void loweringt::declaration_item(const ValueSymbol &s)
     s.getInitializer(),
     parent,
     s.getDeclaredType()->getTypeSyntax(),
-    port);
+    port || (current.scope->asSymbol().kind == SymbolKind::GenerateBlock &&
+             redeclarations.count(s.getSyntax())));
+}
+
+void loweringt::parameter_item(const ParameterSymbol &parameter)
+{
+  if(parameter.isPortParam() || parameter.isFromGenvar())
+    return;
+  const auto &type = *parameter.getDeclaredType();
+  const auto *written = type.getTypeSyntax();
+  const auto *init = type.getInitializerSyntax();
+  if(!written || !init)
+    return;
+  auto raw = declaration_type(written);
+  auto value =
+    parameter.isOverridden()
+      ? std::optional<exprt>{symbols.lookup_ref(identifiers.at(&parameter))
+                               .value}
+      : written_constant(*init);
+  if(!value || !raw)
+    return;
+  verilog_declaratort d;
+  d.id(ID_parameter);
+  d.type() = typet{ID_nil};
+  d.set(ID_base_name, std::string(parameter.name));
+  d.value() = std::move(*value);
+  auto &items = current.items.module_items();
+  if(current.last_declaration != written)
+  {
+    verilog_module_itemt item{
+      parameter.isLocalParam() ? ID_local_parameter_decl : ID_parameter_decl};
+    item.type() = std::move(*raw);
+    items.push_back(std::move(item));
+    current.last_declaration = written;
+  }
+  items.back().add_to_operands(std::move(d));
 }
 
 void loweringt::nonansi_port_declarations(
@@ -216,6 +266,22 @@ void loweringt::nonansi_port_declarations(
 
   for(const auto *member : module.members)
   {
+    if(
+      const auto *parameters =
+        member->as_if<syntax::ParameterDeclarationStatementSyntax>())
+    {
+      const auto *values =
+        parameters->parameter->as_if<syntax::ParameterDeclarationSyntax>();
+      if(!values)
+        continue;
+      for(const auto *d : values->declarators)
+      {
+        const auto *s = current.scope->find(d->name.valueText());
+        if(s && s->kind == SymbolKind::Parameter)
+          parameter_item(s->as<ParameterSymbol>());
+      }
+      continue;
+    }
     const auto *port = member->as_if<syntax::PortDeclarationSyntax>();
     if(!port)
       continue;
@@ -256,7 +322,9 @@ void loweringt::select_module(const InstanceSymbol &instance)
 {
   current = module_contextt{};
   current.prefix = instance_name(instance) + ".";
+  current.module = module_name(instance);
   current.scope = &instance.body;
+  current.lexical_prefix = std::string(instance.getDefinition().name) + ".";
   const auto *source = instance.getDefinition().getSyntax();
   current.module_source =
     source ? source->as_if<syntax::ModuleDeclarationSyntax>() : nullptr;
@@ -294,8 +362,8 @@ void loweringt::declare_modules(
   module_typet mt;
   // The native module type retains the port list even when it is empty.
   auto &ports = mt.ports();
-  ports.reserve(current.scope->getPortList().size());
-  for(const auto *p : current.scope->getPortList())
+  ports.reserve(instance.body.getPortList().size());
+  for(const auto *p : instance.body.getPortList())
   {
     const auto *port = p->as_if<PortSymbol>();
     if(port && port->getInternalExpr())
@@ -306,19 +374,12 @@ void loweringt::declare_modules(
       gap(p->location, "port " + std::string(p->name));
     declare(port->internalSymbol->as<ValueSymbol>(), port, mt);
   }
-  for(const auto &s : current.scope->members())
-  {
-    if(
-      (s.kind == SymbolKind::Net || s.kind == SymbolKind::Variable ||
-       s.kind == SymbolKind::Parameter) &&
-      !identifiers.count(&s))
-      declare(s.as<ValueSymbol>(), nullptr, mt);
-  }
+  declaration_passt declarations{mt, {}};
+  members(instance.body, &declarations);
   // Native checks children in source order before registering the
   // enclosing module's properties. This order is visible in the results.
-  for(const auto &s : instance.body.members())
-    if(const auto *child = s.as_if<InstanceSymbol>())
-      declare_modules(*child, modules);
+  for(const auto *child : declarations.children)
+    declare_modules(*child, modules);
   modules.emplace_back(&instance, std::move(mt));
 }
 
@@ -357,7 +418,7 @@ void loweringt::instance_parameters(
     }
     if(!value.is_constant())
     {
-      EvalContext evaluation(*current.scope);
+      EvalContext evaluation(current.scope->asSymbol());
       const auto constant = bound.eval(evaluation);
       if(!constant.isInteger())
         gap(bound.sourceRange.start(), "noninteger parameter override");
@@ -387,7 +448,7 @@ void loweringt::instance_item(
       ? instance->parent->as_if<syntax::HierarchyInstantiationSyntax>()
       : nullptr;
   if(
-    !statement || !instance->decl || !instance->decl->dimensions.empty() ||
+    !statement || !instance->decl ||
     statement->type.valueText() != child.getDefinition().name)
     gap(child.location, "module instance syntax");
 
@@ -462,16 +523,147 @@ void loweringt::instance_item(
     .push_back(std::move(item));
 }
 
-void loweringt::lower_module(const InstanceSymbol &instance, module_typet mt)
+void loweringt::check_generate_loop(const GenerateBlockArraySymbol &loop) const
 {
-  select_module(instance);
-  std::map<const syntax::SyntaxNode *, std::size_t> groups;
-  if(current.module_source)
-    nonansi_port_declarations(*current.module_source);
-  current.last_declaration = nullptr;
-  for(const auto &s : current.scope->members())
+  if(
+    !loop.valid || !loop.loopVariable || !loop.initialExpression ||
+    !loop.iterExpression)
+    gap(loop.location, "incomplete generate loop");
+  // Native rejects a negative assignment even when the next condition
+  // is false. Slang only records indices for iterations that ran.
+  const auto initial = integer_constant(*loop.initialExpression);
+  if(!initial || *initial < 0)
+    gap(loop.location, "invalid genvar initializer");
+  if(loop.entries.empty())
+    return;
+  EvalContext eval(current.scope->asSymbol());
+  eval.pushEmptyFrame();
+  const auto *last = loop.entries.back()->getArrayIndex();
+  if(!last)
+    gap(loop.location, "missing generate index");
+  const auto *value = eval.createLocal(loop.loopVariable, *last);
+  if(
+    !loop.iterExpression->eval(eval) || !value->isInteger() ||
+    value->integer().hasUnknown() || value->integer().isNegative())
+    gap(loop.location, "invalid terminal genvar assignment");
+}
+
+void loweringt::generate_block(
+  const GenerateBlockSymbol &block,
+  const std::string &name,
+  declaration_passt *declarations)
+{
+  check_attributes(block);
+  if(declarations)
+    add(named_symbol(name, typet{ID_named_block}, block.location));
+  const auto *outer = current.scope;
+  const auto length = current.prefix.size();
+  const auto lexical_length = current.lexical_prefix.size();
+  if(const auto *syntax = block.getSyntax())
+    if(const auto *body = syntax->as_if<syntax::GenerateBlockSyntax>();
+       body && body->beginName)
+      current.lexical_prefix +=
+        std::string(body->beginName->name.valueText()) + ".";
+  current.scope = &block;
+  current.prefix += name + ".";
+  verilog_module_exprt::module_itemst enclosing;
+  enclosing.swap(current.items.module_items());
+  members(block, declarations);
+  if(!declarations)
   {
+    verilog_generate_blockt item{name, std::move(current.items.module_items())};
+    item.add_source_location() = location(sources, block.location);
+    enclosing.push_back(std::move(item));
+  }
+  enclosing.swap(current.items.module_items());
+  current.last_declaration = nullptr;
+  current.prefix.resize(length);
+  current.lexical_prefix.resize(lexical_length);
+  current.scope = outer;
+}
+
+void loweringt::members(const Scope &scope, declaration_passt *declarations)
+{
+  // Each iteration reuses the same syntax, but has its own item list.
+  std::map<const syntax::SyntaxNode *, std::size_t> groups;
+  // Slang flattens an explicit generate region into the enclosing scope.
+  // The native module retains an unnamed wrapper around those items.
+  const syntax::SyntaxNode *region = nullptr;
+  verilog_module_exprt::module_itemst outer;
+  const auto change_region = [&](const syntax::SyntaxNode *next)
+  {
+    if(region == next)
+      return;
+    auto &items = current.items.module_items();
+    if(region)
+    {
+      verilog_generate_blockt wrapper{irep_idt{}, std::move(items)};
+      wrapper.add_source_location() =
+        location(sources, region->sourceRange().start());
+      outer.push_back(std::move(wrapper));
+      items.swap(outer);
+    }
+    if(next)
+      items.swap(outer);
+    region = next;
+    current.last_declaration = nullptr;
+    groups.clear();
+  };
+  current.last_declaration = nullptr;
+  for(const auto &s : scope.members())
+  {
+    if(!declarations && scope.asSymbol().kind == SymbolKind::InstanceBody)
+    {
+      const auto *node = s.getSyntax();
+      if(node)
+      {
+        while(node && node->kind != syntax::SyntaxKind::GenerateRegion)
+          node = node->parent;
+        change_region(node);
+      }
+    }
     check_attributes(s);
+    if(const auto *loop = s.as_if<GenerateBlockArraySymbol>())
+    {
+      const auto name = loop->getExternalName();
+      if(declarations)
+      {
+        check_generate_loop(*loop);
+        add(named_symbol(name, typet{ID_named_block}, s.location));
+      }
+      for(const auto *block : loop->entries)
+      {
+        const auto *index = block->getArrayIndex();
+        if(!index || index->hasUnknown() || index->isNegative())
+          gap(s.location, "invalid genvar index");
+        generate_block(
+          *block,
+          name + "[" + index->toString(LiteralBase::Decimal, false) + "]",
+          declarations);
+      }
+      continue;
+    }
+    if(const auto *block = s.as_if<GenerateBlockSymbol>())
+    {
+      if(!block->isUninstantiated)
+        generate_block(*block, block->getExternalName(), declarations);
+      continue;
+    }
+    if(declarations)
+    {
+      if(const auto *child = s.as_if<InstanceSymbol>())
+        declarations->children.push_back(child);
+      else if(s.kind == SymbolKind::Genvar)
+        add(named_symbol(
+          std::string(s.name), verilog_genvar_typet{}, s.location));
+      else if(
+        (s.kind == SymbolKind::Net || s.kind == SymbolKind::Variable ||
+         (s.kind == SymbolKind::Parameter &&
+          !s.as<ParameterSymbol>().isFromGenvar())) &&
+        !identifiers.count(&s))
+        declare(s.as<ValueSymbol>(), nullptr, declarations->type);
+      continue;
+    }
     switch(s.kind)
     {
     case SymbolKind::Net:
@@ -479,6 +671,14 @@ void loweringt::lower_module(const InstanceSymbol &instance, module_typet mt)
       declaration_item(s.as<ValueSymbol>());
       break;
     case SymbolKind::Parameter:
+      if(
+        scope.asSymbol().kind != SymbolKind::InstanceBody ||
+        !current.module_source || !current.module_source->header->ports ||
+        current.module_source->header->ports->kind !=
+          syntax::SyntaxKind::NonAnsiPortList)
+        parameter_item(s.as<ParameterSymbol>());
+      break;
+    case SymbolKind::Genvar:
     case SymbolKind::Port:
     case SymbolKind::StatementBlock:
       // A block is lowered through the owning procedural statement.
@@ -511,6 +711,15 @@ void loweringt::lower_module(const InstanceSymbol &instance, module_typet mt)
       gap(s.location, "module member " + std::string(toString(s.kind)));
     }
   }
+  change_region(nullptr);
+}
+
+void loweringt::lower_module(const InstanceSymbol &instance, module_typet mt)
+{
+  select_module(instance);
+  if(current.module_source)
+    nonansi_port_declarations(*current.module_source);
+  members(instance.body, nullptr);
 
   const auto module = module_name(instance);
   const irep_idt name = std::string(instance.getDefinition().name);

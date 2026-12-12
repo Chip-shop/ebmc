@@ -30,7 +30,7 @@ exprt boolean(exprt value)
 
 std::optional<int64_t> loweringt::integer_constant(const Expression &e) const
 {
-  EvalContext context(*current.scope);
+  EvalContext context(current.scope->asSymbol());
   const auto value = e.eval(context);
   return value.isInteger() ? value.integer().as<int64_t>() : std::nullopt;
 }
@@ -63,8 +63,17 @@ std::string loweringt::spelling(const Expression &expr) const
 exprt loweringt::expression(const Expression &e, bool as_lvalue) const
 {
   const auto at = e.sourceRange.start();
+  if(e.kind == ExpressionKind::LValueReference && current.compound_lhs)
+    return expression(*current.compound_lhs);
   if(const auto *ref = e.as_if<ValueExpressionBase>())
   {
+    if(const auto *param = ref->symbol.as_if<ParameterSymbol>();
+       param && param->isFromGenvar())
+    {
+      signedbv_typet integer{32};
+      integer.set(ID_C_verilog_type, ID_integer);
+      return literal(param->getValue().integer(), integer, at);
+    }
     const auto found = identifiers.find(&ref->symbol);
     if(found == identifiers.end())
       gap(at, "reference " + std::string(ref->symbol.name));
@@ -224,10 +233,10 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
   {
     auto src = expression(s->value(), as_lvalue);
     const auto index = integer_constant(s->selector());
-    if(!index)
+    if(!index && !current.loop_depth)
       gap(at, "nonconstant bit select");
     const auto range = s->value().type->getFixedRange();
-    if(*index < range.lower() || *index > range.upper())
+    if(index && (*index < range.lower() || *index > range.upper()))
     {
       if(!current.unevaluated_branch || as_lvalue)
         gap(at, "constant out-of-range select");
@@ -274,6 +283,8 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
           : displacement > base - range.lower())
         gap(at, "constant out-of-range indexed part select");
       left = expression(s->left());
+      if(!left.is_constant())
+        left = from_integer(base, integer_typet{});
     }
     auto result = unsignedbv_typet{e.type->getBitWidth()};
     if(kind != RangeSelectionKind::Simple && s->value().type->isFourState())

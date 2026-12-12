@@ -60,6 +60,7 @@ void loweringt::index_blocks()
   // Native syntax IDs count per input file, including its includes.
   // Unselected definitions still contribute IDs before type checking.
   std::map<BufferID, std::size_t> next_id;
+  std::set<std::pair<const syntax::SyntaxNode *, std::string_view>> declared;
   const auto id = [&](const syntax::SyntaxNode &node)
   {
     auto loc = sources.getFullyExpandedLoc(node.sourceRange().start());
@@ -72,6 +73,26 @@ void loweringt::index_blocks()
     using syntax::SyntaxKind;
     if(node.kind == SyntaxKind::BindDirective)
       gap(node.sourceRange().start(), "bind directive");
+    // Parser scopes precede genblk numbering. Anonymous siblings share the
+    // enclosing lexical scope, and each declarator is scanned only once,
+    // regardless of how many generate iterations contain it.
+    if(const auto *d = node.as_if<syntax::DeclaratorSyntax>();
+       d && node.parent &&
+       (node.parent->kind == SyntaxKind::NetDeclaration ||
+        node.parent->kind == SyntaxKind::DataDeclaration))
+    {
+      const auto *scope = node.parent.get();
+      while(scope && !scope->as_if<syntax::ModuleDeclarationSyntax>() &&
+            !scope->as_if<syntax::BlockStatementSyntax>())
+      {
+        if(const auto *block = scope->as_if<syntax::GenerateBlockSyntax>();
+           block && block->beginName)
+          break;
+        scope = scope->parent.get();
+      }
+      if(scope && !declared.emplace(scope, d->name.valueText()).second)
+        redeclarations.insert(d);
+    }
     if(
       node.kind == SyntaxKind::SequentialBlockStatement &&
       !node.as<syntax::BlockStatementSyntax>().blockName)
@@ -86,13 +107,114 @@ void loweringt::index_blocks()
       if(const auto *sub = node.childNode(child))
         self(self, *sub);
 
-    if(
-      node.kind == SyntaxKind::ForLoopStatement ||
-      node.kind == SyntaxKind::EnumType)
+    if(node.kind == SyntaxKind::ForLoopStatement)
+      block_ids.emplace(&node, id(node));
+    else if(node.kind == SyntaxKind::EnumType)
       (void)id(node);
   };
   for(const auto &tree : compilation.getSyntaxTrees())
     visit(visit, tree->root());
+}
+
+verilog_statementt loweringt::assignment(const Expression &e)
+{
+  const auto at = e.sourceRange.start();
+  const auto loc = location(sources, at);
+  if(const auto *unary = e.as_if<UnaryExpression>())
+  {
+    using U = UnaryOperator;
+    const auto id = unary->op == U::Preincrement    ? ID_preincrement
+                    : unary->op == U::Predecrement  ? ID_predecrement
+                    : unary->op == U::Postincrement ? ID_postincrement
+                    : unary->op == U::Postdecrement ? ID_postdecrement
+                                                    : ID_nil;
+    if(id != ID_nil)
+      return verilog_statementt{id, {expression(unary->operand(), true)}, loc};
+  }
+  const auto *a = e.as_if<AssignmentExpression>();
+  if(!a || a->timingControl)
+    gap(at, "procedural assignment");
+  auto lhs = expression(a->left(), true);
+  // Slang already sized the binary operation in a compound step. Its
+  // LValueReference reads the old value of the loop variable.
+  if(a->op)
+  {
+    if(!a->left().as_if<NamedValueExpression>())
+      gap(at, "compound assignment target");
+    current.compound_lhs = &a->left();
+  }
+  auto rhs = assignment_value(a->right(), lhs.type());
+  current.compound_lhs = nullptr;
+  return verilog_statementt{
+    a->isNonBlocking() ? ID_verilog_non_blocking_assign
+                       : ID_verilog_blocking_assign,
+    {std::move(lhs), std::move(rhs)},
+    loc};
+}
+
+verilog_statementt
+loweringt::local_variable(const VariableSymbol &var, bool loop)
+{
+  check_attributes(var);
+  if(!loop && var.lifetime == VariableLifetime::Automatic)
+    gap(var.location, "automatic local variable");
+  const auto *init = var.getInitializer();
+  if(loop && !init)
+    gap(var.location, "uninitialized for variable");
+  auto symbol = named_symbol(
+    std::string(var.name),
+    type(var.getType(), var.location, &var),
+    var.location);
+  symbol.is_lvalue = true;
+  const auto *written = var.getDeclaredType()->getTypeSyntax();
+  auto raw = declaration_type(written);
+  if(!raw)
+    gap(var.location, "local declaration type");
+  verilog_statementt result{ID_decl};
+  auto &decl = to_verilog_decl(result);
+  decl.set_class(loop ? ID_var : ID_reg);
+  decl.type() = std::move(*raw);
+  verilog_declaratort d;
+  d.id(ID_declarator);
+  d.set(ID_base_name, symbol.base_name);
+  d.set(ID_scope, current.lexical_prefix);
+  d.identifier(symbol.name);
+  d.type() = symbol.type;
+  d.add_source_location() = symbol.location;
+  identifiers.emplace(&var, symbol.name);
+  add(std::move(symbol));
+  if(init)
+    d.value() = assignment_value(*init, d.type());
+  decl.declarators().push_back(std::move(d));
+  result.add_source_location() = location(sources, var.location);
+  return result;
+}
+
+verilog_statementt loweringt::for_loop(const ForLoopStatement &loop)
+{
+  const auto at = loop.sourceRange.start();
+  const auto id = block_ids.find(loop.syntax);
+  if(
+    id == block_ids.end() || !loop.stopExpr || loop.steps.size() != 1 ||
+    (loop.loopVars.empty() && loop.initializers.empty()))
+    gap(at, "for loop header");
+  verilog_fort result;
+  result.set(ID_block_id, id->second);
+  const auto length = current.prefix.size();
+  if(!loop.loopVars.empty())
+    current.prefix += id2string(id->second) + ".";
+  for(const auto *var : loop.loopVars)
+    result.initialization().push_back(local_variable(*var, true));
+  for(const auto *init : loop.initializers)
+    result.initialization().push_back(assignment(*init));
+  result.condition() = boolean(expression(*loop.stopExpr));
+  result.inc_statement() = assignment(*loop.steps.front());
+  ++current.loop_depth;
+  result.body() = statement(loop.body);
+  --current.loop_depth;
+  result.add_source_location() = location(sources, at);
+  current.prefix.resize(length);
+  return result;
 }
 
 verilog_statementt loweringt::statement(const Statement &s)
@@ -110,6 +232,26 @@ verilog_statementt loweringt::statement(const Statement &s)
       b->syntax ? b->syntax->as_if<syntax::BlockStatementSyntax>() : nullptr;
     if(!syntax)
     {
+      // Slang binds a for declaration as a synthetic block containing
+      // variable initializers followed by the loop. Native owns them in op0.
+      if(b->syntax && b->syntax->kind == syntax::SyntaxKind::ForLoopStatement)
+      {
+        if(const auto *list = b->body.as_if<StatementList>();
+           list && !list->list.empty())
+        {
+          const auto *loop = list->list.back()->as_if<ForLoopStatement>();
+          if(loop && list->list.size() == loop->loopVars.size() + 1)
+          {
+            for(std::size_t i = 0; i < loop->loopVars.size(); ++i)
+            {
+              const auto *decl = list->list[i]->as_if<VariableDeclStatement>();
+              if(!decl || &decl->symbol != loop->loopVars[i])
+                gap(at, "for initialization");
+            }
+            return for_loop(*loop);
+          }
+        }
+      }
       if(b->blockSymbol)
         gap(at, "implicit named block");
       return statement(b->body);
@@ -123,6 +265,11 @@ verilog_statementt loweringt::statement(const Statement &s)
     else
       gap(at, "unindexed sequential block");
 
+    const auto prefix = current.prefix.size();
+    const auto lexical = current.lexical_prefix.size();
+    auto name = result.get(syntax->blockName ? ID_base_name : ID_block_id);
+    current.prefix += id2string(name) + ".";
+    current.lexical_prefix += id2string(name) + ".";
     if(const auto *list = b->body.as_if<StatementList>())
     {
       for(const auto *stmt : list->list)
@@ -131,9 +278,15 @@ verilog_statementt loweringt::statement(const Statement &s)
     else if(!syntax->items.empty())
       result.operands().push_back(statement(b->body));
 
+    current.prefix.resize(prefix);
+    current.lexical_prefix.resize(lexical);
     result.add_source_location() = location(sources, at);
     return result;
   }
+  if(const auto *loop = s.as_if<ForLoopStatement>())
+    return for_loop(*loop);
+  if(const auto *var = s.as_if<VariableDeclStatement>())
+    return local_variable(var->symbol, false);
   if(const auto *a = s.as_if<ImmediateAssertionStatement>())
     return immediate(*a, "");
   if(const auto *stmts = s.as_if<StatementList>())
@@ -211,17 +364,11 @@ verilog_statementt loweringt::statement(const Statement &s)
       gap(at, "mismatched case items");
   }
   else if(const auto *st = s.as_if<ExpressionStatement>())
-  {
-    const auto *a = st->expr.as_if<AssignmentExpression>();
-    if(!a || a->op || a->timingControl)
-      gap(at, "procedural assignment");
-    auto lhs = expression(a->left(), true);
-    auto rhs = assignment_value(a->right(), lhs.type());
-    result.id(
-      a->isNonBlocking() ? ID_verilog_non_blocking_assign
-                         : ID_verilog_blocking_assign);
-    result.operands() = {std::move(lhs), std::move(rhs)};
-  }
+    return assignment(st->expr);
+  else if(s.kind == StatementKind::Break)
+    result.id(ID_break);
+  else if(s.kind == StatementKind::Continue)
+    result.id(ID_continue);
   else if(s.kind == StatementKind::Empty)
     result.id(ID_skip);
   else

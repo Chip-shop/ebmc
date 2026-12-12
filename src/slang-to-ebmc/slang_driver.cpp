@@ -2,6 +2,7 @@
 
 #include <ebmc/ebmc_error.h>
 #include <slang/analysis/AnalysisManager.h>
+#include <slang/diagnostics/DeclarationsDiags.h>
 #include <slang/diagnostics/ParserDiags.h>
 #include <slang/diagnostics/TextDiagnosticClient.h>
 #include <slang/parsing/ParserMetadata.h>
@@ -112,7 +113,52 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
     throw ebmc_errort{}.with_exit_code(2)
       << "slang frontend could not read the input files";
   auto compilation = driver.createCompilation();
+  // Inspect the compilation diagnostics, including any beyond the reporting
+  // limit. Only the generate step limit can be retried by native EBMC.
+  const auto &collected = compilation->getAllDiagnostics();
+  messaget message(handler);
+  if(
+    !strict && !driver.diagEngine.getNumErrors() &&
+    !compilation->hasFatalErrors() && compilation->hasIssuedErrors())
+  {
+    SourceLocation limit;
+    for(const auto &d : collected)
+    {
+      if(
+        driver.diagEngine.getSeverity(d.code, d.location) <
+        DiagnosticSeverity::Error)
+        continue;
+      if(d.code != diag::MaxGenerateStepsExceeded)
+      {
+        limit = {};
+        break;
+      }
+      limit = d.location;
+    }
+    if(limit)
+    {
+      // Report independent warnings once. Do not issue the resource errors
+      // themselves, which would also suppress later diagnostics.
+      for(const auto &d : collected)
+        if(d.code != diag::MaxGenerateStepsExceeded)
+          driver.diagEngine.issue(d);
+      const auto warnings = driver.textDiagClient->getString();
+      if(!warnings.empty())
+        message.warning() << warnings << messaget::eom;
+      auto &warning = message.warning();
+      warning.source_location = location(driver.sourceManager, limit);
+      warning
+        << "slang frontend: maximum generate step limit exceeded "
+           "(MaxGenerateStepsExceeded); using --frontend ebmc for this design"
+        << messaget::eom;
+      return {};
+    }
+  }
   driver.reportCompilation(*compilation, true);
+  if(compilation->hasFatalErrors())
+    throw ebmc_errort{}.with_exit_code(2)
+      << driver.textDiagClient->getString()
+      << "slang frontend: incomplete diagnostic collection";
   if(driver.diagEngine.getNumErrors() == 0)
   {
     auto analysis = driver.runAnalysis(*compilation);
@@ -121,7 +167,6 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
   const auto diagnostics = driver.textDiagClient->getString();
   if(driver.diagEngine.getNumErrors() != 0)
     throw ebmc_errort{}.with_exit_code(2) << diagnostics;
-  messaget message(handler);
   if(!diagnostics.empty())
     message.warning() << diagnostics << messaget::eom;
 
