@@ -115,13 +115,14 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
   auto compilation = driver.createCompilation();
   // Inspect the compilation diagnostics, including any beyond the reporting
   // limit. Only the generate step limit can be retried by native EBMC.
-  const auto prior_errors = driver.diagEngine.getNumErrors();
-  driver.reportCompilation(*compilation, true);
+  const auto &collected = compilation->getAllDiagnostics();
   messaget message(handler);
-  if(!strict && !prior_errors && driver.diagEngine.getNumErrors())
+  if(
+    !strict && !driver.diagEngine.getNumErrors() &&
+    !compilation->hasFatalErrors() && compilation->hasIssuedErrors())
   {
     SourceLocation limit;
-    for(const auto &d : compilation->getAllDiagnostics())
+    for(const auto &d : collected)
     {
       if(
         driver.diagEngine.getSeverity(d.code, d.location) <
@@ -136,6 +137,14 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
     }
     if(limit)
     {
+      // Report independent warnings once. Do not issue the resource errors
+      // themselves, which would also suppress later diagnostics.
+      for(const auto &d : collected)
+        if(d.code != diag::MaxGenerateStepsExceeded)
+          driver.diagEngine.issue(d);
+      const auto warnings = driver.textDiagClient->getString();
+      if(!warnings.empty())
+        message.warning() << warnings << messaget::eom;
       auto &warning = message.warning();
       warning.source_location = location(driver.sourceManager, limit);
       warning
@@ -145,6 +154,11 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
       return {};
     }
   }
+  driver.reportCompilation(*compilation, true);
+  if(compilation->hasFatalErrors())
+    throw ebmc_errort{}.with_exit_code(2)
+      << driver.textDiagClient->getString()
+      << "slang frontend: incomplete diagnostic collection";
   if(driver.diagEngine.getNumErrors() == 0)
   {
     auto analysis = driver.runAnalysis(*compilation);
