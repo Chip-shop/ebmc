@@ -1,0 +1,6 @@
+CORE
+guard.sv
+--frontend slang-strict --top mixed --show-symbol-table
+^  Verilog::\$root\.mixed\.extra$
+^EXIT=0$
+^SIGNAL=0$

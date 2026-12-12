@@ -1191,11 +1191,21 @@ class loweringt
   declare_modules(const InstanceSymbol &instance, std::vector<modulet> &modules)
   {
     check_attributes(instance);
+    check_attributes(instance.getDefinition());
     if(
       !instance.isModule() || instance.name.empty() ||
       instance.body.flags.has(InstanceFlags::FromBind))
       gap(instance.location, "module instance " + std::string(instance.name));
     select_module(instance);
+    // A non-ANSI port expression can select only part of an internal
+    // signal, even when the external and internal names are identical.
+    if(current.module_source && current.module_source->header->ports)
+      if(
+        const auto *ports = current.module_source->header->ports
+                              ->as_if<syntax::NonAnsiPortListSyntax>())
+        for(const auto *port : ports->ports)
+          if(port->kind == syntax::SyntaxKind::ExplicitNonAnsiPort)
+            gap(port->sourceRange().start(), "non-ANSI port expression");
 
     symbolt symbol{
       instance_name(instance), verilog_module_instance_typet{}, ID_Verilog};
@@ -1212,6 +1222,8 @@ class loweringt
     for(const auto *p : current.scope->getPortList())
     {
       const auto *port = p->as_if<PortSymbol>();
+      if(port && port->getInternalExpr())
+        gap(p->location, "port expression");
       if(
         !port || !port->internalSymbol ||
         !port->internalSymbol->getDeclaredType())
@@ -1330,6 +1342,8 @@ class loweringt
     std::size_t index = 0;
     for(const auto *connection : instance->connections)
     {
+      if(!connection->attributes.empty())
+        gap(connection->sourceRange().start(), "port connection attributes");
       const auto *named =
         connection->as_if<syntax::NamedPortConnectionSyntax>();
       if(
@@ -1383,6 +1397,9 @@ class loweringt
     std::map<const syntax::SyntaxNode *, std::size_t> groups;
     if(current.module_source)
       nonansi_port_declarations(*current.module_source);
+    // The prepass can leave a redeclared output as the last group even
+    // when an instance precedes its local sibling in the member walk.
+    current.last_declaration = nullptr;
     for(const auto &s : current.scope->members())
     {
       check_attributes(s);
