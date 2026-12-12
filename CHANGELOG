@@ -1,5 +1,6 @@
 # EBMC 6.3
 
+* AIGER, BTOR2: constraints are required only up to the bad state
 * netlist conversion no longer overflows the stack on long chains of
   combinational definitions, e.g., deep AIGs
 * Verilog: continuous assignments to variables are rejected in Verilog

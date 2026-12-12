@@ -1,0 +1,9 @@
+CORE
+constraint-true1.btor2
+--k-induction --bound 1
+^\[.*\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+The constraint keeps the input 0, so the property holds.

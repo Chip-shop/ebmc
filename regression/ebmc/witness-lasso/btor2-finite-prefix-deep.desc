@@ -1,0 +1,11 @@
+CORE
+btor2-finite-prefix-deep.btor2
+--new-ic3
+^deep: finite bad frame 60 has an infinite extension by totality$
+^\[deep\] : REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+does not replay
+--
+The search runs at the depth of new IC3's cube chain, beyond the witness budget of 48.

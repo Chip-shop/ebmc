@@ -1,0 +1,11 @@
+CORE
+btor2-justice-false-buechi.btor2
+--bound 0 --buechi
+^\[justice9\] : PROVED up to bound 0$
+^EXIT=0$
+^SIGNAL=0$
+--
+REFUTED
+finite safety semantics
+--
+No infinite path satisfies the constraint, so the justice property is not refuted, also at bound 0.

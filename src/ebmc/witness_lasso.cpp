@@ -1,6 +1,7 @@
 #include "witness_lasso.h"
 
 #include <util/arith_tools.h>
+#include <util/bitvector_expr.h>
 #include <util/expr_util.h>
 #include <util/simplify_expr.h>
 
@@ -37,6 +38,7 @@
 #include <set>
 #include <stdexcept>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #ifndef _WIN32
@@ -1079,6 +1081,17 @@ void certify_pending_lassos(
 }
 } // namespace
 
+bool finite_prefix_eligible(
+  const transition_systemt &system,
+  const ebmc_propertiest::propertyt &property)
+{
+  // eligibility is decided on the property as written, since Buechi
+  // instrumentation can turn liveness into an error-sink automaton
+  return system.finite_safety_semantics && !property.is_exists_path() &&
+         invariant(property.original_expr) &&
+         invariant(property.normalized_expr);
+}
+
 std::optional<std::size_t>
 witness_lasso_budget(const cmdlinet &cmdline, std::optional<std::size_t> depth)
 {
@@ -1149,6 +1162,8 @@ void certify_property_witnesses(
   for(auto &p : result.properties)
   {
     p.witness_certificate = certificate::NONE;
+    // consumed here or nowhere: no stale chain survives, e.g. in a session
+    const auto engine_cube_trace = std::exchange(p.engine_cube_trace, {});
     if(p.is_inconclusive() || p.is_unsupported() || p.is_failure())
       p.witness_trace.reset();
     if(
@@ -1201,41 +1216,132 @@ void certify_property_witnesses(
           cmdline.isset("coi") || cmdline.isset("coi-seed") || !bad ||
           (!bmc_bound && !invariant(p.normalized_expr)))
         {
-          const auto depth = bmc_bound.value_or(std::min(
-            *budget, bad.value_or(p.witness_depth_hint.value_or(*budget))));
+          // new IC3's cube chain gives the depth and the latch values to try
+          const auto *chain =
+            !bad && engine_cube_trace ? &*engine_cube_trace : nullptr;
+          const auto chain_bad = chain ? chain->get_min_failing_timeframe()
+                                       : std::optional<std::size_t>{};
+          const auto depth =
+            chain_bad
+              ? *chain_bad
+              : bmc_bound.value_or(std::min(
+                  *budget,
+                  bad.value_or(p.witness_depth_hint.value_or(*budget))));
           searched = depth;
           const namespacet ns{original_system.symbol_table};
-          auto backend = ebmc_solver_factory(solver_options)(ns, messages);
-          auto &solver = backend.decision_procedure();
-          unwind(original_system.trans_expr, messages, solver, depth + 1, ns);
-          auto handles = ::property(
-            p.normalized_expr, !p.is_exists_path(), messages, depth + 1);
-          for(auto &h : handles)
-            h = solver.handle(h);
-          solver.set_to_false(conjunction(handles));
-          decision_proceduret::resultt verdict;
+          const auto prefix = [&](const trans_tracet *pinned)
           {
-            solver_child_limitt child_limit;
-            verdict = solver();
+            auto backend = ebmc_solver_factory(solver_options)(ns, messages);
+            auto &solver = backend.decision_procedure();
+            unwind(original_system.trans_expr, messages, solver, depth + 1, ns);
+            if(pinned)
+            {
+              for(std::size_t t = 0; t <= depth && t < pinned->states.size();
+                  ++t)
+                for(const auto &a : pinned->states[t].assignments)
+                  if(
+                    a.lhs.id() == ID_symbol && a.rhs.is_constant() &&
+                    a.lhs.type() == a.rhs.type())
+                  {
+                    solver.set_to_true(equal_exprt{
+                      timeframe_symbol(t, to_symbol_expr(a.lhs)), a.rhs});
+                  }
+                  else if(
+                    a.lhs.id() == ID_extractbit && a.rhs.is_constant() &&
+                    a.rhs.type().id() == ID_bool &&
+                    to_extractbit_expr(a.lhs).src().id() == ID_symbol &&
+                    to_extractbit_expr(a.lhs).index().is_constant())
+                  {
+                    // a latch bit that a partial cube specifies
+                    const auto &bit = to_extractbit_expr(a.lhs);
+                    solver.set_to_true(equal_exprt{
+                      extractbit_exprt{
+                        timeframe_symbol(t, to_symbol_expr(bit.src())),
+                        bit.index()},
+                      a.rhs});
+                  }
+            }
+            auto handles = ::property(
+              p.normalized_expr, !p.is_exists_path(), messages, depth + 1);
+            for(auto &h : handles)
+              h = solver.handle(h);
+            solver.set_to_false(conjunction(handles));
+            decision_proceduret::resultt verdict;
+            {
+              solver_child_limitt child_limit;
+              verdict = solver();
+            }
+            std::optional<trans_tracet> trace;
+            if(verdict == decision_proceduret::resultt::D_SATISFIABLE)
+              trace = compute_trans_trace(
+                handles,
+                solver,
+                depth + 1,
+                ns,
+                original_system.main_symbol->name);
+            const bool out_of_memory =
+              verdict == decision_proceduret::resultt::D_ERROR &&
+              solver_out_of_memory(solver);
+            return std::make_tuple(verdict, std::move(trace), out_of_memory);
+          };
+          auto verdict = decision_proceduret::resultt::D_ERROR;
+          std::optional<trans_tracet> trace;
+          bool out_of_memory = false;
+          // under the address-space cap and catch of the lasso search
+          const auto memory_budget = witness_memory_budget(cmdline);
+          const char *memory_tag = nullptr;
+          bool capped = false;
+          try
+          {
+            std::optional<lasso_memory_limitt> memory;
+            if(memory_budget)
+              memory.emplace(*memory_budget);
+            capped = memory.has_value() && memory->available();
+            if(memory && !memory->available())
+              memory_tag = "lasso-memory-unavailable";
+            else
+            {
+              std::tie(verdict, trace, out_of_memory) = prefix(chain);
+              if(
+                chain &&
+                verdict == decision_proceduret::resultt::D_UNSATISFIABLE)
+              {
+                messaget{messages}.status()
+                  << p.name << ": the engine trace does not replay on the "
+                  << "full model; searching at depth " << depth
+                  << messaget::eom;
+                std::tie(verdict, trace, out_of_memory) = prefix(nullptr);
+              }
+            }
+          }
+          catch(const std::bad_alloc &)
+          {
+            if(!capped && resident_encoding() != nullptr)
+              throw;
+            memory_tag =
+              memory_budget ? "lasso-memory-exhausted" : "lasso-out-of-memory";
+          }
+          catch(const std::length_error &)
+          {
+            memory_tag = "lasso-size-exceeded";
+          }
+          if(memory_tag)
+          {
+            p.witness_trace.reset();
+            p.inconclusive();
+            report_inconclusive(p.name, memory_tag, messages);
+            continue;
           }
           if(verdict == decision_proceduret::resultt::D_ERROR)
           {
             p.witness_trace.reset();
-            if(solver_out_of_memory(solver))
+            if(out_of_memory)
               p.inconclusive();
             else
               p.failure("solver error checking full-model prefix");
             continue;
           }
-          if(verdict == decision_proceduret::resultt::D_SATISFIABLE)
-            p.witness_trace = compute_trans_trace(
-              handles,
-              solver,
-              depth + 1,
-              ns,
-              original_system.main_symbol->name);
-          else
-            p.witness_trace.reset();
+          p.witness_trace = std::move(trace);
           bad = p.witness_trace ? p.witness_trace->get_min_failing_timeframe()
                                 : std::optional<std::size_t>{};
         }

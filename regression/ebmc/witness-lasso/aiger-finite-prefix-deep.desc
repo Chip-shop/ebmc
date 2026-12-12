@@ -1,0 +1,11 @@
+CORE
+aiger-finite-prefix-deep.aag
+--new-ic3
+^bad0: finite bad frame 49 has an infinite extension by totality$
+^\[bad0\] : REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+does not replay
+--
+The search runs at the depth of new IC3's cube chain, beyond the witness budget of 48.

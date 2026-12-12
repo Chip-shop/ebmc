@@ -1,0 +1,9 @@
+CORE
+constraint-dead-end1.btor2
+--k-induction --bound 1
+^\[.*\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+The bad state at frame 1 is a dead end: the constraint fails in every successor.

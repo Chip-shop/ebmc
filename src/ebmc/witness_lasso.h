@@ -31,6 +31,12 @@ using witness_lasso_observert =
   std::function<void(const witness_lasso_viewt &)>;
 
 /// Validate the policy before any unwinding (and for direct library callers).
+/// An AIGER/BTOR2 bad-state property, as written: new IC3 keeps the cube
+/// chain of its refutation for the certification.
+bool finite_prefix_eligible(
+  const transition_systemt &,
+  const ebmc_propertiest::propertyt &);
+
 std::optional<std::size_t>
 witness_lasso_budget(const cmdlinet &, std::optional<std::size_t> bmc_bound);
 

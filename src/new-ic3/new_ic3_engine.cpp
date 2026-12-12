@@ -15,6 +15,7 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include "new_ic3_engine.h"
 
+#include <util/bitvector_expr.h>
 #include <util/expr_util.h>
 
 #include <ebmc/ebmc_error.h>
@@ -22,6 +23,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <ebmc/liveness_to_safety.h>
 #include <ebmc/netlist.h>
 #include <ebmc/report_results.h>
+#include <ebmc/witness_lasso.h>
 #include <temporal-logic/ctl.h>
 #include <temporal-logic/ltl.h>
 #include <temporal-logic/temporal_logic.h>
@@ -34,6 +36,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "ic3_solver.h"
 
 #include <algorithm>
+#include <sstream>
 
 static bool new_ic3_supports_property(const exprt &expr)
 {
@@ -105,6 +108,8 @@ static netlistt make_ic3_netlist(
       property_map.emplace(property.identifier, property.normalized_expr);
     }
   }
+  if(!transition_system.ic3_state_hint.is_true())
+    seeds.push_back(transition_system.ic3_state_hint);
 
   auto &symbols = transition_system.symbol_table;
   const auto &module = transition_system.main_symbol->name;
@@ -189,11 +194,48 @@ static literalt build_property_literal(
     message_handler);
 }
 
+// The latch bits that the cubes of a refutation specify, as bit-level
+// assignments: one state per cube, the bad state last.
+static trans_tracet cube_trace(
+  const netlistt &netlist,
+  const ic3_solvert &solver,
+  const ic3_resultt &result,
+  message_handlert &message_handler)
+{
+  messaget message{message_handler};
+  const bool show = message_handler.get_verbosity() >= messaget::M_DEBUG;
+  trans_tracet trace;
+  trace.states.resize(std::max<std::size_t>(result.counterexample_length, 1));
+  for(std::size_t t = 0; t < result.counterexample_cubes.size(); ++t)
+  {
+    std::ostringstream debug;
+    for(const auto l : result.counterexample_cubes[t])
+      if(const auto bit = solver.latch_bit(l))
+      {
+        const auto &[id, index, value] = *bit;
+        const symbol_exprt symbol{id, netlist.var_map.map.at(id).type};
+        trace.states[t].assignments.emplace_back(
+          symbol.type().id() == ID_bool
+            ? exprt{symbol}
+            : exprt{extractbit_exprt{symbol, index}},
+          value ? exprt{true_exprt{}} : exprt{false_exprt{}});
+        if(show)
+          debug << ' ' << id << '[' << index << "]=" << value;
+      }
+    if(show)
+      message.debug() << "counterexample cube " << t << ':' << debug.str()
+                      << messaget::eom;
+  }
+  trace.states.back().property_failed = true;
+  return trace;
+}
+
 static ic3_resultt check_property(
   const netlistt &netlist,
   const ebmc_propertiest::propertyt &property,
   const namespacet &ns,
-  message_handlert &message_handler)
+  message_handlert &message_handler,
+  std::optional<trans_tracet> *chain = nullptr)
 {
   // Add the property cone to a local copy of the netlist and obtain
   // the property literal in the AIG variable space.
@@ -202,7 +244,11 @@ static ic3_resultt check_property(
     prop_netlist, property.normalized_expr, ns, message_handler);
 
   ic3_solvert solver{prop_netlist, prop_lit, message_handler};
-  return solver.solve();
+  solver.record_chain = chain != nullptr;
+  auto result = solver.solve();
+  if(chain && result.outcome == ic3_resultt::outcomet::REFUTED)
+    *chain = cube_trace(netlist, solver, result, message_handler);
+  return result;
 }
 
 static void apply_result(
@@ -320,6 +366,18 @@ property_checker_resultt new_ic3_engine(
     }
   }
 
+  // every counterexample state satisfies the hint, so IC3 may assume it
+  if(!transition_system.ic3_state_hint.is_true())
+  {
+    aig_prop_constraintt aig_prop(netlist, message_handler);
+    netlist.constraints.push_back(instantiate_convert(
+      aig_prop,
+      netlist.var_map,
+      transition_system.ic3_state_hint,
+      ns,
+      message_handler));
+  }
+
   for(auto &property : properties.properties)
   {
     if(property.is_disabled() || !property.is_unknown())
@@ -334,8 +392,20 @@ property_checker_resultt new_ic3_engine(
     message.status() << "Checking " << property.name << " with new IC3 engine"
                      << messaget::eom;
 
-    auto result = check_property(netlist, property, ns, message_handler);
+    // AIGER/BTOR2 only: the chain is an untrusted hint for the replay in
+    // certify_property_witnesses
+    std::optional<trans_tracet> chain;
+    const bool want_chain = finite_prefix_eligible(transition_system, property);
+    auto result = check_property(
+      netlist, property, ns, message_handler, want_chain ? &chain : nullptr);
     apply_result(property, result.outcome);
+    if(chain && property.is_refuted())
+    {
+      property.engine_cube_trace = std::move(chain);
+      message.debug() << property.name << ": counterexample chain of "
+                      << result.counterexample_cubes.size() << " cubes"
+                      << messaget::eom;
+    }
   }
 
   return property_checker_resultt{properties};

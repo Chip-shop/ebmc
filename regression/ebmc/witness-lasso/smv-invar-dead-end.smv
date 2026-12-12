@@ -1,0 +1,8 @@
+MODULE main
+VAR c : 0..7;
+ASSIGN
+  init(c) := 0;
+  next(c) := case c < 7 : c + 1; TRUE : c; esac;
+-- every path dead-ends at c = 5; SMV keeps infinite-trace semantics
+INVAR c != 5
+LTLSPEC G c != 3

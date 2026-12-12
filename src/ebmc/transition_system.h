@@ -35,6 +35,15 @@ public:
   /// compiled object or another language)
   bool native_verilog = false;
 
+  /// Built by the AIGER or BTOR2 front end: a bad-state property is violated
+  /// by a finite initialized path on which every invariant constraint holds
+  /// up to and including the bad state (AIGER 1.9 Sec. 3; BTOR2, CAV 2018,
+  /// Sec. 2). No infinite extension is required.
+  bool finite_safety_semantics = false;
+
+  // true in every state of every counterexample; not in INVAR, read by new IC3
+  exprt ic3_state_hint = true_exprt{};
+
   // A complete Spot automaton always has a successor for every letter from
   // every automaton state reachable from its designated initial states.
   // Keep the actual factors so a transformed relation can't inherit the proof.

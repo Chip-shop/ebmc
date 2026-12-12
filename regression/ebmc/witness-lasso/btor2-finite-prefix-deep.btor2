@@ -1,0 +1,19 @@
+; a counter reaches the bad state at frame 60, beyond the default lasso budget
+; of 48; z never changes and the constraint !z makes the relation non-total
+1 sort bitvec 1
+2 sort bitvec 7
+3 zero 2
+4 state 2 cnt
+5 init 2 4 3
+6 one 2
+7 add 2 4 6
+8 next 2 4 7
+9 zero 1
+10 state 1 z
+11 init 1 10 9
+12 next 1 10 10
+13 not 1 10
+14 constraint 13
+15 constd 2 60
+16 eq 1 4 15
+17 bad 16 deep

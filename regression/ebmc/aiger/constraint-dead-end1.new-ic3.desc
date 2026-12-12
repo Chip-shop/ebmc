@@ -1,0 +1,9 @@
+CORE
+constraint-dead-end1.aag
+--new-ic3
+^\[.*\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+New IC3 assumes the constraints in every state up to the bad one, so the dead end after it stays visible.
