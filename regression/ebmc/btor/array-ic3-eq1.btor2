@@ -1,0 +1,17 @@
+; b copies the frozen array a, so the two arrays are equal from step 1
+1 sort bitvec 2
+2 sort bitvec 4
+3 sort array 1 2
+4 sort bitvec 1
+5 state 3 a
+6 next 3 5 5
+7 state 3 b
+8 next 3 7 5
+9 state 4 flag
+10 zero 4
+11 init 4 9 10
+12 one 4
+13 next 4 9 12
+14 neq 4 5 7
+15 and 4 9 14
+16 bad 15

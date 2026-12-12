@@ -1,0 +1,9 @@
+CORE
+array-init-const1.btor2
+--new-ic3
+^\[bad12\] : PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+The constant array (array_of) is lowered to 4 elements of 4 bits for the netlist engines.

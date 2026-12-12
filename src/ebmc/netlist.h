@@ -16,6 +16,10 @@ Author: Daniel Kroening, dkr@amazon.com
 
 class netlistt;
 
+/// Exact finite types for small unbounded arrays (used by new IC3 only).
+void finite_arrays(transition_systemt &, ebmc_propertiest &);
+bool has_finite_arrays(const transition_systemt &);
+
 netlistt make_netlist(
   transition_systemt &,
   ebmc_propertiest &,

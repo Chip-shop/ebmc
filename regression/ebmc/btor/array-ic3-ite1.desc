@@ -1,0 +1,7 @@
+CORE
+array-ic3-ite1.btor2
+--new-ic3
+^\[.*\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--

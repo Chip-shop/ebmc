@@ -1,0 +1,22 @@
+; a frozen array read at a symbolic index gives the same element one step later
+1 sort bitvec 2
+2 sort bitvec 4
+3 sort array 1 2
+4 sort bitvec 1
+5 input 1 i
+6 state 3 mem
+7 next 3 6 6
+8 read 2 6 5
+9 state 2 r
+10 next 2 9 8
+11 state 1 li
+12 next 1 11 5
+13 state 4 flag
+14 zero 4
+15 init 4 13 14
+16 one 4
+17 next 4 13 16
+18 read 2 6 11
+19 neq 4 18 9
+20 and 4 13 19
+21 bad 20
