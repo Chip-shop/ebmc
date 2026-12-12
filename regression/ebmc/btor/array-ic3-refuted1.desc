@@ -1,0 +1,9 @@
+CORE
+array-ic3-refuted1.btor2
+--new-ic3
+^\[.*\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+The array has no pins in the cube chain, so certification replays or searches at the same depth.

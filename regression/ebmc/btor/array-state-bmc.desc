@@ -1,0 +1,9 @@
+CORE
+array-state-netlist1.btor2
+--bound 0
+^\[.*\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+The word-level engines agree with the netlist engines: the uninitialized array can hold a nonzero element at the free index in frame 0.

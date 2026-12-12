@@ -214,6 +214,9 @@ static trans_tracet cube_trace(
       {
         const auto &[id, index, value] = *bit;
         const symbol_exprt symbol{id, netlist.var_map.map.at(id).type};
+        // no pin for a lowered array: the replay falls back to the search
+        if(symbol.type().id() == ID_array)
+          continue;
         trace.states[t].assignments.emplace_back(
           symbol.type().id() == ID_bool
             ? exprt{symbol}
@@ -278,7 +281,7 @@ static void apply_result(
   }
 }
 
-property_checker_resultt new_ic3_engine(
+static property_checker_resultt new_ic3_engine_on(
   const cmdlinet &cmdline,
   transition_systemt &transition_system,
   ebmc_propertiest &properties,
@@ -409,4 +412,30 @@ property_checker_resultt new_ic3_engine(
   }
 
   return property_checker_resultt{properties};
+}
+
+property_checker_resultt new_ic3_engine(
+  const cmdlinet &cmdline,
+  transition_systemt &transition_system,
+  ebmc_propertiest &properties,
+  message_handlert &message_handler)
+{
+  if(!has_finite_arrays(transition_system))
+    return new_ic3_engine_on(
+      cmdline, transition_system, properties, message_handler);
+  // lower copies, so that the witness certification checks the original
+  transition_systemt system = transition_system;
+  system.main_symbol =
+    &system.symbol_table.lookup_ref(transition_system.main_symbol->name);
+  ebmc_propertiest lowered = properties;
+  finite_arrays(system, lowered);
+  auto result = new_ic3_engine_on(cmdline, system, lowered, message_handler);
+  for(auto &p : result.properties)
+    for(const auto &original : properties.properties)
+      if(original.identifier == p.identifier)
+      {
+        p.original_expr = original.original_expr;
+        p.normalized_expr = original.normalized_expr;
+      }
+  return result;
 }

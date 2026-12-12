@@ -1,4 +1,4 @@
-; a state array has no finite bit width for the netlist engines
+; a state array with a 2-bit index: 4 elements of 4 bits
 1 sort bitvec 2
 2 sort bitvec 4
 3 sort array 1 2
