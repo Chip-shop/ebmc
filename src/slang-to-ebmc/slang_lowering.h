@@ -13,6 +13,7 @@
 
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -40,17 +41,22 @@ class loweringt
   const irep_idt root = verilog_module_symbol(verilog_root_module_name());
   std::map<const Symbol *, irep_idt> identifiers;
   std::map<const syntax::SyntaxNode *, irep_idt> block_ids;
+  std::set<const syntax::SyntaxNode *> redeclarations;
   symbol_tablet symbols;
 
   struct module_contextt
   {
     std::string prefix;
-    const InstanceBodySymbol *scope = nullptr;
+    irep_idt module;
+    const Scope *scope = nullptr;
+    std::string lexical_prefix;
     const syntax::ModuleDeclarationSyntax *module_source = nullptr;
     const syntax::SyntaxNode *last_declaration = nullptr;
     verilog_module_exprt items;
     const Symbol *clock = nullptr;
+    const Expression *compound_lhs = nullptr;
     size_t assertion_counter = 0;
+    unsigned loop_depth = 0;
     bool unevaluated_branch = false;
   } current;
 
@@ -89,6 +95,9 @@ class loweringt
   immediate(const ImmediateAssertionStatement &a, std::string label);
 
   void index_blocks();
+  verilog_statementt assignment(const Expression &e);
+  verilog_statementt local_variable(const VariableSymbol &var, bool loop);
+  verilog_statementt for_loop(const ForLoopStatement &loop);
   verilog_statementt statement(const Statement &s);
   const SignalEventControl &posedge(const TimingControl &timing);
   exprt event_term(const TimingControl &timing) const;
@@ -96,9 +105,12 @@ class loweringt
   void property(const ConcurrentAssertionStatement &a, std::string label);
   void process(const ProceduralBlockSymbol &p);
 
-  static std::optional<typet> declaration_type(
+  std::optional<exprt>
+  written_constant(const syntax::ExpressionSyntax &expr) const;
+  std::optional<typet> declaration_type(
     const syntax::DataTypeSyntax *written,
-    bool wire_port = false);
+    bool wire_port = false) const;
+  void parameter_item(const ParameterSymbol &parameter);
   void declaration(
     const symbolt &symbol,
     const irep_idt &kind,
@@ -116,6 +128,18 @@ class loweringt
 
   using modulet = std::pair<const InstanceSymbol *, module_typet>;
 
+  struct declaration_passt
+  {
+    module_typet &type;
+    std::vector<const InstanceSymbol *> children;
+  };
+
+  void check_generate_loop(const GenerateBlockArraySymbol &loop) const;
+  void members(const Scope &scope, declaration_passt *declarations);
+  void generate_block(
+    const GenerateBlockSymbol &block,
+    const std::string &name,
+    declaration_passt *declarations);
   void declare_modules(
     const InstanceSymbol &instance,
     std::vector<modulet> &modules);

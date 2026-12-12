@@ -95,14 +95,59 @@ exprt loweringt::literal(const SVInt &n, const typet &t, SourceLocation at)
   return from_integer(value, t);
 }
 
-// Native keeps the written declaration type alongside the fully typed
-// declarator. Keep literal packed bounds as written, not as a new width.
+// Native retains the written range and parameter expressions alongside the
+// evaluated type and value. These nodes carry the parser's lexical scope.
+std::optional<exprt>
+loweringt::written_constant(const syntax::ExpressionSyntax &expr) const
+{
+  using K = syntax::SyntaxKind;
+  if(expr.kind == K::IntegerLiteralExpression)
+  {
+    exprt number{ID_constant};
+    number.set(ID_value, std::string(expr.getFirstToken().rawText()));
+    return number;
+  }
+  if(expr.kind == K::IdentifierName && current.module_source)
+  {
+    const std::string name{expr.getFirstToken().valueText()};
+    exprt ref{ID_verilog_identifier};
+    ref.set(ID_base_name, name);
+    ref.set(
+      ID_scope,
+      std::string(current.module_source->header->name.valueText()) + "." +
+        name);
+    return ref;
+  }
+  if(
+    expr.kind == K::AddExpression || expr.kind == K::SubtractExpression ||
+    expr.kind == K::MultiplyExpression)
+  {
+    const auto &binary = expr.as<syntax::BinaryExpressionSyntax>();
+    auto lhs = written_constant(*binary.left);
+    auto rhs = written_constant(*binary.right);
+    if(lhs && rhs)
+    {
+      exprt result{
+        expr.kind == K::AddExpression        ? ID_plus
+        : expr.kind == K::SubtractExpression ? ID_minus
+                                             : ID_mult};
+      result.operands() = {std::move(*lhs), std::move(*rhs)};
+      return result;
+    }
+  }
+  return {};
+}
+
 std::optional<typet> loweringt::declaration_type(
   const syntax::DataTypeSyntax *written,
-  bool wire_port)
+  bool wire_port) const
 {
   if(!written)
     return {};
+  if(written->kind == syntax::SyntaxKind::IntType)
+    return typet{ID_verilog_int};
+  if(written->kind == syntax::SyntaxKind::IntegerType)
+    return typet{ID_verilog_integer};
   const auto *integer = written->as_if<syntax::IntegerTypeSyntax>();
   const auto *implicit = written->as_if<syntax::ImplicitTypeSyntax>();
   if(
@@ -131,11 +176,10 @@ std::optional<typet> loweringt::declaration_type(
   exprt values;
   for(const auto *bound : {bounds.left.get(), bounds.right.get()})
   {
-    if(bound->kind != K::IntegerLiteralExpression)
+    auto value = written_constant(*bound);
+    if(!value)
       return {};
-    exprt number{ID_constant};
-    number.set(ID_value, std::string(bound->getFirstToken().rawText()));
-    values.add_to_operands(std::move(number));
+    values.add_to_operands(std::move(*value));
   }
   typet packed{ID_verilog_packed_array, std::move(raw)};
   packed.add(ID_range) = std::move(values);

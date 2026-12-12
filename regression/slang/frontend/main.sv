@@ -1,7 +1,9 @@
 module main(input wire clk, data);
   wire y;
   assign y = data;
-`ifdef PROCEDURAL_LOOP
+`ifdef ATTRIBUTE
+  (* keep *) wire retained = data;
+`elsif PROCEDURAL_LOOP
   logic ignored;
   always @(posedge clk)
     for(int i = 0; i < 1; i++)
