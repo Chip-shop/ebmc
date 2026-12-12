@@ -23,7 +23,12 @@ if(EBMC_SLANG)
   if(NOT SLANG_SOURCE OR BUILD_SHARED_LIBS OR SLANG_USE_CPPTRACE)
     message(FATAL_ERROR "SLANG=1 requires patched SLANG_SOURCE and static slang without cpptrace")
   endif()
-  add_library(slang-ebmc STATIC ../slang-to-ebmc/slang_frontend.cpp)
+  add_library(slang-ebmc STATIC
+    ../slang-to-ebmc/slang_driver.cpp
+    ../slang-to-ebmc/slang_types.cpp
+    ../slang-to-ebmc/slang_expr.cpp
+    ../slang-to-ebmc/slang_stmt.cpp
+    ../slang-to-ebmc/slang_module.cpp)
   target_include_directories(slang-ebmc PRIVATE "${EBMC_SRC}" "${CBMC}")
   target_compile_definitions(slang-ebmc PRIVATE "LOCAL_IREP_IDS=<hw_cbmc_irep_ids.h>")
   target_link_libraries(slang-ebmc PRIVATE slang::slang)

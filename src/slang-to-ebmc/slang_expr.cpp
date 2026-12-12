@@ -1,0 +1,330 @@
+#include <util/arith_tools.h>
+#include <util/bitvector_expr.h>
+#include <util/mathematical_types.h>
+
+#include <slang/ast/EvalContext.h>
+#include <slang/syntax/AllSyntax.h>
+#include <slang/syntax/SyntaxPrinter.h>
+#include <verilog/convert_literals.h>
+
+#include "slang_lowering.h"
+
+namespace slang_to_ebmc
+{
+exprt node(irep_idt id, typet type, exprt::operandst operands)
+{
+  exprt out(id, std::move(type));
+  out.operands() = std::move(operands);
+  return out;
+}
+
+exprt boolean(exprt value)
+{
+  if(value.type().id() == ID_bool)
+    return value;
+  mp_integer integer;
+  if(value.is_constant() && !to_integer(to_constant_expr(value), integer))
+    return integer != 0 ? exprt{true_exprt{}} : exprt{false_exprt{}};
+  return typecast_exprt{std::move(value), bool_typet{}};
+}
+
+std::optional<int64_t> loweringt::integer_constant(const Expression &e) const
+{
+  EvalContext context(*current.scope);
+  const auto value = e.eval(context);
+  return value.isInteger() ? value.integer().as<int64_t>() : std::nullopt;
+}
+
+int64_t loweringt::part_select_bound(const Expression &e) const
+{
+  if(const auto value = integer_constant(e))
+    return *value;
+  gap(e.sourceRange.start(), "nonconstant or oversized part-select bound");
+}
+
+void loweringt::check_index(
+  const Expression &selected,
+  int64_t index,
+  SourceLocation at) const
+{
+  const auto range = selected.type->getFixedRange();
+  if(index < range.lower() || index > range.upper())
+    gap(at, "constant out-of-range select");
+}
+
+std::string loweringt::spelling(const Expression &expr) const
+{
+  return syntax::SyntaxPrinter{}
+    .setIncludeTrivia(false)
+    .print(*expr.syntax)
+    .str();
+}
+
+exprt loweringt::expression(const Expression &e, bool as_lvalue) const
+{
+  const auto at = e.sourceRange.start();
+  if(const auto *ref = e.as_if<ValueExpressionBase>())
+  {
+    const auto found = identifiers.find(&ref->symbol);
+    if(found == identifiers.end())
+      gap(at, "reference " + std::string(ref->symbol.name));
+    return symbols.lookup_ref(found->second).symbol_expr();
+  }
+  auto t = type(*e.type, at);
+  if(
+    e.kind == ExpressionKind::IntegerLiteral ||
+    e.kind == ExpressionKind::UnbasedUnsizedIntegerLiteral)
+  {
+    const auto &value = e.kind == ExpressionKind::IntegerLiteral
+                          ? e.as<IntegerLiteral>().getValue()
+                          : e.as<UnbasedUnsizedIntegerLiteral>().getValue();
+    if(value.hasUnknown())
+      gap(at, "X/Z literal");
+    if(!e.syntax)
+      return literal(value, t, at);
+    auto text = spelling(e);
+    if(text.size() > 2 && text.front() == '\'')
+      text.insert(text.begin(), ' ');
+    auto result = convert_integral_literal(text);
+    if(result.id() == ID_verilog_unbased_unsized_literal)
+      result = to_verilog_unbased_unsized_literal_expr(result).with_context(
+        value.getBitWidth());
+    result.set("#verilog_value", text);
+    return result;
+  }
+  if(const auto *c = e.as_if<ConversionExpression>())
+  {
+    auto value = expression(c->operand(), as_lvalue);
+    return typecast_exprt::conditional_cast(std::move(value), t);
+  }
+  if(const auto *u = e.as_if<UnaryExpression>())
+  {
+    using U = UnaryOperator;
+    static const std::map<U, irep_idt> ids = {
+      {U::Minus, ID_unary_minus},
+      {U::BitwiseNot, ID_bitnot},
+      {U::BitwiseAnd, ID_reduction_and},
+      {U::BitwiseOr, ID_reduction_or},
+      {U::BitwiseXor, ID_reduction_xor},
+      {U::BitwiseNand, ID_reduction_nand},
+      {U::BitwiseNor, ID_reduction_nor},
+      {U::BitwiseXnor, ID_reduction_xnor}};
+    auto value = expression(u->operand());
+    if(u->op == U::Plus)
+      return value;
+    if(u->op == U::LogicalNot)
+      return node(ID_not, bool_typet{}, {boolean(std::move(value))});
+    if(u->op == U::BitwiseNot && value.type() == t)
+    {
+      const auto operand_type = value.type();
+      return node(
+        operand_type.id() == ID_bool ? ID_not : ID_bitnot,
+        operand_type,
+        {std::move(value)});
+    }
+    const auto id = ids.find(u->op);
+    if(id == ids.end())
+      gap(at, "unary operator " + std::string(toString(u->op)));
+    return node(id->second, std::move(t), {std::move(value)});
+  }
+  if(const auto *b = e.as_if<BinaryExpression>())
+  {
+    using B = BinaryOperator;
+    static const std::map<B, irep_idt> ids = {
+      {B::Add, ID_plus},
+      {B::Subtract, ID_minus},
+      {B::Multiply, ID_mult},
+      {B::Divide, ID_div},
+      {B::Mod, ID_mod},
+      {B::BinaryAnd, ID_bitand},
+      {B::BinaryOr, ID_bitor},
+      {B::BinaryXor, ID_bitxor},
+      {B::BinaryXnor, ID_bitxnor},
+      {B::Equality, ID_equal},
+      {B::Inequality, ID_notequal},
+      {B::CaseEquality, ID_verilog_case_equality},
+      {B::CaseInequality, ID_verilog_case_inequality},
+      {B::LessThan, ID_lt},
+      {B::LessThanEqual, ID_le},
+      {B::GreaterThan, ID_gt},
+      {B::GreaterThanEqual, ID_ge},
+      {B::LogicalAnd, ID_and},
+      {B::LogicalOr, ID_or},
+      {B::LogicalImplication, ID_verilog_implies},
+      {B::LogicalShiftLeft, ID_shl},
+      {B::ArithmeticShiftLeft, ID_shl},
+      {B::LogicalShiftRight, ID_lshr},
+      {B::ArithmeticShiftRight, ID_ashr}};
+    const auto found = ids.find(b->op);
+    if(found == ids.end())
+      gap(at, "binary operator " + std::string(toString(b->op)));
+    auto id = found->second;
+    auto lhs = expression(b->left());
+    auto rhs = expression(b->right());
+    if(id == ID_ashr && !b->left().type->isSigned())
+      id = ID_lshr;
+    if(id == ID_and || id == ID_or)
+    {
+      lhs = boolean(std::move(lhs));
+      rhs = boolean(std::move(rhs));
+      return node(id, bool_typet{}, {std::move(lhs), std::move(rhs)});
+    }
+    if(
+      id == ID_equal || id == ID_notequal || id == ID_lt || id == ID_le ||
+      id == ID_gt || id == ID_ge || id == ID_verilog_implies)
+      t = bool_typet{};
+    if(lhs.type().id() == ID_bool && rhs.type().id() == ID_bool)
+    {
+      const auto bitwise = id == ID_bitand   ? ID_and
+                           : id == ID_bitor  ? ID_or
+                           : id == ID_bitxor ? ID_xor
+                                             : irep_idt{};
+      if(!bitwise.empty())
+      {
+        const auto operand_type = lhs.type();
+        return node(bitwise, operand_type, {std::move(lhs), std::move(rhs)});
+      }
+    }
+    if(
+      lhs.type() == t &&
+      (id == ID_plus || id == ID_minus || id == ID_mult || id == ID_div ||
+       id == ID_mod || id == ID_bitand || id == ID_bitor || id == ID_bitxor ||
+       id == ID_bitxnor || id == ID_shl || id == ID_lshr || id == ID_ashr))
+      t = lhs.type();
+    return node(id, std::move(t), {std::move(lhs), std::move(rhs)});
+  }
+  if(const auto *c = e.as_if<ConditionalExpression>())
+  {
+    if(c->conditions.size() != 1 || c->conditions.front().pattern)
+      gap(at, "conditional pattern");
+    auto &condition = *c->conditions.front().expr;
+    // Do not inspect an unselected operand of a constant conditional.
+    if(const auto selected = integer_constant(condition))
+      return typecast_exprt::conditional_cast(
+        expression(*selected ? c->left() : c->right()), t);
+    auto result = if_exprt{
+      boolean(expression(condition)),
+      expression(c->left()),
+      expression(c->right())};
+    result.type() =
+      result.true_case().type() == t ? result.true_case().type() : t;
+    return result;
+  }
+  if(const auto *c = e.as_if<ConcatenationExpression>())
+  {
+    exprt::operandst parts;
+    for(const auto *operand : c->operands())
+      parts.push_back(expression(*operand, as_lvalue));
+    return node(
+      ID_concatenation,
+      unsignedbv_typet{e.type->getBitWidth()},
+      std::move(parts));
+  }
+  if(const auto *s = e.as_if<ElementSelectExpression>())
+  {
+    auto src = expression(s->value(), as_lvalue);
+    const auto index = integer_constant(s->selector());
+    if(!index)
+      gap(at, "nonconstant bit select");
+    const auto range = s->value().type->getFixedRange();
+    if(*index < range.lower() || *index > range.upper())
+    {
+      if(!current.unevaluated_branch || as_lvalue)
+        gap(at, "constant out-of-range select");
+      // Native type checking replaces the invalid read in a dead
+      // branch without issuing a diagnostic.
+      return s->value().type->isFourState()
+               ? exprt{constant_exprt{"x", verilog_unsignedbv_typet{1}}}
+               : exprt{false_exprt{}};
+    }
+    return node(
+      ID_verilog_bit_select,
+      bool_typet{},
+      {std::move(src), expression(s->selector())});
+  }
+  if(const auto *s = e.as_if<RangeSelectExpression>())
+  {
+    const auto kind = s->getSelectionKind();
+    const auto id = kind == RangeSelectionKind::Simple
+                      ? ID_verilog_non_indexed_part_select
+                    : kind == RangeSelectionKind::IndexedUp
+                      ? ID_verilog_indexed_part_select_plus
+                      : ID_verilog_indexed_part_select_minus;
+    auto src = expression(s->value(), as_lvalue);
+    const auto right = part_select_bound(s->right());
+    exprt left;
+    if(kind == RangeSelectionKind::Simple)
+    {
+      const auto bound = part_select_bound(s->left());
+      check_index(s->value(), bound, at);
+      check_index(s->value(), right, at);
+      left = from_integer(bound, integer_typet{});
+    }
+    else
+    {
+      const auto base = part_select_bound(s->left());
+      check_index(s->value(), base, at);
+      if(right <= 0)
+        gap(at, "nonpositive indexed part-select width");
+      const auto displacement = right - 1;
+      const auto range = s->value().type->getFixedRange();
+      if(
+        kind == RangeSelectionKind::IndexedUp
+          ? displacement > range.upper() - base
+          : displacement > base - range.lower())
+        gap(at, "constant out-of-range indexed part select");
+      left = expression(s->left());
+    }
+    auto result = unsignedbv_typet{e.type->getBitWidth()};
+    if(kind != RangeSelectionKind::Simple && s->value().type->isFourState())
+      result.set(ID_C_verilog_vector_type, ID_verilog_logic);
+    return node(
+      id,
+      std::move(result),
+      {std::move(src), std::move(left), from_integer(right, integer_typet{})});
+  }
+  gap(at, "expression " + std::string(toString(e.kind)));
+}
+
+exprt loweringt::assignment_value(const Expression &source, const typet &target)
+  const
+{
+  // A one-bit assignment takes the low bit. A Boolean expression in a
+  // condition instead tests whether any bit is set.
+  if(target.id() == ID_bool)
+  {
+    const auto *conversion = source.as_if<ConversionExpression>();
+    if(
+      conversion && conversion->isImplicit() &&
+      conversion->operand().type->getBitWidth() > 1)
+      return extractbit_exprt{
+        expression(conversion->operand()), from_integer(0, integer_typet{})};
+  }
+  auto rhs = expression(source);
+  // A context widens both self-determined operands of these Verilog
+  // operations. Keep the annotations of that assignment context.
+  if(
+    rhs.type() == target &&
+    (rhs.id() == ID_plus || rhs.id() == ID_minus || rhs.id() == ID_mult ||
+     rhs.id() == ID_div || rhs.id() == ID_mod))
+  {
+    const auto *binary = source.as_if<BinaryExpression>();
+    const auto is_widened = [&](const Expression &operand)
+    {
+      const auto *cast = operand.as_if<ConversionExpression>();
+      return cast && cast->conversionKind != ConversionKind::Explicit &&
+             cast->operand().type->getBitWidth() < source.type->getBitWidth();
+    };
+    if(binary && is_widened(binary->left()) && is_widened(binary->right()))
+    {
+      rhs.type() = target;
+      for(auto &operand : rhs.operands())
+        if(operand.id() == ID_typecast)
+          operand.type() = target;
+    }
+  }
+  if(rhs.id() == ID_typecast && rhs.type() == target)
+    rhs.type() = target;
+  return typecast_exprt::conditional_cast(rhs, target);
+}
+} // namespace slang_to_ebmc
