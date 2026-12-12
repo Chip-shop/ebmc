@@ -1,0 +1,7 @@
+CORE
+array-init-const2.btor2
+--bound 2
+^\[bad15\] : REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--

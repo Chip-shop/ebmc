@@ -1,0 +1,13 @@
+; the init's declared sort (bitvec 2) is not the state's array sort
+1 sort bitvec 1
+2 sort bitvec 2
+3 sort bitvec 4
+4 sort array 2 3
+5 zero 3
+6 state 4 mem
+7 init 2 6 5
+8 next 4 6 6
+9 input 2 idx
+10 read 3 6 9
+11 neq 1 10 5
+12 bad 11

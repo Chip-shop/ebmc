@@ -600,8 +600,39 @@ static transition_systemt build_transition_system(const btor2_modelt &model)
     if(node.tag == "init")
     {
       // init <sid> <state_nid> <value_nid>
+      const auto target = model.nodes.find(
+        node.args[0] > 0 ? static_cast<std::size_t>(node.args[0]) : 0);
+      if(
+        target == model.nodes.end() || target->second.tag != "state" ||
+        sort_to_type(target->second.sort_id, model) !=
+          sort_to_type(node.sort_id, model))
+        throw ebmc_errort{} << "BTOR2: init (node " << id
+                            << ") must name a state of its own sort";
       auto state_expr = node_to_expr(node.args[0], model, expr_map);
       auto value_expr = node_to_expr(node.args[1], model, expr_map);
+      // BTOR2: an array state may be initialized with a value of its
+      // element sort, which means the constant array
+      if(
+        state_expr.type().id() == ID_array &&
+        value_expr.type() == to_array_type(state_expr.type()).element_type())
+      {
+        const auto arg = node.args[1];
+        const std::string &tag =
+          model.nodes.at(static_cast<std::size_t>(arg < 0 ? -arg : arg)).tag;
+        if(
+          tag != "const" && tag != "constd" && tag != "consth" &&
+          tag != "zero" && tag != "one" && tag != "ones")
+        {
+          throw ebmc_errort{} << "BTOR2: init (node " << id
+                              << ") of an array needs a constant element";
+        }
+        value_expr =
+          array_of_exprt{value_expr, to_array_type(state_expr.type())};
+      }
+      if(value_expr.type() != state_expr.type())
+        throw ebmc_errort{} << "BTOR2: sort of init value does not match "
+                               "the state (node "
+                            << id << ")";
       init_exprs.push_back(equal_exprt{state_expr, value_expr});
     }
     else if(node.tag == "next")

@@ -1,0 +1,15 @@
+; an array state initialized with an array-sorted value stays accepted
+1 sort bitvec 2
+2 sort bitvec 4
+3 sort array 1 2
+4 sort bitvec 1
+5 state 3 a
+6 state 3 b
+7 init 3 6 5
+8 next 3 5 5
+9 next 3 6 6
+10 input 1 i
+11 read 2 5 10
+12 read 2 6 10
+13 neq 4 11 12
+14 bad 13

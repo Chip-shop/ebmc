@@ -1,0 +1,16 @@
+; the constant-array init does not hide later writes
+1 sort bitvec 1
+2 sort bitvec 2
+3 sort bitvec 4
+4 sort array 2 3
+5 const 3 0000
+6 state 4 mem
+7 init 4 6 5
+8 input 2 i
+9 const 3 0001
+10 write 4 6 8 9
+11 next 4 6 10
+12 input 2 j
+13 read 3 6 12
+14 neq 1 13 5
+15 bad 14

@@ -1,0 +1,7 @@
+; a scalar init whose declared sort is an equal sort with another id stays accepted
+1 sort bitvec 1
+2 sort bitvec 1
+3 zero 1
+4 state 1 s
+5 init 2 4 3
+6 bad 4

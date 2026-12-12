@@ -1,0 +1,7 @@
+CORE
+array-init-sort-mismatch.btor2
+--bound 1
+^error: BTOR2: sort of init value does not match the state \(node 7\)$
+^EXIT=6$
+^SIGNAL=0$
+--
