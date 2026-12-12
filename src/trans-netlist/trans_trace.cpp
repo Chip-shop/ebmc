@@ -811,12 +811,7 @@ void show_trans_trace_vcd(
 
   if(trace.total_extension)
     out << "$comment finite witness with proved total extension $end\n";
-  if(trace.finite_prefix)
-    out << "$comment finite witness under AIGER/BTOR2 finite safety "
-           "semantics $end\n";
-  if(
-    state.assignments.empty() &&
-    (trace.loop_start || trace.total_extension || trace.finite_prefix))
+  if(state.assignments.empty() && (trace.loop_start || trace.total_extension))
   {
     out << "$scope module ebmc $end\n$var wire 1 ! property_failed $end\n"
            "$upscope $end\n$enddefinitions $end\n";

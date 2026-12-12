@@ -401,8 +401,6 @@ const char *certificate_name(resident_propertyt::certificatet certificate)
     return "TOTAL_PREFIX";
   case certificatet::TOTAL_BDD:
     return "TOTAL_BDD";
-  case certificatet::FINITE_PREFIX:
-    return "FINITE_PREFIX";
   }
   UNREACHABLE;
 }

@@ -1206,26 +1206,28 @@ void certify_property_witnesses(
           std::ref(total_value));
         if(!total_transition(original_system, reduced.trans, total_value))
         {
-          if(!finite_prefix_eligible(original_system, p))
-          {
-            need_witness = true;
-            continue;
-          }
-          // AIGER 1.9 (Sec. 3) and BTOR2 (CAV 2018, Sec. 2): a finite
-          // initialized path on which every invariant constraint holds up to
-          // and including the bad state is a counterexample; no infinite
-          // extension is needed. unwind() asserts INIT at frame 0, INVAR in
-          // every frame 0..depth and TRANS between them, on the full original
-          // model. First replay the engine's own trace with its values pinned,
-          // then search at the same depth.
-          // the engine's trace, or new IC3's untrusted cube chain
-          const auto *engine_trace = p.witness_trace     ? &*p.witness_trace
-                                     : engine_cube_trace ? &*engine_cube_trace
-                                                         : nullptr;
-          if(!bad && engine_trace)
-            bad = engine_trace->get_min_failing_timeframe();
+          need_witness = true;
+          continue;
+        }
+        // A COI witness is a projection. Establish a reachable full-model
+        // bad prefix before relying on totality; do the same for traceless IC3.
+        std::optional<std::size_t> searched;
+        if(
+          cmdline.isset("coi") || cmdline.isset("coi-seed") || !bad ||
+          (!bmc_bound && !invariant(p.normalized_expr)))
+        {
+          // new IC3's cube chain gives the depth and the latch values to try
+          const auto *chain =
+            !bad && engine_cube_trace ? &*engine_cube_trace : nullptr;
+          const auto chain_bad = chain ? chain->get_min_failing_timeframe()
+                                       : std::optional<std::size_t>{};
           const auto depth =
-            bad.value_or(p.witness_depth_hint.value_or(*budget));
+            chain_bad
+              ? *chain_bad
+              : bmc_bound.value_or(std::min(
+                  *budget,
+                  bad.value_or(p.witness_depth_hint.value_or(*budget))));
+          searched = depth;
           const namespacet ns{original_system.symbol_table};
           const auto prefix = [&](const trans_tracet *pinned)
           {
@@ -1259,8 +1261,8 @@ void certify_property_witnesses(
                       a.rhs});
                   }
             }
-            auto handles =
-              ::property(p.normalized_expr, true, messages, depth + 1);
+            auto handles = ::property(
+              p.normalized_expr, !p.is_exists_path(), messages, depth + 1);
             for(auto &h : handles)
               h = solver.handle(h);
             solver.set_to_false(conjunction(handles));
@@ -1282,11 +1284,10 @@ void certify_property_witnesses(
               solver_out_of_memory(solver);
             return std::make_tuple(verdict, std::move(trace), out_of_memory);
           };
-          const char *how = "replayed engine trace";
           auto verdict = decision_proceduret::resultt::D_ERROR;
           std::optional<trans_tracet> trace;
           bool out_of_memory = false;
-          // under the address-space cap and catch of the lasso search below
+          // under the address-space cap and catch of the lasso search
           const auto memory_budget = witness_memory_budget(cmdline);
           const char *memory_tag = nullptr;
           bool capped = false;
@@ -1300,20 +1301,17 @@ void certify_property_witnesses(
               memory_tag = "lasso-memory-unavailable";
             else
             {
-              std::tie(verdict, trace, out_of_memory) = prefix(engine_trace);
+              std::tie(verdict, trace, out_of_memory) = prefix(chain);
               if(
-                engine_trace &&
+                chain &&
                 verdict == decision_proceduret::resultt::D_UNSATISFIABLE)
               {
                 messaget{messages}.status()
                   << p.name << ": the engine trace does not replay on the "
                   << "full model; searching at depth " << depth
                   << messaget::eom;
-                how = "search";
                 std::tie(verdict, trace, out_of_memory) = prefix(nullptr);
               }
-              else if(!engine_trace)
-                how = "search";
             }
           }
           catch(const std::bad_alloc &)
@@ -1327,83 +1325,23 @@ void certify_property_witnesses(
           {
             memory_tag = "lasso-size-exceeded";
           }
-          p.witness_trace.reset();
           if(memory_tag)
           {
+            p.witness_trace.reset();
             p.inconclusive();
             report_inconclusive(p.name, memory_tag, messages);
             continue;
           }
           if(verdict == decision_proceduret::resultt::D_ERROR)
           {
+            p.witness_trace.reset();
             if(out_of_memory)
               p.inconclusive();
             else
               p.failure("solver error checking full-model prefix");
             continue;
           }
-          if(!trace)
-          {
-            messaget{messages}.status()
-              << p.name << ": no full-model bad prefix was established within "
-              << depth << " transitions" << messaget::eom;
-            report_inconclusive(p.name, "no-full-model-prefix", messages);
-            p.inconclusive();
-            continue;
-          }
           p.witness_trace = std::move(trace);
-          p.witness_trace->loop_start.reset();
-          p.witness_trace->finite_prefix = true;
-          p.witness_certificate = certificate::FINITE_PREFIX;
-          messaget{messages}.status()
-            << p.name << ": finite bad frame "
-            << p.witness_trace->get_min_failing_timeframe().value_or(depth)
-            << " certified on the full model (" << how
-            << "; AIGER/BTOR2 finite safety semantics)" << messaget::eom;
-          continue;
-        }
-        // A COI witness is a projection. Establish a reachable full-model
-        // bad prefix before relying on totality; do the same for traceless IC3.
-        std::optional<std::size_t> searched;
-        if(
-          cmdline.isset("coi") || cmdline.isset("coi-seed") || !bad ||
-          (!bmc_bound && !invariant(p.normalized_expr)))
-        {
-          const auto depth = bmc_bound.value_or(std::min(
-            *budget, bad.value_or(p.witness_depth_hint.value_or(*budget))));
-          searched = depth;
-          const namespacet ns{original_system.symbol_table};
-          auto backend = ebmc_solver_factory(solver_options)(ns, messages);
-          auto &solver = backend.decision_procedure();
-          unwind(original_system.trans_expr, messages, solver, depth + 1, ns);
-          auto handles = ::property(
-            p.normalized_expr, !p.is_exists_path(), messages, depth + 1);
-          for(auto &h : handles)
-            h = solver.handle(h);
-          solver.set_to_false(conjunction(handles));
-          decision_proceduret::resultt verdict;
-          {
-            solver_child_limitt child_limit;
-            verdict = solver();
-          }
-          if(verdict == decision_proceduret::resultt::D_ERROR)
-          {
-            p.witness_trace.reset();
-            if(solver_out_of_memory(solver))
-              p.inconclusive();
-            else
-              p.failure("solver error checking full-model prefix");
-            continue;
-          }
-          if(verdict == decision_proceduret::resultt::D_SATISFIABLE)
-            p.witness_trace = compute_trans_trace(
-              handles,
-              solver,
-              depth + 1,
-              ns,
-              original_system.main_symbol->name);
-          else
-            p.witness_trace.reset();
           bad = p.witness_trace ? p.witness_trace->get_min_failing_timeframe()
                                 : std::optional<std::size_t>{};
         }

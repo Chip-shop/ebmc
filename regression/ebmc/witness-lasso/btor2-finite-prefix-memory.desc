@@ -1,7 +1,7 @@
 CORE
 btor2-finite-prefix-memory.btor2
 --new-ic3 --witness-lasso-memory 1
-^deep: witness-certification: inconclusive reason=no-full-model-prefix$
+^deep: witness-certification: inconclusive reason=lasso-memory-unavailable$
 ^\[deep\] : INCONCLUSIVE$
 ^\[never\] : PROVED$
 ^EXIT=10$
@@ -9,4 +9,4 @@ btor2-finite-prefix-memory.btor2
 --
 finite bad frame
 --
-The constraints are folded, so the totality search runs; it stops at the witness budget before any memory cap matters.
+The replay of new IC3's cube chain runs under the witness memory cap.

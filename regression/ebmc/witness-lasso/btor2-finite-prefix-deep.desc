@@ -1,11 +1,11 @@
 CORE
 btor2-finite-prefix-deep.btor2
 --new-ic3
-^deep: no full-model bad prefix was established within 48 transitions$
-^\[deep\] : INCONCLUSIVE$
+^deep: finite bad frame 60 has an infinite extension by totality$
+^\[deep\] : REFUTED$
 ^EXIT=10$
 ^SIGNAL=0$
 --
-REFUTED
+does not replay
 --
-The bad frame 60 lies beyond the witness budget of the totality search; the next commit replays new IC3's cube chain.
+The search runs at the depth of new IC3's cube chain, beyond the witness budget of 48.

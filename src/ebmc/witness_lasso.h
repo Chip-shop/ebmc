@@ -31,8 +31,8 @@ using witness_lasso_observert =
   std::function<void(const witness_lasso_viewt &)>;
 
 /// Validate the policy before any unwinding (and for direct library callers).
-/// An AIGER/BTOR2 bad-state property, as written: a refutation may be
-/// certified by a finite prefix (AIGER 1.9 Sec. 3; BTOR2, CAV 2018, Sec. 2).
+/// An AIGER/BTOR2 bad-state property, as written: new IC3 keeps the cube
+/// chain of its refutation for the certification.
 bool finite_prefix_eligible(
   const transition_systemt &,
   const ebmc_propertiest::propertyt &);
