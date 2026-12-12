@@ -1,0 +1,14 @@
+; an array state initialized with a negated constant element is the constant array
+1 sort bitvec 2
+2 sort bitvec 4
+3 sort array 1 2
+4 sort bitvec 1
+5 zero 2
+6 state 3 mem
+7 init 3 6 -5
+8 next 3 6 6
+9 input 1 i
+10 read 2 6 9
+11 ones 2
+12 neq 4 10 11
+13 bad 12

@@ -1,0 +1,7 @@
+CORE
+array-init-input-target1.btor2
+--bound 1
+^error: BTOR2: init \(node 7\) must name a state of its own sort$
+^EXIT=6$
+^SIGNAL=0$
+--

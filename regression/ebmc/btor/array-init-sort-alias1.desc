@@ -1,0 +1,9 @@
+CORE
+array-init-sort-alias1.btor2
+--bound 0
+^\[.*\] .*: PROVED up to bound 0$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+Only the init is checked: the state has no next, so it is free from frame 1.

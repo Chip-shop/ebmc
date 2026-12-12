@@ -1,0 +1,7 @@
+CORE
+array-init-negated-const1.btor2
+--bound 2
+^\[.*\] .*: PROVED up to bound 2$
+^EXIT=0$
+^SIGNAL=0$
+--

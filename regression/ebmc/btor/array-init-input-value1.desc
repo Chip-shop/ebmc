@@ -1,0 +1,7 @@
+CORE
+array-init-input-value1.btor2
+--bound 1
+^error: BTOR2: init \(node 7\) of an array needs a constant element$
+^EXIT=6$
+^SIGNAL=0$
+--
