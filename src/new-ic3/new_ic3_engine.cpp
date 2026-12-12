@@ -108,6 +108,8 @@ static netlistt make_ic3_netlist(
       property_map.emplace(property.identifier, property.normalized_expr);
     }
   }
+  if(!transition_system.ic3_state_hint.is_true())
+    seeds.push_back(transition_system.ic3_state_hint);
 
   auto &symbols = transition_system.symbol_table;
   const auto &module = transition_system.main_symbol->name;
@@ -362,6 +364,18 @@ property_checker_resultt new_ic3_engine(
         message_handler);
       netlist.constraints.push_back(assumption_lit);
     }
+  }
+
+  // every counterexample state satisfies the hint, so IC3 may assume it
+  if(!transition_system.ic3_state_hint.is_true())
+  {
+    aig_prop_constraintt aig_prop(netlist, message_handler);
+    netlist.constraints.push_back(instantiate_convert(
+      aig_prop,
+      netlist.var_map,
+      transition_system.ic3_state_hint,
+      ns,
+      message_handler));
   }
 
   for(auto &property : properties.properties)

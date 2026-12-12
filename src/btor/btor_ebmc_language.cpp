@@ -667,6 +667,7 @@ static transition_systemt build_transition_system(const btor2_modelt &model)
       held = now.symbol_expr();
       invar_exprs.push_back(
         equal_exprt{held, and_exprt{ok_expr, conjunction(constraints)}});
+      result.ic3_state_hint = held;
     }
   }
   const auto guarded = [](exprt e, const exprt &guard)

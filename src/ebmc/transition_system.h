@@ -41,6 +41,9 @@ public:
   /// Sec. 2). No infinite extension is required.
   bool finite_safety_semantics = false;
 
+  // true in every state of every counterexample; not in INVAR, read by new IC3
+  exprt ic3_state_hint = true_exprt{};
+
   // A complete Spot automaton always has a successor for every letter from
   // every automaton state reachable from its designated initial states.
   // Keep the actual factors so a transformed relation can't inherit the proof.
