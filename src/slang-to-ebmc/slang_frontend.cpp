@@ -28,7 +28,6 @@
 #include <algorithm>
 #include <filesystem>
 #include <map>
-#include <set>
 
 namespace
 {
@@ -90,7 +89,6 @@ class loweringt
     const syntax::SyntaxNode *last_declaration = nullptr;
     verilog_module_exprt items;
     const Symbol *clock = nullptr;
-    std::set<irep_idt> initialized_port_declarations;
     size_t assertion_counter = 0;
     bool unevaluated_branch = false;
   } current;
@@ -562,18 +560,16 @@ class loweringt
         gap(at, "port " + std::string(port->name));
       if(port->getInitializer())
         gap(at, "port declaration initializer");
-      if(!port->isAnsiPort && s.getInitializer())
-      {
-        if(
-          port->direction != ArgumentDirection::Out ||
-          result.type.id() != ID_bool ||
-          result.type.get(ID_C_verilog_vector_type) != ID_reg ||
-          !plain_nonansi_output(port->name))
-          gap(at, "initializer on a port redeclaration");
-        // A scalar output declaration already establishes the native type.
-        // The separate reg declaration supplies lvalue status and the value.
+      // A separate scalar reg declaration supplies the driver and optional
+      // initializer. Its output declaration already established the type.
+      if(
+        !port->isAnsiPort && port->direction == ArgumentDirection::Out &&
+        result.type.id() == ID_bool &&
+        result.type.get(ID_C_verilog_vector_type) == ID_reg &&
+        plain_nonansi_output(port->name))
         result.type.remove(ID_C_verilog_vector_type);
-      }
+      else if(!port->isAnsiPort && s.getInitializer())
+        gap(at, "initializer on a port redeclaration");
       result.is_input = port->direction == ArgumentDirection::In;
       result.is_output = !result.is_input;
       result.is_lvalue &= result.is_output;
@@ -1067,25 +1063,27 @@ class loweringt
 
   void declaration_item(const ValueSymbol &s)
   {
-    const auto *initializer = s.getInitializer();
     const auto &symbol = symbols.lookup_ref(identifiers.at(&s));
     const auto *net = s.as_if<NetSymbol>();
-    if(
-      !s.getSyntax() || (net && net->isImplicit) || symbol.is_input ||
-      symbol.is_output)
-    {
-      if(
-        initializer &&
-        !current.initialized_port_declarations.count(symbol.name))
-        gap(s.location, "initializer on a port redeclaration");
+    if(!s.getSyntax() || (net && net->isImplicit))
       return;
-    }
+
+    const auto *parent = s.getSyntax()->parent.get();
+    const bool port = symbol.is_input || symbol.is_output;
+    // Slang merges a non-ANSI port and its redeclaration into one symbol.
+    // Emit the redeclaration here, in source order with its local siblings.
+    if(
+      port &&
+      (!parent || (parent->kind != syntax::SyntaxKind::DataDeclaration &&
+                   parent->kind != syntax::SyntaxKind::NetDeclaration)))
+      return;
     declaration(
       symbol,
       symbol.is_lvalue ? ID_reg : ID_wire,
-      initializer,
-      s.getSyntax()->parent,
-      s.getDeclaredType()->getTypeSyntax());
+      s.getInitializer(),
+      parent,
+      s.getDeclaredType()->getTypeSyntax(),
+      port);
   }
 
   void nonansi_port_declarations(const syntax::ModuleDeclarationSyntax &module)
@@ -1095,71 +1093,29 @@ class loweringt
       module.header->ports->kind != syntax::SyntaxKind::NonAnsiPortList)
       return;
 
-    const auto port_declaration = [&](
-                                    const auto &declarators,
-                                    bool direction,
-                                    const syntax::DataTypeSyntax *written,
-                                    bool wire_port = false)
-    {
-      for(const auto *decl : declarators)
-      {
-        const auto identifier =
-          current.prefix + std::string(decl->name.valueText());
-        const auto *symbol = symbols.lookup(identifier);
-        if(symbol && (symbol->is_input || symbol->is_output))
-        {
-          const Expression *initializer = nullptr;
-          if(!direction && decl->initializer)
-          {
-            const Symbol *declared =
-              current.scope->find(decl->name.valueText());
-            if(
-              !declared || (declared->kind != SymbolKind::Variable &&
-                            declared->kind != SymbolKind::Net))
-              gap(decl->sourceRange().start(), "unbound port redeclaration");
-            initializer = declared->as<ValueSymbol>().getInitializer();
-            if(
-              !symbol->is_output || declared->getSyntax() != decl ||
-              !initializer ||
-              !current.initialized_port_declarations.insert(symbol->name)
-                 .second)
-              gap(
-                decl->sourceRange().start(),
-                "initializer on a port redeclaration");
-          }
-          declaration(
-            *symbol,
-            direction ? (symbol->is_input ? ID_input : ID_output)
-                      : (symbol->is_lvalue ? ID_reg : ID_wire),
-            initializer,
-            decl->parent,
-            written,
-            !direction,
-            wire_port);
-        }
-      }
-    };
     for(const auto *member : module.members)
     {
-      if(const auto *port = member->as_if<syntax::PortDeclarationSyntax>())
+      const auto *port = member->as_if<syntax::PortDeclarationSyntax>();
+      if(!port)
+        continue;
+      const auto *net = port->header->as_if<syntax::NetPortHeaderSyntax>();
+      const auto *var = port->header->as_if<syntax::VariablePortHeaderSyntax>();
+      if(!net && !var)
+        gap(port->sourceRange().start(), "non-ANSI port header");
+      for(const auto *decl : port->declarators)
       {
-        if(const auto *net = port->header->as_if<syntax::NetPortHeaderSyntax>())
-          port_declaration(
-            port->declarators,
-            true,
-            net->dataType.get(),
-            net->netType.kind == parsing::TokenKind::WireKeyword);
-        else if(
-          const auto *var =
-            port->header->as_if<syntax::VariablePortHeaderSyntax>())
-          port_declaration(port->declarators, true, var->dataType.get());
-        else
-          gap(port->sourceRange().start(), "non-ANSI port header");
+        const auto *symbol =
+          symbols.lookup(current.prefix + std::string(decl->name.valueText()));
+        if(symbol && (symbol->is_input || symbol->is_output))
+          declaration(
+            *symbol,
+            symbol->is_input ? ID_input : ID_output,
+            nullptr,
+            port,
+            net ? net->dataType.get() : var->dataType.get(),
+            false,
+            net && net->netType.kind == parsing::TokenKind::WireKeyword);
       }
-      else if(const auto *net = member->as_if<syntax::NetDeclarationSyntax>())
-        port_declaration(net->declarators, false, net->type.get());
-      else if(const auto *var = member->as_if<syntax::DataDeclarationSyntax>())
-        port_declaration(var->declarators, false, var->type.get());
     }
   }
 
@@ -1397,8 +1353,6 @@ class loweringt
     std::map<const syntax::SyntaxNode *, std::size_t> groups;
     if(current.module_source)
       nonansi_port_declarations(*current.module_source);
-    // The prepass can leave a redeclared output as the last group even
-    // when an instance precedes its local sibling in the member walk.
     current.last_declaration = nullptr;
     for(const auto &s : current.scope->members())
     {
