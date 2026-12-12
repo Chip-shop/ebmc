@@ -1,0 +1,6 @@
+CORE
+guard.sv
+--frontend slang-strict --top attr_definition --show-symbol-table
+slang frontend: attributes on marked not supported
+^EXIT=2$
+^SIGNAL=0$

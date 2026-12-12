@@ -1,12 +1,14 @@
 #include "slang_frontend.h"
 
 #include <util/arith_tools.h>
+#include <util/bitvector_expr.h>
 #include <util/cmdline.h>
 #include <util/mathematical_types.h>
 #include <util/message.h>
 
 #include <ebmc/ebmc_error.h>
 #include <slang/analysis/AnalysisManager.h>
+#include <slang/ast/ASTContext.h>
 #include <slang/ast/ASTVisitor.h>
 #include <slang/ast/EvalContext.h>
 #include <slang/ast/types/NetType.h>
@@ -23,9 +25,9 @@
 #include <verilog/verilog_typecheck_base.h>
 #include <verilog/verilog_types.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <map>
-#include <set>
 
 namespace
 {
@@ -75,17 +77,22 @@ class loweringt
   messaget message;
   const bool strict;
   const irep_idt root = verilog_module_symbol(verilog_root_module_name());
-  std::string prefix;
   std::map<const Symbol *, irep_idt> identifiers;
   std::map<const syntax::SyntaxNode *, irep_idt> block_ids;
-  std::set<irep_idt> initialized_port_declarations;
-  const Symbol *clock = nullptr;
-  const InstanceBodySymbol *scope = nullptr;
-  const syntax::ModuleDeclarationSyntax *module_source = nullptr;
-  size_t assertion_counter = 0;
-  bool unevaluated_branch = false;
   symbol_tablet symbols;
-  verilog_module_exprt items;
+
+  struct module_contextt
+  {
+    std::string prefix;
+    const InstanceBodySymbol *scope = nullptr;
+    const syntax::ModuleDeclarationSyntax *module_source = nullptr;
+    const syntax::SyntaxNode *last_declaration = nullptr;
+    verilog_module_exprt items;
+    const Symbol *clock = nullptr;
+    size_t assertion_counter = 0;
+    bool unevaluated_branch = false;
+  } current;
+
   std::vector<lowering_gapt> property_gaps;
 
   [[noreturn]] void gap(SourceLocation at, std::string what) const
@@ -182,7 +189,7 @@ class loweringt
 
   symbolt named_symbol(irep_idt base, const typet &t, SourceLocation at) const
   {
-    symbolt symbol{prefix + id2string(base), t, ID_Verilog};
+    symbolt symbol{current.prefix + id2string(base), t, ID_Verilog};
     symbol.module = root;
     symbol.base_name = base;
     symbol.pretty_name = strip_verilog_root_prefix(symbol.name);
@@ -208,7 +215,7 @@ class loweringt
 
   std::optional<int64_t> integer_constant(const Expression &e) const
   {
-    EvalContext context(*scope);
+    EvalContext context(*current.scope);
     const auto value = e.eval(context);
     return value.isInteger() ? value.integer().as<int64_t>() : std::nullopt;
   }
@@ -239,7 +246,7 @@ class loweringt
   exprt expression(const Expression &e, bool as_lvalue = false) const
   {
     const auto at = e.sourceRange.start();
-    if(const auto *ref = e.as_if<NamedValueExpression>())
+    if(const auto *ref = e.as_if<ValueExpressionBase>())
     {
       const auto found = identifiers.find(&ref->symbol);
       if(found == identifiers.end())
@@ -405,7 +412,7 @@ class loweringt
       const auto range = s->value().type->getFixedRange();
       if(*index < range.lower() || *index > range.upper())
       {
-        if(!unevaluated_branch || as_lvalue)
+        if(!current.unevaluated_branch || as_lvalue)
           gap(at, "constant out-of-range select");
         // Native type checking replaces the invalid read in a dead
         // branch without issuing a diagnostic.
@@ -466,6 +473,17 @@ class loweringt
 
   exprt assignment_value(const Expression &source, const typet &target) const
   {
+    // A one-bit assignment takes the low bit. A Boolean expression in a
+    // condition instead tests whether any bit is set.
+    if(target.id() == ID_bool)
+    {
+      const auto *conversion = source.as_if<ConversionExpression>();
+      if(
+        conversion && conversion->isImplicit() &&
+        conversion->operand().type->getBitWidth() > 1)
+        return extractbit_exprt{
+          expression(conversion->operand()), from_integer(0, integer_typet{})};
+    }
     auto rhs = expression(source);
     // A context widens both self-determined operands of these Verilog
     // operations. Keep the annotations of that assignment context.
@@ -496,9 +514,9 @@ class loweringt
 
   bool plain_nonansi_output(std::string_view name) const
   {
-    if(!module_source)
+    if(!current.module_source)
       return false;
-    for(const auto *member : module_source->members)
+    for(const auto *member : current.module_source->members)
       if(const auto *port = member->as_if<syntax::PortDeclarationSyntax>())
         for(const auto *declarator : port->declarators)
           if(declarator->name.valueText() == name)
@@ -542,18 +560,16 @@ class loweringt
         gap(at, "port " + std::string(port->name));
       if(port->getInitializer())
         gap(at, "port declaration initializer");
-      if(!port->isAnsiPort && s.getInitializer())
-      {
-        if(
-          port->direction != ArgumentDirection::Out ||
-          result.type.id() != ID_bool ||
-          result.type.get(ID_C_verilog_vector_type) != ID_reg ||
-          !plain_nonansi_output(port->name))
-          gap(at, "initializer on a port redeclaration");
-        // A scalar output declaration already establishes the native type.
-        // The separate reg declaration supplies lvalue status and the value.
+      // A separate scalar reg declaration supplies the driver and optional
+      // initializer. Its output declaration already established the type.
+      if(
+        !port->isAnsiPort && port->direction == ArgumentDirection::Out &&
+        result.type.id() == ID_bool &&
+        result.type.get(ID_C_verilog_vector_type) == ID_reg &&
+        plain_nonansi_output(port->name))
         result.type.remove(ID_C_verilog_vector_type);
-      }
+      else if(!port->isAnsiPort && s.getInitializer())
+        gap(at, "initializer on a port redeclaration");
       result.is_input = port->direction == ArgumentDirection::In;
       result.is_output = !result.is_input;
       result.is_lvalue &= result.is_output;
@@ -580,6 +596,18 @@ class loweringt
       }
       if(init && init->kind == ExpressionKind::IntegerLiteral && init->syntax)
         result.value.set("#verilog_value", spelling(*init));
+      else if(init && init->as_if<ValueExpressionBase>())
+      {
+        const auto *parameter = &init->as<ValueExpressionBase>().symbol;
+        if(const auto found = identifiers.find(parameter);
+           found != identifiers.end())
+        {
+          const auto &original = symbols.lookup_ref(found->second);
+          if(original.is_macro && !original.value.get("#verilog_value").empty())
+            result.value.set(
+              "#verilog_value", original.value.get("#verilog_value"));
+        }
+      }
     }
     identifiers.emplace(&s, result.name);
     add(std::move(result));
@@ -595,7 +623,8 @@ class loweringt
         ? "cover"
         : "assert";
     if(label.empty())
-      label = std::string(base) + "." + std::to_string(++assertion_counter);
+      label =
+        std::string(base) + "." + std::to_string(++current.assertion_counter);
     auto symbol = named_symbol(label, bool_typet{}, at);
     symbol.is_property = true;
     return symbol;
@@ -727,10 +756,10 @@ class loweringt
       const auto constant = integer_constant(test);
       const auto branch = [&](const Statement &body, bool selected)
       {
-        const bool saved = unevaluated_branch;
-        unevaluated_branch |= !selected;
+        const bool saved = current.unevaluated_branch;
+        current.unevaluated_branch |= !selected;
         auto result = statement(body);
-        unevaluated_branch = saved;
+        current.unevaluated_branch = saved;
         return result;
       };
 
@@ -815,7 +844,8 @@ class loweringt
     if(
       !event || event->edge != EdgeKind::PosEdge || event->iffCondition ||
       !signal || signal->kind == SymbolKind::Parameter ||
-      event->expr.type->getBitWidth() != 1 || (clock && clock != signal))
+      event->expr.type->getBitWidth() != 1 ||
+      (current.clock && current.clock != signal))
       gap(timing.sourceRange.start(), "non-single-clock posedge");
     return *event;
   }
@@ -864,7 +894,7 @@ class loweringt
     auto symbol = new_property(a.assertionKind, label, at);
     try
     {
-      if(compilation.getDefaultDisable(*scope))
+      if(compilation.getDefaultDisable(*current.scope))
         gap(at, "default disable iff");
       const auto *timing = a.propertySpec.as_if<ClockingAssertionExpr>();
       const auto *body =
@@ -881,8 +911,8 @@ class loweringt
       if(!label.empty())
         item.set(ID_base_name, label);
       item.add_source_location() = symbol.location;
-      items.module_items().push_back(std::move(item));
-      clock = event.expr.getSymbolReference();
+      current.items.module_items().push_back(std::move(item));
+      current.clock = event.expr.getSymbolReference();
     }
     catch(const lowering_gapt &e)
     {
@@ -928,7 +958,7 @@ class loweringt
       if(ff)
       {
         const auto &event = posedge(timed->timing);
-        clock = event.expr.getSymbolReference();
+        current.clock = event.expr.getSymbolReference();
         auto edge = node(ID_posedge, bool_typet{}, {expression(event.expr)});
         guard = node(ID_verilog_event, bool_typet{}, {std::move(edge)});
       }
@@ -941,13 +971,66 @@ class loweringt
     else
       item.operands().push_back(statement(*body));
     item.add_source_location() = location(sources, at);
-    items.module_items().push_back(std::move(item));
+    current.items.module_items().push_back(std::move(item));
+  }
+
+  // Native keeps the written declaration type alongside the fully typed
+  // declarator. Keep literal packed bounds as written, not as a new width.
+  static std::optional<typet> declaration_type(
+    const syntax::DataTypeSyntax *written,
+    bool wire_port = false)
+  {
+    if(!written)
+      return {};
+    const auto *integer = written->as_if<syntax::IntegerTypeSyntax>();
+    const auto *implicit = written->as_if<syntax::ImplicitTypeSyntax>();
+    if(
+      (!integer && !implicit) ||
+      (integer ? integer->signing : implicit->signing))
+      return {};
+    using K = syntax::SyntaxKind;
+    if(
+      integer && written->kind != K::RegType && written->kind != K::LogicType &&
+      written->kind != K::BitType)
+      return {};
+    typet raw{
+      implicit                      ? (wire_port ? ID_wire : ID_nil)
+      : written->kind == K::RegType ? ID_reg
+      : written->kind == K::BitType ? ID_verilog_bit
+                                    : ID_verilog_logic};
+    const auto &dimensions =
+      integer ? integer->dimensions : implicit->dimensions;
+    if(dimensions.empty())
+      return raw;
+    if(dimensions.size() != 1 || !dimensions[0]->specifier)
+      return {};
+    const auto *range =
+      dimensions[0]->specifier->as_if<syntax::RangeDimensionSpecifierSyntax>();
+    if(!range || range->selector->kind != K::SimpleRangeSelect)
+      return {};
+    const auto &bounds = range->selector->as<syntax::RangeSelectSyntax>();
+    exprt values;
+    for(const auto *bound : {bounds.left.get(), bounds.right.get()})
+    {
+      if(bound->kind != K::IntegerLiteralExpression)
+        return {};
+      exprt number{ID_constant};
+      number.set(ID_value, std::string(bound->getFirstToken().rawText()));
+      values.add_to_operands(std::move(number));
+    }
+    typet packed{ID_verilog_packed_array, std::move(raw)};
+    packed.add(ID_range) = std::move(values);
+    return packed;
   }
 
   void declaration(
     const symbolt &symbol,
     const irep_idt &kind,
-    const Expression *initializer = nullptr)
+    const Expression *initializer,
+    const syntax::SyntaxNode *parent,
+    const syntax::DataTypeSyntax *written,
+    bool redeclared = false,
+    bool wire_port = false)
   {
     verilog_declt decl;
     decl.set_class(kind);
@@ -959,24 +1042,48 @@ class loweringt
     if(initializer)
       declarator.value() = assignment_value(*initializer, symbol.type);
     declarator.add_source_location() = symbol.location;
+    if(auto raw = declaration_type(written, wire_port))
+    {
+      decl.type() = std::move(*raw);
+      auto scope = std::string(current.scope->getDefinition().name) + ".";
+      if(redeclared)
+        scope += id2string(symbol.base_name);
+      declarator.set(ID_scope, scope);
+    }
+    if(parent && current.last_declaration == parent)
+    {
+      auto &previous = to_verilog_decl(current.items.module_items().back());
+      previous.declarators().push_back(std::move(declarator));
+      return;
+    }
+    current.last_declaration = parent;
     decl.declarators().push_back(std::move(declarator));
-    items.module_items().push_back(std::move(decl));
+    current.items.module_items().push_back(std::move(decl));
   }
 
   void declaration_item(const ValueSymbol &s)
   {
-    const auto *initializer = s.getInitializer();
     const auto &symbol = symbols.lookup_ref(identifiers.at(&s));
     const auto *net = s.as_if<NetSymbol>();
-    if(
-      !s.getSyntax() || (net && net->isImplicit) || symbol.is_input ||
-      symbol.is_output)
-    {
-      if(initializer && !initialized_port_declarations.count(symbol.name))
-        gap(s.location, "initializer on a port redeclaration");
+    if(!s.getSyntax() || (net && net->isImplicit))
       return;
-    }
-    declaration(symbol, symbol.is_lvalue ? ID_reg : ID_wire, initializer);
+
+    const auto *parent = s.getSyntax()->parent.get();
+    const bool port = symbol.is_input || symbol.is_output;
+    // Slang merges a non-ANSI port and its redeclaration into one symbol.
+    // Emit the redeclaration here, in source order with its local siblings.
+    if(
+      port &&
+      (!parent || (parent->kind != syntax::SyntaxKind::DataDeclaration &&
+                   parent->kind != syntax::SyntaxKind::NetDeclaration)))
+      return;
+    declaration(
+      symbol,
+      symbol.is_lvalue ? ID_reg : ID_wire,
+      s.getInitializer(),
+      parent,
+      s.getDeclaredType()->getTypeSyntax(),
+      port);
   }
 
   void nonansi_port_declarations(const syntax::ModuleDeclarationSyntax &module)
@@ -986,83 +1093,100 @@ class loweringt
       module.header->ports->kind != syntax::SyntaxKind::NonAnsiPortList)
       return;
 
-    const auto port_declaration = [&](const auto &declarators, bool direction)
-    {
-      for(const auto *decl : declarators)
-      {
-        const auto identifier = prefix + std::string(decl->name.valueText());
-        const auto *symbol = symbols.lookup(identifier);
-        if(symbol && (symbol->is_input || symbol->is_output))
-        {
-          const Expression *initializer = nullptr;
-          if(!direction && decl->initializer)
-          {
-            const Symbol *declared = scope->find(decl->name.valueText());
-            if(
-              !declared || (declared->kind != SymbolKind::Variable &&
-                            declared->kind != SymbolKind::Net))
-              gap(decl->sourceRange().start(), "unbound port redeclaration");
-            initializer = declared->as<ValueSymbol>().getInitializer();
-            if(
-              !symbol->is_output || declared->getSyntax() != decl ||
-              !initializer ||
-              !initialized_port_declarations.insert(symbol->name).second)
-              gap(
-                decl->sourceRange().start(),
-                "initializer on a port redeclaration");
-          }
-          declaration(
-            *symbol,
-            direction ? (symbol->is_input ? ID_input : ID_output)
-                      : (symbol->is_lvalue ? ID_reg : ID_wire),
-            initializer);
-        }
-      }
-    };
     for(const auto *member : module.members)
     {
-      if(const auto *port = member->as_if<syntax::PortDeclarationSyntax>())
-        port_declaration(port->declarators, true);
-      else if(const auto *net = member->as_if<syntax::NetDeclarationSyntax>())
-        port_declaration(net->declarators, false);
-      else if(const auto *var = member->as_if<syntax::DataDeclarationSyntax>())
-        port_declaration(var->declarators, false);
+      const auto *port = member->as_if<syntax::PortDeclarationSyntax>();
+      if(!port)
+        continue;
+      const auto *net = port->header->as_if<syntax::NetPortHeaderSyntax>();
+      const auto *var = port->header->as_if<syntax::VariablePortHeaderSyntax>();
+      if(!net && !var)
+        gap(port->sourceRange().start(), "non-ANSI port header");
+      for(const auto *decl : port->declarators)
+      {
+        const auto *symbol =
+          symbols.lookup(current.prefix + std::string(decl->name.valueText()));
+        if(symbol && (symbol->is_input || symbol->is_output))
+          declaration(
+            *symbol,
+            symbol->is_input ? ID_input : ID_output,
+            nullptr,
+            port,
+            net ? net->dataType.get() : var->dataType.get(),
+            false,
+            net && net->netType.kind == parsing::TokenKind::WireKeyword);
+      }
     }
   }
 
-public:
-  loweringt(
-    const driver::Driver &driver,
-    const Compilation &c,
-    message_handlert &m,
-    bool strict)
-    : sources(driver.sourceManager), compilation(c), message(m), strict(strict)
+  std::string instance_name(const InstanceSymbol &instance) const
   {
+    return id2string(root) + "." + instance.getHierarchicalPath();
   }
 
-  symbol_tablet run(const InstanceSymbol &top)
+  irep_idt module_name(const InstanceSymbol &instance) const
   {
-    index_blocks();
+    if(instance.isTopLevel())
+      return verilog_module_symbol(std::string(instance.name));
+    return instance_name(instance) + "$module";
+  }
 
-    const irep_idt name = std::string(top.name);
-    const auto module = verilog_module_symbol(name);
-    const auto instance = id2string(root) + "." + id2string(name);
-    prefix = instance + ".";
-    check_attributes(top);
-    scope = &top.body;
-    if(const auto *source = top.getDefinition().getSyntax())
-      module_source = source->as_if<syntax::ModuleDeclarationSyntax>();
+  void select_module(const InstanceSymbol &instance)
+  {
+    current = module_contextt{};
+    current.prefix = instance_name(instance) + ".";
+    current.scope = &instance.body;
+    const auto *source = instance.getDefinition().getSyntax();
+    current.module_source =
+      source ? source->as_if<syntax::ModuleDeclarationSyntax>() : nullptr;
+  }
+
+  using modulet = std::pair<const InstanceSymbol *, module_typet>;
+
+  void
+  declare_modules(const InstanceSymbol &instance, std::vector<modulet> &modules)
+  {
+    check_attributes(instance);
+    check_attributes(instance.getDefinition());
+    if(
+      !instance.isModule() || instance.name.empty() ||
+      instance.body.flags.has(InstanceFlags::FromBind))
+      gap(instance.location, "module instance " + std::string(instance.name));
+    select_module(instance);
+    // A non-ANSI port expression can select only part of an internal
+    // signal, even when the external and internal names are identical.
+    if(current.module_source && current.module_source->header->ports)
+      if(
+        const auto *ports = current.module_source->header->ports
+                              ->as_if<syntax::NonAnsiPortListSyntax>())
+        for(const auto *port : ports->ports)
+          if(port->kind == syntax::SyntaxKind::ExplicitNonAnsiPort)
+            gap(port->sourceRange().start(), "non-ANSI port expression");
+
+    symbolt symbol{
+      instance_name(instance), verilog_module_instance_typet{}, ID_Verilog};
+    symbol.module = root;
+    symbol.base_name = std::string(instance.name);
+    symbol.pretty_name = strip_verilog_root_prefix(symbol.name);
+    symbol.value = verilog_module_instancet{module_name(instance)};
+    add(std::move(symbol));
+
     module_typet mt;
-    for(const auto *p : scope->getPortList())
+    // The native module type retains the port list even when it is empty.
+    auto &ports = mt.ports();
+    ports.reserve(current.scope->getPortList().size());
+    for(const auto *p : current.scope->getPortList())
     {
       const auto *port = p->as_if<PortSymbol>();
+      if(port && port->getInternalExpr())
+        gap(p->location, "port expression");
       if(
         !port || !port->internalSymbol ||
         !port->internalSymbol->getDeclaredType())
         gap(p->location, "port " + std::string(p->name));
       declare(port->internalSymbol->as<ValueSymbol>(), port, mt);
     }
-    for(const auto &s : scope->members())
+    for(const auto &s : current.scope->members())
     {
       if(
         (s.kind == SymbolKind::Net || s.kind == SymbolKind::Variable ||
@@ -1070,10 +1194,167 @@ public:
         !identifiers.count(&s))
         declare(s.as<ValueSymbol>(), nullptr, mt);
     }
+    // Native checks children in source order before registering the
+    // enclosing module's properties. This order is visible in the results.
+    for(const auto &s : instance.body.members())
+      if(const auto *child = s.as_if<InstanceSymbol>())
+        declare_modules(*child, modules);
+    modules.emplace_back(&instance, std::move(mt));
+  }
 
-    if(module_source)
-      nonansi_port_declarations(*module_source);
-    for(const auto &s : scope->members())
+  void instance_parameters(
+    const syntax::HierarchyInstantiationSyntax &syntax,
+    const InstanceSymbol &instance,
+    verilog_instt &inst)
+  {
+    if(!syntax.parameters || syntax.parameters->parameters.empty())
+    {
+      inst.add(ID_parameter_assignments) = nil_exprt{};
+      return;
+    }
+
+    ASTContext context(*current.scope, LookupLocation::before(instance));
+    for(const auto *parameter : syntax.parameters->parameters)
+    {
+      const auto *ordered =
+        parameter->as_if<syntax::OrderedParamAssignmentSyntax>();
+      const auto *named =
+        parameter->as_if<syntax::NamedParamAssignmentSyntax>();
+      const syntax::ExpressionSyntax *value_syntax = ordered
+                                                       ? ordered->expr.get()
+                                                     : named ? named->expr
+                                                             : nullptr;
+      if(!value_syntax)
+        gap(parameter->getFirstToken().location(), "empty parameter override");
+      const auto &bound = Expression::bind(*value_syntax, context);
+      if(bound.bad())
+        gap(bound.sourceRange.start(), "parameter override");
+      auto value = expression(bound);
+      if(value.id() == ID_symbol)
+      {
+        const auto &symbol =
+          symbols.lookup_ref(to_symbol_expr(value).get_identifier());
+        if(symbol.is_macro)
+          value = symbol.value;
+      }
+      if(!value.is_constant())
+      {
+        EvalContext evaluation(*current.scope);
+        const auto constant = bound.eval(evaluation);
+        if(!constant.isInteger())
+          gap(bound.sourceRange.start(), "noninteger parameter override");
+        value =
+          literal(constant.integer(), value.type(), bound.sourceRange.start());
+      }
+      if(named)
+      {
+        exprt assignment{ID_named_parameter_assignment};
+        assignment.set(ID_parameter, std::string(named->name.valueText()));
+        assignment.add(ID_value) = std::move(value);
+        value = std::move(assignment);
+      }
+      inst.parameter_assignments().push_back(std::move(value));
+    }
+  }
+
+  void instance_item(
+    const InstanceSymbol &child,
+    std::map<const syntax::SyntaxNode *, std::size_t> &groups)
+  {
+    const auto *source = child.getSyntax();
+    const auto *instance =
+      source ? source->as_if<syntax::HierarchicalInstanceSyntax>() : nullptr;
+    const auto *statement =
+      instance && instance->parent
+        ? instance->parent->as_if<syntax::HierarchyInstantiationSyntax>()
+        : nullptr;
+    if(
+      !statement || !instance->decl || !instance->decl->dimensions.empty() ||
+      statement->type.valueText() != child.getDefinition().name)
+      gap(child.location, "module instance syntax");
+
+    auto &module_items = current.items.module_items();
+    const auto [group, inserted] =
+      groups.emplace(statement, module_items.size());
+    if(inserted)
+    {
+      verilog_instt inst;
+      inst.module_base_name(std::string(child.getDefinition().name));
+      inst.add_source_location() =
+        location(sources, statement->type.location());
+      instance_parameters(*statement, child, inst);
+      module_items.push_back(std::move(inst));
+    }
+
+    verilog_inst_baset::instancet item;
+    item.id(ID_inst);
+    item.identifier(instance_name(child));
+    item.base_name(std::string(child.name));
+    item.module_identifier(module_name(child));
+    item.instance_array() = typet{ID_nil};
+    item.add_source_location() = location(sources, child.location);
+
+    const auto ports = child.body.getPortList();
+    std::size_t index = 0;
+    for(const auto *connection : instance->connections)
+    {
+      if(!connection->attributes.empty())
+        gap(connection->sourceRange().start(), "port connection attributes");
+      const auto *named =
+        connection->as_if<syntax::NamedPortConnectionSyntax>();
+      if(
+        !named && !connection->as_if<syntax::OrderedPortConnectionSyntax>() &&
+        !connection->as_if<syntax::EmptyPortConnectionSyntax>())
+        gap(child.location, "wildcard port connection");
+      const auto formal = [&]() -> const Symbol *
+      {
+        if(!named)
+          return index < ports.size() ? ports[index++] : nullptr;
+        const auto found = std::find_if(
+          ports.begin(),
+          ports.end(),
+          [&](const Symbol *p) { return p->name == named->name.valueText(); });
+        return found == ports.end() ? nullptr : *found;
+      }();
+      const auto *port = formal ? formal->as_if<PortSymbol>() : nullptr;
+      if(!port || !port->internalSymbol)
+        gap(child.location, "unbound port");
+      const auto *binding = child.getPortConnection(*port);
+      const auto *actual = binding ? binding->getExpression() : nullptr;
+      const auto formal_symbol =
+        symbols.lookup_ref(identifiers.at(port->internalSymbol)).symbol_expr();
+      exprt value = nil_exprt{};
+      if(actual)
+      {
+        if(port->direction == ArgumentDirection::Out)
+          if(const auto *assignment = actual->as_if<AssignmentExpression>())
+            actual = &assignment->left();
+        value = port->direction == ArgumentDirection::In
+                  ? assignment_value(*actual, formal_symbol.type())
+                  : expression(*actual, true);
+      }
+      if(named)
+      {
+        value = verilog_inst_baset::named_port_connectiont{
+          formal_symbol, std::move(value)};
+        // The native parser creates this wrapper without a type field.
+        value.remove(ID_type);
+      }
+      item.connections().push_back(std::move(value));
+    }
+    to_verilog_inst(module_items[group->second])
+      .instances()
+      .push_back(std::move(item));
+  }
+
+  void lower_module(const InstanceSymbol &instance, module_typet mt)
+  {
+    select_module(instance);
+    std::map<const syntax::SyntaxNode *, std::size_t> groups;
+    if(current.module_source)
+      nonansi_port_declarations(*current.module_source);
+    current.last_declaration = nullptr;
+    for(const auto &s : current.scope->members())
     {
       check_attributes(s);
       switch(s.kind)
@@ -1100,41 +1381,56 @@ public:
         verilog_module_itemt item{ID_continuous_assign};
         item.operands().push_back(equal_exprt{std::move(lhs), std::move(rhs)});
         item.add_source_location() = location(sources, s.location);
-        items.module_items().push_back(std::move(item));
+        current.items.module_items().push_back(std::move(item));
         break;
       }
       case SymbolKind::ProceduralBlock:
         process(s.as<ProceduralBlockSymbol>());
         break;
+      case SymbolKind::Instance:
+        instance_item(s.as<InstanceSymbol>(), groups);
+        break;
       case SymbolKind::EmptyMember:
-        items.module_items().emplace_back(ID_verilog_empty_item);
+        current.items.module_items().emplace_back(ID_verilog_empty_item);
         break;
       default:
         gap(s.location, "module member " + std::string(toString(s.kind)));
       }
     }
 
-    symbolt module_symbol{module, mt, ID_Verilog};
+    const auto module = module_name(instance);
+    const irep_idt name = std::string(instance.getDefinition().name);
+    symbolt module_symbol{module, std::move(mt), ID_Verilog};
     module_symbol.module = module;
     module_symbol.base_name = name;
     module_symbol.pretty_name = name;
-    module_symbol.location = location(sources, top.location);
-    module_symbol.value = std::move(items);
+    module_symbol.location =
+      location(sources, instance.getDefinition().location);
+    module_symbol.value = std::move(current.items);
     add(std::move(module_symbol));
 
-    symbolt instance_symbol{
-      instance, verilog_module_instance_typet{}, ID_Verilog};
-    instance_symbol.module = root;
-    instance_symbol.base_name = name;
-    instance_symbol.pretty_name = name;
-    instance_symbol.value = verilog_module_instancet{module};
-    add(std::move(instance_symbol));
-
-    // Record completion of the top module in the native bind bookkeeping.
-    // Any actual bound instances were rejected with other hierarchy above.
+    // Keep the native bind bookkeeping for every named instance.
     verilog_module_sourcet empty_module{name};
-    apply_bind_directives(empty_module, name, instance, symbols);
+    apply_bind_directives(empty_module, name, instance_name(instance), symbols);
+  }
 
+public:
+  loweringt(
+    const driver::Driver &driver,
+    const Compilation &c,
+    message_handlert &m,
+    bool strict)
+    : sources(driver.sourceManager), compilation(c), message(m), strict(strict)
+  {
+  }
+
+  symbol_tablet run(const InstanceSymbol &top)
+  {
+    index_blocks();
+    std::vector<modulet> modules;
+    declare_modules(top, modules);
+    for(auto &[instance, type] : modules)
+      lower_module(*instance, std::move(type));
     for(const auto &gap : property_gaps)
     {
       auto &warning = message.warning();
@@ -1242,10 +1538,20 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
     if(tops.size() != 1)
       throw lowering_gapt{{}, "multiple top modules"};
     verilog_elaborationt result;
+    // Native parsing interns module identifiers in source order. Irep maps
+    // use that order when printing the elaborated bind targets.
+    for(const auto &tree : compilation->getSyntaxTrees())
+      for(const auto *member :
+          tree->root().as<syntax::CompilationUnitSyntax>().members)
+        if(
+          const auto *module = member->as_if<syntax::ModuleDeclarationSyntax>())
+          result.module_standard.emplace(
+            std::string(module->header->name.valueText()),
+            is_sv ? verilog_standardt::SV2023 : verilog_standardt::V2005_SMV);
     result.top_module = std::string(tops.front()->name);
     result.top_standard = result.transition_standard =
       is_sv ? verilog_standardt::SV2023 : verilog_standardt::V2005_SMV;
-    result.module_standard.emplace(result.top_module, result.top_standard);
+
     result.symbol_table =
       loweringt{driver, *compilation, handler, strict}.run(*tops.front());
     return result;
