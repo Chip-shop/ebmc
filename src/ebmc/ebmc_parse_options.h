@@ -47,7 +47,7 @@ Author: Daniel Kroening, kroening@kroening.com
   "(aig)(stop-induction)(stop-minimize)(start):(coverage)(naive)"              \
   "(simple-netlist)"                                                           \
   "(compute-ct)(dot-netlist)(smv-netlist)(smv-word-level)"                     \
-  "(vcd):"                                                                     \
+  "(vcd):(hwmcc-witness):"                                                     \
   "(random-traces)(trace-steps):(random-seed):(traces):"                       \
   "(random-trace)(random-waveform)(trace-assumptions)"                         \
   "(bmc-with-assumptions)"                                                     \

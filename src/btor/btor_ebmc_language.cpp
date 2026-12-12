@@ -457,6 +457,8 @@ static transition_systemt build_transition_system(const btor2_modelt &model)
 
   transition_systemt result;
   result.finite_safety_semantics = true;
+  auto &order = result.hwmcc_order.emplace();
+  order.btor2 = true;
 
   // Map from BTOR2 node ID to CBMC expression
   std::map<std::size_t, exprt> expr_map;
@@ -484,6 +486,7 @@ static transition_systemt build_transition_system(const btor2_modelt &model)
 
       result.symbol_table.add(symbol);
       expr_map[id] = symbol_exprt{sym_id, type};
+      order.inputs.push_back(sym_id);
     }
     else if(node.tag == "state")
     {
@@ -501,6 +504,7 @@ static transition_systemt build_transition_system(const btor2_modelt &model)
 
       result.symbol_table.add(symbol);
       expr_map[id] = symbol_exprt{sym_id, type};
+      order.states.push_back(sym_id);
     }
   }
 
@@ -633,6 +637,7 @@ static transition_systemt build_transition_system(const btor2_modelt &model)
         throw ebmc_errort{} << "BTOR2: sort of init value does not match "
                                "the state (node "
                             << id << ")";
+      order.initialized.insert(to_symbol_expr(state_expr).identifier());
       init_exprs.push_back(equal_exprt{state_expr, value_expr});
     }
     else if(node.tag == "next")
@@ -646,6 +651,7 @@ static transition_systemt build_transition_system(const btor2_modelt &model)
                             << id << ")";
       const auto [first, inserted] =
         first_next.emplace(to_symbol_expr(state_expr).identifier(), next_value);
+      order.has_next.insert(to_symbol_expr(state_expr).identifier());
       if(inserted)
         trans_exprs.push_back(equal_exprt{
           next_symbol_exprt{to_symbol_expr(state_expr)}, next_value});
@@ -756,6 +762,7 @@ static transition_systemt build_transition_system(const btor2_modelt &model)
     prop_symbol.value = G_exprt{not_exprt{guarded(bad_expr, held)}};
 
     result.symbol_table.add(prop_symbol);
+    order.bad.push_back(prop_id);
   }
 
   // Fair properties: G(F(fair))

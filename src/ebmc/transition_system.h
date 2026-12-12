@@ -13,7 +13,9 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <util/std_expr.h>
 #include <util/symbol_table.h>
 
+#include <optional>
 #include <set>
+#include <vector>
 
 class transition_systemt
 {
@@ -43,6 +45,15 @@ public:
 
   // true in every state of every counterexample; not in INVAR, read by new IC3
   exprt ic3_state_hint = true_exprt{};
+
+  /// AIGER/BTOR2 only: file order of inputs, states and bad properties
+  struct hwmcc_ordert
+  {
+    bool btor2 = false;
+    std::vector<irep_idt> inputs, states, bad;
+    std::set<irep_idt> initialized, has_next; // BTOR2 states with init/next
+  };
+  std::optional<hwmcc_ordert> hwmcc_order;
 
   // A complete Spot automaton always has a successor for every letter from
   // every automaton state reachable from its designated initial states.

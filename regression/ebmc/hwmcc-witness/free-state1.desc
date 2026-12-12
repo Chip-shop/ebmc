@@ -1,0 +1,13 @@
+CORE
+free-state1.btor2
+--bound 1 --hwmcc-witness -
+^\[bad10\] : REFUTED$
+^HWMCC witness for bad10 written to -$
+^#1$
+^0 1$
+^EXIT=10$
+^SIGNAL=0$
+--
+^HWMCC witness not written
+--
+s has no next, so btorsim resets it each step unless #1 gives its value 1.

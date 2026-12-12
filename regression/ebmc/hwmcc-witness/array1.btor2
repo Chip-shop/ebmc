@@ -1,0 +1,12 @@
+; an uninitialized memory that is never written: only its initial contents reach the bad state
+1 sort bitvec 2
+2 sort bitvec 4
+3 sort bitvec 1
+4 sort array 1 2
+5 state 4 mem
+6 next 4 5 5
+7 constd 1 2
+8 read 2 5 7
+9 constd 2 7
+10 eq 3 8 9
+11 bad 10

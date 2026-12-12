@@ -1,0 +1,13 @@
+CORE
+aiger1.aag
+--new-ic3 --hwmcc-witness -
+^\[req_in_mode\] : REFUTED$
+^HWMCC witness for req_in_mode written to -$
+^b1$
+^01$
+^EXIT=10$
+^SIGNAL=0$
+--
+^x
+--
+As aiger1.desc, with the certified new IC3 trace.

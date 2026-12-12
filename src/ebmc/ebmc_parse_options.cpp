@@ -578,6 +578,7 @@ void ebmc_parse_optionst::help()
     " {y--json-result} {ufile name}  \t use JSON for property status and traces\n"
     " {y--trace}                     \t generate a trace for failing properties\n"
     " {y--vcd} {ufile name}          \t generate traces in VCD format\n"
+    " {y--hwmcc-witness} {ufile name} \t write an AIGER/BTOR2 witness for a refuted bad property\n"
     " {y--waveform}                  \t show a waveform for failing properties\n"
     " {y--numbered-trace}            \t give a trace with identifiers numbered by timeframe\n"
     " {y--show-properties}           \t list the properties in the model\n"

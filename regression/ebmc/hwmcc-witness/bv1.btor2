@@ -1,0 +1,19 @@
+; s is uninitialized and reads x; c is initialized and turns on at step 1
+1 sort bitvec 4
+2 sort bitvec 1
+3 input 1 x
+4 state 1 s
+5 zero 2
+6 state 2 c
+7 init 2 6 5
+8 one 2
+9 next 2 6 8
+10 next 1 4 3
+; constraint: x is never 3
+11 constd 1 3
+12 neq 2 3 11
+13 constraint 12
+14 constd 1 5
+15 eq 2 4 14
+16 and 2 15 6
+17 bad 16

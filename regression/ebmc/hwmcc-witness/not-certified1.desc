@@ -1,0 +1,11 @@
+CORE
+free-state1.btor2
+--bound 1 --finite-prefix --hwmcc-witness -
+^HWMCC witness not written: not-certified$
+^EXIT=10$
+^SIGNAL=0$
+--
+^sat$
+^HWMCC witness for
+--
+--finite-prefix skips certification, so no witness is written.

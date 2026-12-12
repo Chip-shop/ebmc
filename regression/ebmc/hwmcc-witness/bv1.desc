@@ -1,0 +1,18 @@
+CORE
+bv1.btor2
+--bound 3 --hwmcc-witness -
+^\[bad17\] : REFUTED$
+^HWMCC witness for bad17 written to -$
+^sat$
+^b0$
+^#0$
+^@1$
+^0 0101$
+^EXIT=10$
+^SIGNAL=0$
+--
+^1 
+^@2$
+--
+#0 gives the uninitialized state s and leaves out c, which has an init;
+the input x is 5 at step 0. No constraint signal is written.

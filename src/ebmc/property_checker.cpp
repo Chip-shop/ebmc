@@ -27,6 +27,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "ebmc_error.h"
 #include "ebmc_solver_factory.h"
 #include "engine_heuristic.h"
+#include "hwmcc_witness.h"
 #include "ic3_engine.h"
 #include "instrument_buechi.h"
 #include "instrument_past.h"
@@ -803,6 +804,9 @@ property_checker_resultt property_checker(
     if(resident_deadline_expired())
       return result;
     report_results(cmdline, use_heuristic_engine, result, ns, message_handler);
+    if(cmdline.isset("hwmcc-witness"))
+      hwmcc_witness(
+        cmdline, transition_system, result.properties, message_handler);
   }
 
   return result;

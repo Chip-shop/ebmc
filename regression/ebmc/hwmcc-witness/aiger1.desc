@@ -1,0 +1,16 @@
+CORE
+aiger1.aag
+--bound 3 --hwmcc-witness -
+^\[req_in_mode\] : REFUTED$
+^HWMCC witness for req_in_mode written to -$
+^b1$
+^01$
+^EXIT=10$
+^SIGNAL=0$
+--
+^x
+^b0$
+--
+The constraint holds only once ready is set, so the request comes at step 1:
+a witness ending at step 0 breaks c0 and aigsim rejects it. The init line
+gives the uninitialized latch mode the value the trace used.
