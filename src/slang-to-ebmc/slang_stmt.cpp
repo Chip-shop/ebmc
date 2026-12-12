@@ -156,6 +156,8 @@ verilog_statementt
 loweringt::local_variable(const VariableSymbol &var, bool loop)
 {
   check_attributes(var);
+  if(!loop && var.lifetime == VariableLifetime::Automatic)
+    gap(var.location, "automatic local variable");
   const auto *init = var.getInitializer();
   if(loop && !init)
     gap(var.location, "uninitialized for variable");
