@@ -1,0 +1,12 @@
+CORE
+bool-index1.btor2
+--bound 1 --hwmcc-witness -
+^\[bad10\] : REFUTED$
+^HWMCC witness for bad10 written to -$
+^0 \[1\] 0111$
+^EXIT=10$
+^SIGNAL=0$
+--
+^HWMCC witness not written
+--
+A 1-bit index is Boolean in EBMC; the witness writes it as the bit 1.

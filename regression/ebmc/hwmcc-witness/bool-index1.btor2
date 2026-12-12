@@ -1,0 +1,11 @@
+; a memory with a 1-bit index (bitvec 1 is Boolean in EBMC): element 1 is 7
+1 sort bitvec 1
+2 sort bitvec 4
+3 sort array 1 2
+4 state 3 mem
+5 next 3 4 4
+6 one 1
+7 read 2 4 6
+8 constd 2 7
+9 eq 1 7 8
+10 bad 9

@@ -1,0 +1,9 @@
+CORE
+../CLI/multiple-properties1.sv
+--bound 1 --hwmcc-witness -
+^HWMCC witness not written: unsupported-language$
+^EXIT=10$
+^SIGNAL=0$
+--
+^HWMCC witness for
+--

@@ -1,0 +1,9 @@
+CORE
+../aiger/safe.aag
+--bound 5 --hwmcc-witness -
+^HWMCC witness not written: not-refuted$
+^EXIT=0$
+^SIGNAL=0$
+--
+^HWMCC witness for
+--

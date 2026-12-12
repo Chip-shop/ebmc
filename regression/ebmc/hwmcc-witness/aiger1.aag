@@ -1,0 +1,15 @@
+aag 5 1 2 0 2 2 1
+2
+4 1 0
+6 6 6
+0
+10
+9
+8 5 2
+10 2 6
+i0 req
+l0 ready
+l1 mode
+b0 never
+b1 req_in_mode
+c0 req_only_when_ready

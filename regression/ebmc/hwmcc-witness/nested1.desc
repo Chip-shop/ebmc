@@ -1,0 +1,12 @@
+CORE
+nested1.btor2
+--bound 2 --hwmcc-witness -
+^\[bad14\] : REFUTED$
+^HWMCC witness not written: array-value-unsupported$
+^EXIT=10$
+^SIGNAL=0$
+--
+^sat$
+^HWMCC witness for
+--
+Nested arrays have no witness encoding here: the writer refuses them.

@@ -1,0 +1,11 @@
+; s has init but no next, so it is free from step 1 on
+1 sort bitvec 1
+2 zero 1
+3 one 1
+4 state 1 s
+5 init 1 4 2
+6 state 1 flag
+7 init 1 6 2
+8 next 1 6 3
+9 and 1 4 6
+10 bad 9

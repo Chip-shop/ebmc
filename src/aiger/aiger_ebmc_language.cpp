@@ -114,6 +114,7 @@ static transition_systemt build_transition_system(const struct aiger &model)
 
   transition_systemt result;
   result.finite_safety_semantics = true;
+  auto &order = result.hwmcc_order.emplace();
 
   // Map from AIGER variable index to symbol identifier
   std::map<unsigned, irep_idt> var_map;
@@ -152,6 +153,7 @@ static transition_systemt build_transition_system(const struct aiger &model)
 
     auto added_id = add_symbol(std::move(symbol));
     var_map[model.inputs[i].lit >> 1] = added_id;
+    order.inputs.push_back(added_id);
   }
 
   // Latches
@@ -169,6 +171,7 @@ static transition_systemt build_transition_system(const struct aiger &model)
 
     auto added_id = add_symbol(std::move(symbol));
     var_map[model.latches[i].lit >> 1] = added_id;
+    order.states.push_back(added_id);
   }
 
   // AND gates
@@ -308,7 +311,7 @@ static transition_systemt build_transition_system(const struct aiger &model)
       prop_symbol.value =
         G_exprt{not_exprt{guarded(symbol_exprt{id, bool_typet{}}, held)}};
 
-      add_symbol(std::move(prop_symbol));
+      order.bad.push_back(add_symbol(std::move(prop_symbol)));
     }
   }
 
@@ -327,7 +330,7 @@ static transition_systemt build_transition_system(const struct aiger &model)
     prop_symbol.is_property = true;
     prop_symbol.value = G_exprt{not_exprt{guarded(bad_expr, held)}};
 
-    add_symbol(std::move(prop_symbol));
+    order.bad.push_back(add_symbol(std::move(prop_symbol)));
   }
 
   // Justice properties (liveness). A justice set {l1, ..., ln} is a

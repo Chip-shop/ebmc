@@ -1,0 +1,11 @@
+CORE
+../aiger/unsafe1.0-binary.aig
+--bound 10 --hwmcc-witness -
+^HWMCC witness for .* written to -$
+^1$
+^b0$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+AIGER 1.0: the output is the bad property (replay with aigsim -m).

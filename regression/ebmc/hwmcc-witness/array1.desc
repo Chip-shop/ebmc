@@ -1,0 +1,13 @@
+CORE
+array1.btor2
+--new-ic3 --hwmcc-witness -
+^\[bad11\] : REFUTED$
+^HWMCC witness for bad11 written to -$
+^0 \[10\] 0111$
+^@0$
+^EXIT=10$
+^SIGNAL=0$
+--
+^@1$
+--
+The initial memory contents are the witness: element 2 is 7.
