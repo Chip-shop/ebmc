@@ -591,10 +591,15 @@ exprt loweringt::assignment_value(const Expression &source, const typet &target)
     const auto *named = source.as_if<StructuredAssignmentPatternExpression>();
     if(simple || named)
     {
+      // A typed pattern binds its elements to the prefix type. Equal
+      // packed widths can hide a different field layout at assignment.
+      const auto at = source.sourceRange.start();
+      if(!same_layout(type(*source.type, at), target))
+        gap(at, "struct assignment pattern layout conversion");
       const auto values = simple ? simple->elements() : named->elements();
       const auto &fields = to_struct_type(target).components();
       if(values.size() != fields.size())
-        gap(source.sourceRange.start(), "incomplete struct assignment pattern");
+        gap(at, "incomplete struct assignment pattern");
       exprt::operandst entries;
       for(size_t i = 0; i < fields.size(); ++i)
         entries.push_back(assignment_value(*values[i], fields[i].type()));
