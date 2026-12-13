@@ -11,6 +11,7 @@
 #include <verilog/verilog_typecheck_base.h>
 #include <verilog/verilog_types.h>
 
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <set>
@@ -44,8 +45,10 @@ class loweringt
   const Compilation &compilation;
   messaget message;
   const bool strict;
+  std::map<std::filesystem::path, std::string> input_paths;
   const irep_idt root = verilog_module_symbol(verilog_root_module_name());
   std::map<const Symbol *, irep_idt> identifiers;
+  std::map<irep_idt, irept> declaration_attributes;
   std::map<const syntax::SyntaxNode *, irep_idt> block_ids;
   std::set<const syntax::SyntaxNode *> redeclarations;
   std::map<const SubroutineSymbol *, bool> reaches_recursion;
@@ -85,6 +88,7 @@ class loweringt
   symbolt named_symbol(irep_idt base, const typet &t, SourceLocation at) const;
   void add(symbolt symbol);
   void check_attributes(const Symbol &s) const;
+  void mark_any(const ValueSymbol &, symbolt &);
   void declare_enum(const EnumType &);
 
   std::optional<int64_t>
@@ -191,7 +195,8 @@ public:
     const Compilation &c,
     message_handlert &m,
     bool strict);
-  symbol_tablet run(const InstanceSymbol &top);
+  symbol_tablet
+  run(const InstanceSymbol &top, const std::vector<std::string> &files);
 };
 } // namespace slang_to_ebmc
 

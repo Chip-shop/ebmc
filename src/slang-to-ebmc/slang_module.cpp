@@ -3,8 +3,10 @@
 #include <ebmc/ebmc_error.h>
 #include <slang/ast/ASTContext.h>
 #include <slang/ast/EvalContext.h>
+#include <slang/ast/symbols/AttributeSymbol.h>
 #include <slang/ast/types/NetType.h>
 #include <slang/syntax/AllSyntax.h>
+#include <slang/syntax/SyntaxPrinter.h>
 #include <verilog/convert_literals.h>
 #include <verilog/verilog_bind.h>
 #include <verilog/verilog_tristate.h>
@@ -27,6 +29,19 @@ loweringt::named_symbol(irep_idt base, const typet &t, SourceLocation at) const
   symbol.pretty_name = strip_verilog_root_prefix(symbol.name);
   symbol.value = nil_exprt{};
   symbol.location = location(sources, at);
+  // Undriven reports use the declaration's command-line file name.
+  // Preserve source-manager names for includes and line directives.
+  if(at)
+  {
+    const auto original = sources.getFullyOriginalLoc(at);
+    const auto buffer = original.buffer();
+    if(
+      !sources.getIncludedFrom(buffer) &&
+      sources.getFileName(original) == sources.getRawFileName(buffer))
+      if(const auto it = input_paths.find(sources.getFullPath(buffer));
+         it != input_paths.end())
+        symbol.location.set_file(it->second);
+  }
   return symbol;
 }
 
@@ -43,6 +58,77 @@ void loweringt::check_attributes(const Symbol &s) const
 {
   if(!compilation.getAttributes(s).empty())
     gap(s.location, "attributes on " + std::string(s.name));
+}
+
+void loweringt::mark_any(const ValueSymbol &s, symbolt &symbol)
+{
+  const auto attributes = compilation.getAttributes(s);
+  if(attributes.empty())
+    return;
+  const auto *parent = s.getSyntax() ? s.getSyntax()->parent.get() : nullptr;
+  if(
+    !parent || (parent->kind != syntax::SyntaxKind::NetDeclaration &&
+                parent->kind != syntax::SyntaxKind::DataDeclaration))
+    gap(s.location, "attributes outside a net or variable declaration");
+
+  // Slang keeps only the last occurrence of a duplicate attribute.
+  // Never infer a policy from a list that lost a declaration.
+  std::size_t count = 0;
+  for(const auto *group : parent->as<syntax::MemberSyntax>().attributes)
+    count += group->specs.size();
+  if(count != attributes.size())
+    gap(s.location, "duplicate declaration attributes");
+
+  auto &raw = declaration_attributes.emplace(symbol.name, ID_verilog_attributes)
+                .first->second;
+  irep_idt any;
+  for(const auto *attribute : attributes)
+  {
+    const auto name = std::string(attribute->name);
+    const auto at = attribute->location;
+    if(name == "allconst" || name == "allseq")
+      gap(at, "universal attribute " + name);
+    if(name != "anyconst" && name != "anyseq")
+      gap(s.location, "attributes on " + std::string(s.name));
+    const auto *source = attribute->getSyntax();
+    const auto *spec =
+      source ? source->as_if<syntax::AttributeSpecSyntax>() : nullptr;
+    if(!spec)
+      gap(at, "declaration attribute without syntax");
+
+    irept item{ID_verilog_attribute};
+    auto &id = item.add(ID_name);
+    id.id(ID_verilog_identifier);
+    id.set(ID_base_name, name);
+    id.set(ID_scope, current.lexical_prefix);
+    if(spec->value)
+    {
+      const auto *expr = spec->value->expr.get();
+      while(const auto *parens =
+              expr->as_if<syntax::ParenthesizedExpressionSyntax>())
+        expr = parens->expression.get();
+      if(
+        expr->kind != syntax::SyntaxKind::IntegerLiteralExpression &&
+        expr->kind != syntax::SyntaxKind::IntegerVectorExpression)
+        gap(at, "nonliteral " + name + " value");
+      auto &value = item.add(ID_value);
+      value.id(ID_constant);
+      value.set(
+        ID_value,
+        syntax::SyntaxPrinter{}.setIncludeTrivia(false).print(*expr).str());
+    }
+    raw.move_to_sub(item);
+    const auto &value = attribute->getValue();
+    if(
+      !value.isInteger() || value.integer().hasUnknown() ||
+      (value.integer().isSigned() && value.integer().isNegative()) ||
+      value.integer().getActiveBits() > 1)
+      gap(at, "attribute value other than 0 or 1");
+    if(value.integer().getActiveBits() && any != "anyseq")
+      any = name;
+  }
+  if(!any.empty())
+    symbol.type.set("#verilog_any", any);
 }
 
 bool loweringt::plain_nonansi_output(std::string_view name) const
@@ -70,11 +156,14 @@ void loweringt::declare(
   const PortSymbol *port,
   module_typet &mt)
 {
-  check_attributes(s);
   const auto at = s.location;
   const auto *net = s.as_if<NetSymbol>();
   auto result =
     named_symbol(std::string(s.name), type(s.getType(), at, &s), at);
+  if(!port && (net || s.kind == SymbolKind::Variable))
+    mark_any(s, result);
+  else
+    check_attributes(s);
   if(net)
   {
     auto [drive0, drive1] = net->getDriveStrength();
@@ -197,6 +286,9 @@ void loweringt::declaration(
 {
   verilog_declt decl;
   decl.set_class(kind);
+  if(auto it = declaration_attributes.find(symbol.name);
+     it != declaration_attributes.end())
+    decl.add(ID_verilog_attributes) = it->second;
   verilog_declaratort declarator;
   declarator.id(ID_declarator);
   declarator.identifier(symbol.name);
@@ -795,7 +887,9 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
         change_region(node);
       }
     }
-    check_attributes(s);
+    // Net and variable attributes are checked when declaring their symbols.
+    if(s.kind != SymbolKind::Net && s.kind != SymbolKind::Variable)
+      check_attributes(s);
     if(const auto *entry = s.as_if<TransparentMemberSymbol>();
        entry && entry->wrapped.kind == SymbolKind::EnumValue)
       continue;
@@ -957,8 +1051,11 @@ loweringt::loweringt(
 {
 }
 
-symbol_tablet loweringt::run(const InstanceSymbol &top)
+symbol_tablet
+loweringt::run(const InstanceSymbol &top, const std::vector<std::string> &files)
 {
+  for(const auto &file : files)
+    input_paths.emplace(std::filesystem::weakly_canonical(file), file);
   index_blocks();
   std::vector<modulet> modules;
   declare_modules(top, modules);
