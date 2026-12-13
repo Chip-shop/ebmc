@@ -766,45 +766,31 @@ property_checker_resultt property_checker(
   if(result.status == property_checker_resultt::statust::VERIFICATION_RESULT)
   {
 #ifdef HAVE_SLANG
-    if(!frontend_unsupported.empty())
-    {
-      const auto dropped_assumption = std::any_of(
-        frontend_unsupported.begin(),
-        frontend_unsupported.end(),
-        [](const auto &property) { return property.is_assumption(); });
-      result.properties.merge(
-        frontend_unsupported,
-        [](const auto &a, const auto &b) { return a.number < b.number; });
-      if(dropped_assumption)
+    const bool dropped_assumption = std::any_of(
+      frontend_unsupported.begin(),
+      frontend_unsupported.end(),
+      [](const auto &p) { return p.is_assumption(); });
+    result.properties.merge(
+      frontend_unsupported,
+      [](const auto &a, const auto &b) { return a.number < b.number; });
+    // Finite-prefix bit BMC and legacy IC3 report a cover hit as REFUTED.
+    using propertyt = ebmc_propertiest::propertyt;
+    const bool ambiguous = !strict && (bit_bmc || cmdline.isset("ic3"));
+    if(dropped_assumption)
+      for(auto &p : result.properties)
       {
-        // With --finite-prefix, bit BMC and legacy IC3 report a cover hit
-        // as REFUTED. Neither polarity is evidence of a miss on these paths.
-        const bool ambiguous = !strict && (bit_bmc || cmdline.isset("ic3"));
-        for(auto &property : result.properties)
-        {
-          const bool cover = property.is_exists_path();
-          const bool negative =
-            property.is_refuted() ||
-            property.status ==
-              ebmc_propertiest::propertyt::statust::REFUTED_WITH_BOUND;
-          // Removing an assumption adds paths. Preserve universal proofs
-          // and confirmed cover misses at their original bounds.
-          if(
-            (negative && (!cover || ambiguous)) ||
-            (cover &&
-             (property.is_proved() || property.is_proved_with_bound())))
-            property.inconclusive();
-
-          // No result on this path may publish a witness, including
-          // retained proofs or unsupported records from an earlier check.
-          property.witness_trace.reset();
-          property.engine_cube_trace.reset();
-          property.witness_depth_hint.reset();
-          property.witness_certificate =
-            ebmc_propertiest::propertyt::witness_certificatet::NONE;
-        }
+        // Universal proofs and cover misses survive without a witness.
+        const bool negative =
+          p.is_refuted() || p.status == propertyt::statust::REFUTED_WITH_BOUND;
+        if(
+          (negative && (!p.is_exists_path() || ambiguous)) ||
+          (p.is_exists_path() && (p.is_proved() || p.is_proved_with_bound())))
+          p.inconclusive();
+        p.witness_trace.reset();
+        p.engine_cube_trace.reset();
+        p.witness_depth_hint.reset();
+        p.witness_certificate = propertyt::witness_certificatet::NONE;
       }
-    }
 #endif
     const namespacet ns{transition_system.symbol_table};
     certify_property_witnesses(
