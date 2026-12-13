@@ -1,5 +1,6 @@
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
+#include <verilog/aval_bval_encoding.h>
 
 #include "slang_lowering.h"
 
@@ -106,7 +107,7 @@ void loweringt::index_blocks()
     if(
       node.kind == SyntaxKind::HierarchicalInstance &&
       !node.as<syntax::HierarchicalInstanceSyntax>().decl)
-      (void)id(node);
+      block_ids.emplace(&node, "$_&#ANON" + id(node));
 
     for(std::uint32_t child = 0; child < node.getChildCount(); ++child)
       if(const auto *sub = node.childNode(child))
@@ -357,6 +358,8 @@ verilog_statementt loweringt::statement(const Statement &s)
       gap(at, "qualified or wildcard case statement");
     result.id(ID_verilog_case);
     result.operands().push_back(expression(cases->expr));
+    if(is_four_valued(result.operands().front()))
+      gap(at, "four-state case selector");
     if(const auto kind = aggregate_kind(cases->expr, result.operands().front()))
       gap(at, id2string(*kind) + " case selector");
 
@@ -391,6 +394,8 @@ verilog_statementt loweringt::statement(const Statement &s)
         for(const auto *label : group->expressions)
         {
           auto value = expression(*label);
+          if(is_four_valued(value))
+            gap(label->sourceRange.start(), "four-state case label");
           if(const auto kind = aggregate_kind(*label, value))
             gap(label->sourceRange.start(), id2string(*kind) + " case label");
           // A one-bit vector label can cause slang to cast the label to

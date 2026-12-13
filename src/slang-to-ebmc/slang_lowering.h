@@ -87,7 +87,8 @@ class loweringt
   void check_attributes(const Symbol &s) const;
   void declare_enum(const EnumType &);
 
-  std::optional<int64_t> integer_constant(const Expression &e) const;
+  std::optional<int64_t>
+  integer_constant(const Expression &e, bool conditional = false) const;
   int64_t part_select_bound(const Expression &e) const;
   void check_index(const Expression &selected, int64_t index, SourceLocation at)
     const;
@@ -178,6 +179,9 @@ class loweringt
     verilog_instt &inst);
   void instance_item(
     const InstanceSymbol &child,
+    std::map<const syntax::SyntaxNode *, std::size_t> &groups);
+  void switch_item(
+    const PrimitiveInstanceSymbol &gate,
     std::map<const syntax::SyntaxNode *, std::size_t> &groups);
   void lower_module(const InstanceSymbol &instance, module_typet mt);
 

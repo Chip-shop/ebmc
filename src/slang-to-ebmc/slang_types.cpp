@@ -372,8 +372,7 @@ std::optional<typet> loweringt::declaration_type(
     return typet{ID_verilog_integer};
   const auto *integer = written->as_if<syntax::IntegerTypeSyntax>();
   const auto *implicit = written->as_if<syntax::ImplicitTypeSyntax>();
-  if(
-    (!integer && !implicit) || (integer ? integer->signing : implicit->signing))
+  if(!integer && !implicit)
     return {};
   using K = syntax::SyntaxKind;
   if(
@@ -385,6 +384,12 @@ std::optional<typet> loweringt::declaration_type(
     : written->kind == K::RegType ? ID_reg
     : written->kind == K::BitType ? ID_verilog_bit
                                   : ID_verilog_logic};
+  const auto signing = integer ? integer->signing : implicit->signing;
+  if(signing)
+    raw = typet{
+      signing.kind == parsing::TokenKind::SignedKeyword ? ID_signed
+                                                        : ID_unsigned,
+      std::move(raw)};
   const auto &dimensions = integer ? integer->dimensions : implicit->dimensions;
   for(auto i = dimensions.size(); i != 0; --i)
   {
