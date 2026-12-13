@@ -10,6 +10,28 @@
 #include <verilog/sva_expr.h>
 #include <verilog/verilog_language.h>
 
+static void seed_evidence(ebmc_propertiest &properties)
+{
+  for(auto &p : properties.properties)
+  {
+    p.witness_trace.emplace();
+    p.engine_cube_trace.emplace();
+    p.witness_depth_hint = 42;
+    p.witness_certificate =
+      ebmc_propertiest::propertyt::witness_certificatet::LASSO;
+  }
+}
+
+static void check_no_evidence(const ebmc_propertiest::propertyt &p)
+{
+  CHECK_FALSE(p.has_witness_trace());
+  CHECK_FALSE(p.witness_depth_hint);
+  CHECK_FALSE(p.engine_cube_trace);
+  CHECK(
+    p.witness_certificate ==
+    ebmc_propertiest::propertyt::witness_certificatet::NONE);
+}
+
 TEST_CASE(
   "A dropped slang assumption preserves only sound cover misses",
   "[ebmc]")
@@ -73,14 +95,7 @@ TEST_CASE(
       auto properties =
         ebmc_propertiest::from_transition_system(system, messages);
       if(guard == "unsupported")
-        for(auto &p : properties.properties)
-          if(p.is_exists_path() || p.identifier == "main.unsafe")
-          {
-            p.witness_trace.emplace();
-            p.witness_depth_hint = 42;
-            p.engine_cube_trace.emplace();
-            p.witness_certificate = propertyt::witness_certificatet::LASSO;
-          }
+        seed_evidence(properties);
       const auto result =
         property_checker(cmdline, system, properties, messages);
       REQUIRE(result.properties.size() == (guard == "omitted" ? 4 : 5));
@@ -89,6 +104,8 @@ TEST_CASE(
       {
         CAPTURE(p.identifier);
         CHECK(p.number == number++);
+        if(guard == "unsupported")
+          check_no_evidence(p);
         const auto proof =
           mode == "bdd" ? status::PROVED : status::PROVED_WITH_BOUND;
         const auto miss =
@@ -103,10 +120,6 @@ TEST_CASE(
         {
           const bool negative = p.identifier == "main.miss" && !finite_bit;
           CHECK(p.status == (negative ? miss : status::INCONCLUSIVE));
-          CHECK_FALSE(p.has_witness_trace());
-          CHECK_FALSE(p.witness_depth_hint);
-          CHECK_FALSE(p.engine_cube_trace);
-          CHECK(p.witness_certificate == propertyt::witness_certificatet::NONE);
         }
         else if(p.identifier == "main.unsafe")
           CHECK(p.status == (guard == "supported" ? proof : status::REFUTED));
@@ -182,29 +195,18 @@ TEST_CASE("A finite-prefix IC3 cover hit cannot become a miss", "[ebmc]")
         ebmc_propertiest::from_transition_system(system, messages);
       properties.select_property(cmdline, messages);
       if(dropped)
-        for(auto &p : properties.properties)
-          if(p.is_exists_path())
-          {
-            p.witness_trace.emplace();
-            p.engine_cube_trace.emplace();
-            p.witness_depth_hint = 42;
-            p.witness_certificate = propertyt::witness_certificatet::LASSO;
-          }
+        seed_evidence(properties);
       const auto result =
         property_checker(cmdline, system, properties, messages);
       REQUIRE(result.properties.size() == (dropped ? 2 : 1));
       for(const auto &p : result.properties)
       {
+        if(dropped)
+          check_no_evidence(p);
         if(p.is_assumption())
           CHECK(p.is_unsupported());
         else if(dropped)
-        {
           CHECK(p.is_inconclusive());
-          CHECK_FALSE(p.witness_trace);
-          CHECK_FALSE(p.engine_cube_trace);
-          CHECK_FALSE(p.witness_depth_hint);
-          CHECK(p.witness_certificate == propertyt::witness_certificatet::NONE);
-        }
         else
           CHECK(p.status == (reachable ? status::REFUTED : status::PROVED));
       }

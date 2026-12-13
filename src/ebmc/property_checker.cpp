@@ -772,6 +772,9 @@ property_checker_resultt property_checker(
         frontend_unsupported.begin(),
         frontend_unsupported.end(),
         [](const auto &property) { return property.is_assumption(); });
+      result.properties.merge(
+        frontend_unsupported,
+        [](const auto &a, const auto &b) { return a.number < b.number; });
       if(dropped_assumption)
       {
         // With --finite-prefix, bit BMC and legacy IC3 report a cover hit
@@ -784,15 +787,16 @@ property_checker_resultt property_checker(
             property.is_refuted() ||
             property.status ==
               ebmc_propertiest::propertyt::statust::REFUTED_WITH_BOUND;
+          // Removing an assumption adds paths. Preserve universal proofs
+          // and confirmed cover misses at their original bounds.
           if(
-            !negative && !(cover && (property.is_proved() ||
-                                     property.is_proved_with_bound())))
-            continue;
-
-          // Removing an assumption adds paths. A miss on this larger
-          // model still excludes a match through the same bound.
-          if(!cover || !negative || ambiguous)
+            (negative && (!cover || ambiguous)) ||
+            (cover &&
+             (property.is_proved() || property.is_proved_with_bound())))
             property.inconclusive();
+
+          // No result on this path may publish a witness, including
+          // retained proofs or unsupported records from an earlier check.
           property.witness_trace.reset();
           property.engine_cube_trace.reset();
           property.witness_depth_hint.reset();
@@ -800,9 +804,6 @@ property_checker_resultt property_checker(
             ebmc_propertiest::propertyt::witness_certificatet::NONE;
         }
       }
-      result.properties.merge(
-        frontend_unsupported,
-        [](const auto &a, const auto &b) { return a.number < b.number; });
     }
 #endif
     const namespacet ns{transition_system.symbol_table};
