@@ -83,6 +83,7 @@ void loweringt::index_blocks()
     {
       const auto *scope = node.parent.get();
       while(scope && !scope->as_if<syntax::ModuleDeclarationSyntax>() &&
+            !scope->as_if<syntax::FunctionDeclarationSyntax>() &&
             !scope->as_if<syntax::BlockStatementSyntax>())
       {
         if(const auto *block = scope->as_if<syntax::GenerateBlockSyntax>();

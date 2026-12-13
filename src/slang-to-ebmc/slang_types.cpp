@@ -112,9 +112,13 @@ loweringt::written_constant(const syntax::ExpressionSyntax &expr) const
     number.set(ID_value, std::string(expr.getFirstToken().rawText()));
     return number;
   }
-  if(expr.kind == K::IdentifierName && current.module_source)
+  const auto identifier = [&](
+                            const syntax::ExpressionSyntax &id,
+                            bool function) -> std::optional<exprt>
   {
-    const std::string name{expr.getFirstToken().valueText()};
+    if(!current.module_source)
+      return {};
+    const std::string name{id.getFirstToken().valueText()};
     // A written bound names the declaring lexical scope. In particular
     // a genvar is declared in the loop header, outside its named body.
     const Symbol *declaration = nullptr;
@@ -125,7 +129,10 @@ loweringt::written_constant(const syntax::ExpressionSyntax &expr) const
       if(declaration || scope->asSymbol().kind == SymbolKind::InstanceBody)
         break;
     }
-    std::string scoped = name;
+    if(
+      function && (!declaration || declaration->kind != SymbolKind::Subroutine))
+      return {};
+    std::string scoped = function ? name + "." : name;
     for(const auto *site = declaration ? declaration->getSyntax() : nullptr;
         site && site != current.module_source;
         site = site->parent.get())
@@ -133,7 +140,8 @@ loweringt::written_constant(const syntax::ExpressionSyntax &expr) const
       if(const auto *block = site->as_if<syntax::GenerateBlockSyntax>();
          block && block->beginName)
         scoped = std::string(block->beginName->name.valueText()) + "." + scoped;
-      if(const auto *sub = site->as_if<syntax::FunctionDeclarationSyntax>())
+      if(const auto *sub = site->as_if<syntax::FunctionDeclarationSyntax>();
+         sub && !function)
         scoped = std::string(sub->prototype->name->getLastToken().valueText()) +
                  "." + scoped;
     }
@@ -144,20 +152,18 @@ loweringt::written_constant(const syntax::ExpressionSyntax &expr) const
       std::string(current.module_source->header->name.valueText()) + "." +
         scoped);
     return ref;
-  }
+  };
+  if(expr.kind == K::IdentifierName)
+    return identifier(expr, false);
   if(const auto *invoke = expr.as_if<syntax::InvocationExpressionSyntax>())
   {
     if(!invoke->arguments || invoke->left->kind != K::IdentifierName)
       return {};
-    const auto name = invoke->left->getFirstToken().valueText();
-    const auto *sub = current.scope->find(name);
-    if(!sub || sub->kind != SymbolKind::Subroutine)
+    auto callee = identifier(*invoke->left, true);
+    if(!callee)
       return {};
-    exprt callee{ID_verilog_identifier};
-    callee.set(ID_base_name, std::string(name));
-    callee.set(ID_scope, current.lexical_prefix + std::string(name) + ".");
     verilog_function_callt result;
-    result.function() = std::move(callee);
+    result.function() = std::move(*callee);
     for(const auto *arg : invoke->arguments->parameters)
     {
       const auto *ordinary = arg->as_if<syntax::OrderedArgumentSyntax>();

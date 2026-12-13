@@ -174,9 +174,6 @@ void loweringt::declare_subroutine(const SubroutineSymbol &sub)
 
   const std::string name{sub.name};
   auto symbol = named_symbol(name, code_typet{{}, result}, sub.location);
-  // Preserve native symbol order: subroutine, formals, then return slot.
-  // This also fixes the numbering of otherwise free output and return bits
-  // in the netlist exported by EBMC.
   identifiers.emplace(&sub, symbol.name);
   add(std::move(symbol));
   auto &code =
@@ -193,7 +190,22 @@ void loweringt::declare_subroutine(const SubroutineSymbol &sub)
       sub.defaultLifetime == VariableLifetime::Automatic ? ID_automatic
                                                          : ID_static);
 
+  // Native collects ANSI formals before the return slot and old-style
+  // body declarations after it. This order fixes exported netlist IDs.
   const auto length = current.prefix.size();
+  const auto add_slot = [&]
+  {
+    if(!sub.returnValVar)
+      return;
+    current.prefix += name + ".";
+    auto slot = named_symbol(name, result, sub.location);
+    slot.is_lvalue = true;
+    identifiers.emplace(sub.returnValVar, slot.name);
+    add(std::move(slot));
+    current.prefix.resize(length);
+  };
+  if(!proto.portList)
+    add_slot();
   current.prefix += frame_suffix(sub);
   for(const auto *arg : sub.getArguments())
   {
@@ -218,15 +230,8 @@ void loweringt::declare_subroutine(const SubroutineSymbol &sub)
     add(std::move(formal));
   }
   current.prefix.resize(length);
-  if(sub.returnValVar)
-  {
-    current.prefix += name + ".";
-    auto slot = named_symbol(name, result, sub.location);
-    slot.is_lvalue = true;
-    identifiers.emplace(sub.returnValVar, slot.name);
-    add(std::move(slot));
-    current.prefix.resize(length);
-  }
+  if(proto.portList)
+    add_slot();
 }
 
 void loweringt::subroutine_item(const SubroutineSymbol &sub)
