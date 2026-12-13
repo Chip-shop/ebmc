@@ -45,6 +45,7 @@ class loweringt
   const Compilation &compilation;
   messaget message;
   const bool strict;
+  const Scope *flat_scope = nullptr;
   std::map<std::filesystem::path, std::string> input_paths;
   const irep_idt root = verilog_module_symbol(verilog_root_module_name());
   std::map<const Symbol *, irep_idt> identifiers;
@@ -124,19 +125,20 @@ class loweringt
   new_property(AssertionKind kind, std::string label, SourceLocation at);
   void
   unsupported_property(symbolt &symbol, AssertionKind kind, lowering_gapt gap);
-  bool has_action(const Statement *s) const;
+  exprt
+  property_condition(const ConcurrentAssertionStatement &, bool module_level);
   verilog_statementt
-  immediate(const ImmediateAssertionStatement &a, std::string label);
+  assertion(const Statement &, const std::string &label, bool module_level);
 
   void index_blocks();
   verilog_statementt assignment(const Expression &e);
   verilog_statementt local_variable(const VariableSymbol &var, bool loop);
   verilog_statementt for_loop(const ForLoopStatement &loop);
-  verilog_statementt statement(const Statement &s);
+  verilog_statementt
+  statement(const Statement &s, bool interface_scope = false);
   const SignalEventControl &posedge(const TimingControl &timing);
   exprt event_term(const TimingControl &timing) const;
   exprt legacy_event(const TimingControl &timing) const;
-  void property(const ConcurrentAssertionStatement &a, std::string label);
   void process(const ProceduralBlockSymbol &p);
 
   std::optional<exprt>
