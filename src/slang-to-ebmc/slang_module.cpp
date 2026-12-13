@@ -79,11 +79,13 @@ void loweringt::declare(
       drive1)
       gap(at, "net " + std::string(s.name));
   }
-  auto result = named_symbol(
-    std::string(s.name), type(s.getType(), at, &s, port != nullptr), at);
+  auto result =
+    named_symbol(std::string(s.name), type(s.getType(), at, &s), at);
   if(net && net->isImplicit)
     result.type = unsignedbv_typet{1};
-  else if(net && !port && result.type.get(ID_C_verilog_vector_type).empty())
+  else if(
+    net && !port && result.type.id() != ID_array &&
+    result.type.get(ID_C_verilog_vector_type).empty())
     result.type.set(ID_C_verilog_vector_type, ID_wire);
   result.is_lvalue = s.kind == SymbolKind::Variable;
   if(port)
@@ -116,7 +118,7 @@ void loweringt::declare(
   if(const auto *p = s.as_if<ParameterSymbol>())
   {
     const auto &value = p->getValue();
-    if(!value.isInteger())
+    if(!value.isInteger() || result.type.id() == ID_array)
       gap(at, "noninteger parameter");
     result.is_macro = true;
     result.value = literal(value.integer(), result.type, at);
@@ -511,6 +513,12 @@ void loweringt::instance_item(
       value = port->direction == ArgumentDirection::In
                 ? assignment_value(*actual, formal_symbol.type())
                 : expression(*actual, true);
+      if(
+        port->direction == ArgumentDirection::Out &&
+        (value.type().id() == ID_array ||
+         formal_symbol.type().id() == ID_array) &&
+        !same_array_type(value.type(), formal_symbol.type()))
+        gap(child.location, "array output port conversion");
     }
     if(named)
     {

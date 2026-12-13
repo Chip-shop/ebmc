@@ -353,6 +353,8 @@ verilog_statementt loweringt::statement(const Statement &s)
       gap(at, "qualified or wildcard case statement");
     result.id(ID_verilog_case);
     result.operands().push_back(expression(cases->expr));
+    if(array_operand(cases->expr, result.operands().front()))
+      gap(at, "array case selector");
 
     // Slang keeps the default separately. Keep its source position in the
     // typed module items, including when it precedes a matching group.
@@ -385,6 +387,8 @@ verilog_statementt loweringt::statement(const Statement &s)
         for(const auto *label : group->expressions)
         {
           auto value = expression(*label);
+          if(array_operand(*label, value))
+            gap(label->sourceRange.start(), "array case label");
           // A one-bit vector label can cause slang to cast the label to
           // the scalar selector. Native instead widens the selector.
           if(
@@ -555,10 +559,14 @@ void loweringt::process(const ProceduralBlockSymbol &p)
   }
   const bool ff = p.procedureKind == ProceduralBlockKind::AlwaysFF;
   const bool legacy = p.procedureKind == ProceduralBlockKind::Always;
-  if(!ff && !legacy && p.procedureKind != ProceduralBlockKind::AlwaysComb)
+  const bool initial = p.procedureKind == ProceduralBlockKind::Initial;
+  if(
+    !ff && !legacy && !initial &&
+    p.procedureKind != ProceduralBlockKind::AlwaysComb)
     gap(at, "procedure " + std::string(toString(p.procedureKind)));
   verilog_module_itemt item{
-    ff       ? ID_verilog_always_ff
+    initial  ? ID_initial
+    : ff     ? ID_verilog_always_ff
     : legacy ? ID_verilog_always
              : ID_verilog_always_comb};
   if(ff || legacy)

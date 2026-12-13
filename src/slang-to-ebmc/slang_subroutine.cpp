@@ -435,7 +435,7 @@ loweringt::call(const CallExpression &expr, bool as_statement) const
       if(!assignment)
         gap(at, "output argument");
       auto target = expression(assignment->left(), !formal.get_bool(ID_input));
-      if(target.type() != formal.type())
+      if(!same_array_type(target.type(), formal.type()))
         gap(at, "output conversion");
       result.arguments().push_back(std::move(target));
     }
