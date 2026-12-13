@@ -604,6 +604,10 @@ verilog_statementt loweringt::assertion(
     gap(at, "deferred #0 assertion");
   if(immediate)
     immediate->cond.visit(makeVisitor(
+      // The expression visitor sees arguments, not the called body.
+      // Skipping a check must never discard a hidden write.
+      [&](auto &, const CallExpression &)
+      { gap(at, "call in immediate assertion"); },
       [&](auto &, const AssignmentExpression &)
       { gap(at, "assignment in immediate assertion"); },
       [&](auto &visitor, const UnaryExpression &op)

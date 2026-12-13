@@ -90,6 +90,21 @@ require_lowering_gap(const std::string &source, const std::string &reason)
 
 TEST_CASE("Assertion actions require a whole-design retry", "[ebmc][verilog]")
 {
+  require_lowering_gap(
+    R"(
+module main(input wire clk);
+  bit q = 0;
+  function automatic bit touch();
+    q = 1;
+    return 1;
+  endfunction
+  always @(posedge clk) begin
+    cover(touch());
+    p: assert(!q);
+  end
+endmodule
+)",
+    "call in immediate assertion");
   // Even an unsupported temporal property must not hide an RTL write.
   require_lowering_gap(
     R"(
