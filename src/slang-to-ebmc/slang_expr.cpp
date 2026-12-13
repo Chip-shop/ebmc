@@ -777,11 +777,18 @@ exprt loweringt::assignment_value(const Expression &source, const typet &target)
      (target.id() == ID_signedbv || target.id() == ID_unsignedbv) &&
      target.get(ID_C_verilog_type) != ID_verilog_enum &&
      make_four_valued(target) == rhs.type() &&
-     conversion->operand().kind == ExpressionKind::IntegerLiteral)
+     source.unwrapImplicitConversions().kind == ExpressionKind::IntegerLiteral)
   {
-    const auto &literal = to_typecast_expr(rhs).op();
-    if(literal.type().id() == rhs.type().id())
-      return typecast_exprt{literal, target};
+    const auto &operand = to_typecast_expr(rhs).op();
+    // Keep the signed widening. Once it reaches the target width, the
+    // assignment itself performs the final unsigned reinterpretation.
+    if(
+      (conversion->operand().kind == ExpressionKind::IntegerLiteral &&
+       operand.type().id() == rhs.type().id()) ||
+      (target.id() == ID_unsignedbv &&
+       operand.type().id() == ID_verilog_signedbv &&
+       verilog_bits(operand.type()) == verilog_bits(target)))
+      return typecast_exprt{operand, target};
   }
   if(
     target.get(ID_C_verilog_type) == ID_verilog_enum &&
