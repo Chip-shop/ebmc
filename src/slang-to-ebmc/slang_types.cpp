@@ -14,6 +14,8 @@ typet loweringt::type(
   const ValueSymbol *decl,
   bool storage) const
 {
+  if(t.kind == SymbolKind::TypeAlias && !identifiers.count(&t))
+    gap(at, "unregistered typedef");
   const auto &c = t.getCanonicalType();
   if(const auto *enumeration = c.as_if<EnumType>())
   {
@@ -324,9 +326,13 @@ std::optional<typet> loweringt::declaration_type(
     const auto *id = named->name->as_if<syntax::IdentifierNameSyntax>();
     if(!id)
       gap(written->sourceRange().start(), "qualified typedef");
-    const std::string name{id->identifier.valueText()};
-    verilog_typedef_typet result{name};
-    result.set(ID_scope, current.lexical_prefix + name);
+    // A typedef can be used in a nested generate scope. Resolve its
+    // declaration just as for an identifier in a written range.
+    const auto ref = written_constant(*id);
+    if(!ref)
+      gap(written->sourceRange().start(), "unresolved typedef");
+    verilog_typedef_typet result{ref->get(ID_base_name)};
+    result.set(ID_scope, ref->get(ID_scope));
     return result;
   }
   if(const auto *record = written->as_if<syntax::StructUnionTypeSyntax>())

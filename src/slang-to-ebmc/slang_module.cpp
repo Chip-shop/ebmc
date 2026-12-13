@@ -731,7 +731,7 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
       {
         auto symbol = named_symbol(
           std::string(alias->name),
-          type(*alias, alias->location, nullptr, false),
+          type(alias->targetType.getType(), alias->location, nullptr, false),
           alias->location);
         symbol.is_type = true;
         symbol.is_macro = true;

@@ -73,6 +73,10 @@ void loweringt::index_blocks()
     using syntax::SyntaxKind;
     if(node.kind == SyntaxKind::BindDirective)
       gap(node.sourceRange().start(), "bind directive");
+    if(
+      node.kind == SyntaxKind::TypedefDeclaration && node.parent &&
+      node.parent->kind == SyntaxKind::CompilationUnit)
+      gap(node.sourceRange().start(), "compilation-unit typedef");
     // Parser scopes precede genblk numbering. Anonymous siblings share the
     // enclosing lexical scope, and each declarator is scanned only once,
     // regardless of how many generate iterations contain it.
