@@ -8,22 +8,75 @@
 
 namespace slang_to_ebmc
 {
-typet loweringt::type(const Type &t, SourceLocation at, const ValueSymbol *decl)
-  const
+typet loweringt::type(
+  const Type &t,
+  SourceLocation at,
+  const ValueSymbol *decl,
+  bool storage) const
 {
+  if(t.kind == SymbolKind::TypeAlias && !identifiers.count(&t))
+    gap(at, "unregistered typedef");
   const auto &c = t.getCanonicalType();
+  if(const auto *enumeration = c.as_if<EnumType>())
+  {
+    const auto found = identifiers.find(enumeration);
+    if(found == identifiers.end())
+      gap(at, "unregistered enum type");
+    const auto &base = enumeration->baseType.getCanonicalType();
+    // The shared RTL printer cannot render a tagged Boolean constant.
+    if(base.as_if<ScalarType>())
+      gap(at, "scalar enum base");
+    auto result = type(base, at, nullptr, false);
+    if(const auto *vector = base.as_if<PackedArrayType>())
+    {
+      if(result.id() != ID_signedbv && result.id() != ID_unsignedbv)
+        gap(at, "multidimensional enum base");
+      auto &v = to_verilog_vector_type(result);
+      v.increasing(!vector->range.isDescending());
+      v.offset(vector->range.lower());
+      if(base.isFourState())
+        result.set(ID_C_verilog_vector_type, ID_verilog_logic);
+    }
+    result.set(ID_C_verilog_type, ID_verilog_enum);
+    result.set(ID_C_identifier, found->second);
+    return result;
+  }
+  if(c.isStruct() || c.isUnion())
+  {
+    const auto *u = c.as_if<PackedUnionType>();
+    if(c.isUnpackedUnion() || (u && (u->isTagged || u->isSoft)) || c.isSigned())
+      gap(at, "signed or unsupported aggregate");
+    struct_union_typet::componentst fields;
+    for(const auto &field : c.as<Scope>().membersOfType<FieldSymbol>())
+    {
+      check_attributes(field);
+      if(field.getInitializer())
+        gap(field.location, "field initializer");
+      auto &component = fields.emplace_back();
+      component.set_name(std::string(field.name));
+      component.set_base_name(component.get_name());
+      component.type() = type(field.getType(), field.location, &field, false);
+      component.add_source_location() = location(sources, field.location);
+    }
+    struct_union_typet result{
+      c.isStruct() ? ID_struct : ID_union, std::move(fields)};
+    if(c.isIntegral())
+      result.set(ID_packed, true);
+    return storage ? make_two_valued(std::move(result)) : typet{result};
+  }
   const auto *packed = c.as_if<PackedArrayType>();
   const auto *unpacked = c.as_if<FixedSizeUnpackedArrayType>();
   if(
-    unpacked ||
-    (packed && packed->elementType.getCanonicalType().as_if<PackedArrayType>()))
+    unpacked || (packed && (packed->elementType.isPackedArray() ||
+                            packed->elementType.isStruct() ||
+                            packed->elementType.isUnion())))
   {
     const auto &element =
       unpacked ? unpacked->elementType : packed->elementType;
     const auto range = c.getFixedRange();
     return verilog_array_typet{
       unpacked ? ID_verilog_unpacked_array : ID_verilog_packed_array,
-      type(element, at, decl),
+      type(element, at, decl, storage),
       range.width(),
       range.lower(),
       !range.isDescending()};
@@ -39,6 +92,15 @@ typet loweringt::type(const Type &t, SourceLocation at, const ValueSymbol *decl)
                            : typet{unsignedbv_typet{width}};
   const auto *written =
     decl ? decl->getDeclaredType()->getTypeSyntax() : nullptr;
+  // Packed fields carry their resolved type directly. The parent of
+  // the declarator retains the keyword shared by that field group.
+  if(
+    decl && !written && decl->kind == SymbolKind::Field && decl->getSyntax() &&
+    decl->getSyntax()->parent)
+    if(
+      const auto *group =
+        decl->getSyntax()->parent->as_if<syntax::StructUnionMemberSyntax>())
+      written = group->type.get();
   if(decl && !written && decl->getParentScope())
     if(const auto *sub =
          decl->getParentScope()->asSymbol().as_if<SubroutineSymbol>();
@@ -90,7 +152,7 @@ typet loweringt::type(const Type &t, SourceLocation at, const ValueSymbol *decl)
       bits.set(ID_C_verilog_vector_type, ID_reg);
   }
 
-  if(width == 1 && !c.isSigned() && !packed)
+  if(storage && width == 1 && !c.isSigned() && !packed)
     bits = make_two_valued(std::move(bits));
   return bits;
 }
@@ -116,6 +178,8 @@ std::optional<exprt>
 loweringt::written_constant(const syntax::ExpressionSyntax &expr) const
 {
   using K = syntax::SyntaxKind;
+  if(const auto *parens = expr.as_if<syntax::ParenthesizedExpressionSyntax>())
+    return written_constant(*parens->expression);
   if(expr.kind == K::IntegerLiteralExpression)
   {
     exprt number{ID_constant};
@@ -229,6 +293,79 @@ std::optional<typet> loweringt::declaration_type(
 {
   if(!written)
     return {};
+  if(const auto *spec = written->as_if<syntax::EnumTypeSyntax>())
+  {
+    auto name = block_ids.find(spec);
+    auto base = spec->baseType ? declaration_type(spec->baseType)
+                               : std::optional<typet>{typet{ID_nil}};
+    if(!base || name == block_ids.end() || !spec->dimensions.empty())
+      gap(spec->sourceRange().start(), "enum declaration");
+    verilog_enum_typet result{std::move(*base), {}};
+    result.set(ID_base_name, name->second);
+    result.set(ID_verilog_scope_prefix, current.lexical_prefix);
+    for(const auto *member : spec->members)
+    {
+      if(!member->dimensions.empty())
+        gap(member->sourceRange().start(), "ranged enumerator");
+      auto &entry = result.enum_names().emplace_back();
+      entry.base_name(std::string(member->name.valueText()));
+      entry.set(ID_verilog_scope_prefix, current.lexical_prefix);
+      entry.value() = nil_exprt{};
+      if(member->initializer)
+      {
+        auto value = written_constant(*member->initializer->expr);
+        if(!value)
+          gap(member->sourceRange().start(), "enum initializer");
+        entry.value() = std::move(*value);
+      }
+    }
+    return result;
+  }
+  if(const auto *named = written->as_if<syntax::NamedTypeSyntax>())
+  {
+    const auto *id = named->name->as_if<syntax::IdentifierNameSyntax>();
+    if(!id)
+      gap(written->sourceRange().start(), "qualified typedef");
+    // A typedef can be used in a nested generate scope. Resolve its
+    // declaration just as for an identifier in a written range.
+    const auto ref = written_constant(*id);
+    if(!ref)
+      gap(written->sourceRange().start(), "unresolved typedef");
+    verilog_typedef_typet result{ref->get(ID_base_name)};
+    result.set(ID_scope, ref->get(ID_scope));
+    return result;
+  }
+  if(const auto *record = written->as_if<syntax::StructUnionTypeSyntax>())
+  {
+    if(record->taggedOrSoft || record->signing || !record->dimensions.empty())
+      gap(record->sourceRange().start(), "aggregate declaration");
+    typet result{
+      record->kind == syntax::SyntaxKind::StructType ? ID_struct : ID_union};
+    if(record->packed)
+      result.set(ID_packed, true);
+    auto &fields = result.add(ID_declaration_list).get_sub();
+    for(const auto *group : record->members)
+    {
+      auto raw = declaration_type(group->type);
+      if(!raw || !group->attributes.empty() || group->randomQualifier)
+        gap(group->sourceRange().start(), "field declaration");
+      verilog_declt field;
+      field.type() = std::move(*raw);
+      for(const auto *name : group->declarators)
+      {
+        if(!name->dimensions.empty() || name->initializer)
+          gap(name->sourceRange().start(), "field dimensions or initializer");
+        verilog_declaratort d;
+        d.id(ID_declarator);
+        d.type() = typet{ID_nil};
+        d.set(ID_base_name, std::string(name->name.valueText()));
+        d.set(ID_scope, current.lexical_prefix);
+        field.declarators().push_back(std::move(d));
+      }
+      fields.push_back(std::move(field));
+    }
+    return result;
+  }
   if(written->kind == syntax::SyntaxKind::IntType)
     return typet{ID_verilog_int};
   if(written->kind == syntax::SyntaxKind::IntegerType)

@@ -73,6 +73,10 @@ void loweringt::index_blocks()
     using syntax::SyntaxKind;
     if(node.kind == SyntaxKind::BindDirective)
       gap(node.sourceRange().start(), "bind directive");
+    if(
+      node.kind == SyntaxKind::TypedefDeclaration && node.parent &&
+      node.parent->kind == SyntaxKind::CompilationUnit)
+      gap(node.sourceRange().start(), "compilation-unit typedef");
     // Parser scopes precede genblk numbering. Anonymous siblings share the
     // enclosing lexical scope, and each declarator is scanned only once,
     // regardless of how many generate iterations contain it.
@@ -111,7 +115,7 @@ void loweringt::index_blocks()
     if(node.kind == SyntaxKind::ForLoopStatement)
       block_ids.emplace(&node, id(node));
     else if(node.kind == SyntaxKind::EnumType)
-      (void)id(node);
+      block_ids.emplace(&node, "enum-" + id(node));
   };
   for(const auto &tree : compilation.getSyntaxTrees())
     visit(visit, tree->root());
@@ -353,8 +357,8 @@ verilog_statementt loweringt::statement(const Statement &s)
       gap(at, "qualified or wildcard case statement");
     result.id(ID_verilog_case);
     result.operands().push_back(expression(cases->expr));
-    if(array_operand(cases->expr, result.operands().front()))
-      gap(at, "array case selector");
+    if(const auto kind = aggregate_kind(cases->expr, result.operands().front()))
+      gap(at, id2string(*kind) + " case selector");
 
     // Slang keeps the default separately. Keep its source position in the
     // typed module items, including when it precedes a matching group.
@@ -387,8 +391,8 @@ verilog_statementt loweringt::statement(const Statement &s)
         for(const auto *label : group->expressions)
         {
           auto value = expression(*label);
-          if(array_operand(*label, value))
-            gap(label->sourceRange.start(), "array case label");
+          if(const auto kind = aggregate_kind(*label, value))
+            gap(label->sourceRange.start(), id2string(*kind) + " case label");
           // A one-bit vector label can cause slang to cast the label to
           // the scalar selector. Native instead widens the selector.
           if(

@@ -21,10 +21,12 @@ exprt node(irep_idt id, typet type, exprt::operandst operands)
 
 exprt boolean(exprt value)
 {
-  // The shared array-to-bool cast extracts bit zero. A condition tests
+  // The shared aggregate-to-bool cast extracts bit zero. A condition tests
   // the whole packed value, unlike an assignment to a scalar.
-  if(value.type().id() == ID_array)
-    throw lowering_gapt{value.source_location(), "packed array condition"};
+  if(aggregate(value.type()))
+    throw lowering_gapt{
+      value.source_location(),
+      "packed " + id2string(value.type().id()) + " condition"};
   if(value.type().id() == ID_bool)
     return value;
   mp_integer integer;
@@ -65,60 +67,110 @@ void loweringt::check_index(
 
 std::string loweringt::spelling(const Expression &expr) const
 {
-  return syntax::SyntaxPrinter{}
-    .setIncludeTrivia(false)
-    .print(*expr.syntax)
-    .str();
+  // Slang can attach the cast's parentheses to the operand. EBMC's
+  // literal converter expects just the literal tokens.
+  const auto *literal = expr.syntax;
+  while(const auto *parens =
+          literal->as_if<syntax::ParenthesizedExpressionSyntax>())
+    literal = parens->expression.get();
+  using K = syntax::SyntaxKind;
+  if(
+    literal->kind != K::IntegerLiteralExpression &&
+    literal->kind != K::IntegerVectorExpression &&
+    literal->kind != K::UnbasedUnsizedLiteralExpression)
+    gap(expr.sourceRange.start(), "nonliteral integer syntax");
+  return syntax::SyntaxPrinter{}.setIncludeTrivia(false).print(*literal).str();
 }
 
 // Integral operators consume an unsigned vector even when slang retains
 // the packed shape. Array indexing and assignment still need that shape.
 static typet integral_type(const typet &type)
 {
-  if(type.get(ID_C_verilog_type) == ID_verilog_packed_array)
+  if(
+    type.get(ID_C_verilog_type) == ID_verilog_packed_array ||
+    ((type.id() == ID_struct || type.id() == ID_union) &&
+     type.get_bool(ID_packed)))
     return unsignedbv_typet{numeric_cast_v<std::size_t>(verilog_bits(type))};
   return type;
 }
 
 static exprt integral_operand(const exprt &value)
 {
+  if(value.type().get(ID_C_verilog_type) == ID_verilog_enum)
+  {
+    auto base = value.type();
+    base.remove(ID_C_identifier);
+    base.remove(ID_C_verilog_type);
+    return typecast_exprt{value, base};
+  }
   return typecast_exprt::conditional_cast(value, integral_type(value.type()));
 }
 
 // Ordinary irep equality skips comment keys, including array kind and
 // direction. Both are significant at every dimension.
-bool loweringt::same_array_type(const typet &lhs, const typet &rhs)
+bool loweringt::same_layout(const typet &lhs, const typet &rhs)
 {
-  if(lhs.id() != ID_array || rhs.id() != ID_array)
+  if(lhs.id() != rhs.id())
+    return false;
+  if(
+    lhs.get(ID_C_verilog_type) == ID_verilog_enum ||
+    rhs.get(ID_C_verilog_type) == ID_verilog_enum)
+    return lhs == rhs &&
+           lhs.get(ID_C_verilog_type) == rhs.get(ID_C_verilog_type) &&
+           lhs.get(ID_C_identifier) == rhs.get(ID_C_identifier);
+  if(lhs.id() == ID_struct || lhs.id() == ID_union)
+  {
+    const auto &a = to_struct_union_type(lhs).components();
+    const auto &b = to_struct_union_type(rhs).components();
+    if(
+      lhs.get_bool(ID_packed) != rhs.get_bool(ID_packed) ||
+      a.size() != b.size())
+      return false;
+    for(size_t i = 0; i < a.size(); ++i)
+      if(
+        a[i].get_name() != b[i].get_name() ||
+        !same_layout(a[i].type(), b[i].type()))
+        return false;
+    return true;
+  }
+  if(lhs.id() != ID_array)
     return lhs == rhs;
   const auto &a = to_verilog_array_type(lhs);
   const auto &b = to_verilog_array_type(rhs);
   return a.is_packed() == b.is_packed() && a.size_int() == b.size_int() &&
          a.offset() == b.offset() && a.increasing() == b.increasing() &&
-         same_array_type(a.element_type(), b.element_type());
+         same_layout(a.element_type(), b.element_type());
 }
 
 // Slang may flatten the operand in its assignment or case context. Keep
 // explicit casts as boundaries, but check through implicit conversions.
-bool loweringt::array_operand(const Expression &source, const exprt &value)
-  const
+std::optional<irep_idt>
+loweringt::aggregate_kind(const Expression &source, const exprt &value) const
 {
+  if(aggregate(value.type()))
+    return value.type().id();
   const auto &operand = source.unwrapImplicitConversions();
-  return value.type().id() == ID_array ||
-         type(*operand.type, operand.sourceRange.start()).id() == ID_array;
+  auto original = type(*operand.type, operand.sourceRange.start());
+  if(aggregate(original))
+    return original.id();
+  return {};
 }
 
-exprt loweringt::array_conversion(
+exprt loweringt::aggregate_conversion(
   exprt value,
   const typet &target,
   SourceLocation at) const
 {
-  if(same_array_type(value.type(), target))
+  if(same_layout(value.type(), target))
     return value;
   // Native assignment skips conversion for types equal without comments.
   // Do not silently copy an array with a different layout in this case.
   if(value.type() == target)
     gap(at, "array kind or direction conversion");
+  if(
+    (target.id() == ID_struct && !target.get_bool(ID_packed)) ||
+    (value.type().id() == ID_struct && !value.type().get_bool(ID_packed)))
+    gap(at, "unpacked struct conversion");
   if(target.get(ID_C_verilog_type) == ID_verilog_unpacked_array)
   {
     if(value.type().get(ID_C_verilog_type) != ID_verilog_unpacked_array)
@@ -127,7 +179,7 @@ exprt loweringt::array_conversion(
     const auto &dest = to_verilog_array_type(target);
     if(
       src.size_int() != dest.size_int() ||
-      !same_array_type(src.element_type(), dest.element_type()))
+      !same_layout(src.element_type(), dest.element_type()))
       gap(at, "array element conversion");
     // Unpacked assignment pairs elements from the left of each range.
     exprt::operandst elements;
@@ -168,6 +220,19 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       gap(at, "reference " + std::string(ref->symbol.name));
     return symbols.lookup_ref(found->second).symbol_expr();
   }
+  if(const auto *access = e.as_if<MemberAccessExpression>())
+  {
+    auto value = expression(access->value(), as_lvalue);
+    if(
+      (value.type().id() != ID_struct && value.type().id() != ID_union) ||
+      access->member.kind != SymbolKind::Field)
+      gap(at, "non-field member");
+    const auto &component = to_struct_union_type(value.type())
+                              .get_component(std::string(access->member.name));
+    if(component.is_nil())
+      gap(at, "unknown aggregate field");
+    return member_exprt{value, component};
+  }
   auto t = type(*e.type, at);
   if(
     e.kind == ExpressionKind::IntegerLiteral ||
@@ -193,8 +258,26 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
   if(const auto *c = e.as_if<ConversionExpression>())
   {
     auto value = expression(c->operand(), as_lvalue);
-    if(t.id() == ID_array || value.type().id() == ID_array)
-      return array_conversion(std::move(value), t, at);
+    if(t.get(ID_C_verilog_type) == ID_verilog_enum)
+    {
+      if(c->conversionKind == ConversionKind::Explicit)
+        return node(
+          ID_verilog_explicit_type_cast,
+          t,
+          {typecast_exprt::conditional_cast(value, t)});
+      if(!same_layout(value.type(), t))
+        gap(at, "implicit enum conversion");
+      return value;
+    }
+    if(
+      c->conversionKind == ConversionKind::Explicit &&
+      (t.id() == ID_struct || t.id() == ID_union))
+      return node(
+        ID_verilog_explicit_type_cast,
+        t,
+        {aggregate_conversion(std::move(value), t, at)});
+    if(aggregate(t) || aggregate(value.type()))
+      return aggregate_conversion(std::move(value), t, at);
     return typecast_exprt::conditional_cast(std::move(value), t);
   }
   if(const auto *u = e.as_if<UnaryExpression>())
@@ -216,8 +299,8 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       return node(ID_not, bool_typet{}, {boolean(std::move(value))});
     if(u->op == U::BitwiseNot)
     {
-      if(array_operand(u->operand(), value))
-        gap(at, "packed array complement");
+      if(const auto kind = aggregate_kind(u->operand(), value))
+        gap(at, "packed " + id2string(*kind) + " complement");
       if(value.type() == t)
       {
         const auto operand_type = value.type();
@@ -274,8 +357,12 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       id = ID_lshr;
     if(
       id == ID_verilog_implies &&
-      (lhs.type().id() == ID_array || rhs.type().id() == ID_array))
-      gap(at, "packed array condition");
+      (aggregate(lhs.type()) || aggregate(rhs.type())))
+      gap(
+        at,
+        "packed " +
+          id2string(aggregate(lhs.type()) ? lhs.type().id() : rhs.type().id()) +
+          " condition");
     if(id == ID_and || id == ID_or)
     {
       lhs = boolean(std::move(lhs));
@@ -286,8 +373,8 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
                           id == ID_verilog_case_equality ||
                           id == ID_verilog_case_inequality;
     if(
-      equality && lhs.type() == rhs.type() &&
-      !same_array_type(lhs.type(), rhs.type()))
+      equality && aggregate(lhs.type()) && lhs.type() == rhs.type() &&
+      !same_layout(lhs.type(), rhs.type()))
       gap(at, "array kind or direction comparison");
     if(!equality || lhs.type() != rhs.type())
     {
@@ -297,10 +384,10 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     }
     // Slang treats a scalar and a one-bit packed element as equivalent.
     // EBMC equality needs both operands in the same representation.
-    if(equality && !same_array_type(lhs.type(), rhs.type()))
+    if(equality && lhs.type() != rhs.type())
     {
       if(lhs.type().get(ID_C_verilog_type) == ID_verilog_unpacked_array)
-        rhs = array_conversion(std::move(rhs), lhs.type(), at);
+        rhs = aggregate_conversion(std::move(rhs), lhs.type(), at);
       else if(
         b->left().type->getBitWidth() == 1 &&
         b->right().type->getBitWidth() == 1)
@@ -339,21 +426,25 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
   {
     if(c->conditions.size() != 1 || c->conditions.front().pattern)
       gap(at, "conditional pattern");
-    if(t.get(ID_C_verilog_type) == ID_verilog_unpacked_array)
-      gap(at, "unpacked array conditional");
+    if(
+      t.get(ID_C_verilog_type) == ID_verilog_unpacked_array ||
+      (t.id() == ID_struct && !t.get_bool(ID_packed)))
+      gap(at, "unpacked aggregate conditional");
     t = integral_type(t);
     auto &condition = *c->conditions.front().expr;
     // Do not inspect an unselected operand of a constant conditional.
+    const bool enum_result = t.get(ID_C_verilog_type) == ID_verilog_enum;
     if(const auto selected = integer_constant(condition);
-       selected && !current.subroutine)
+       selected && !current.subroutine && !enum_result)
       return typecast_exprt::conditional_cast(
         integral_operand(expression(*selected ? c->left() : c->right())), t);
     auto result = if_exprt{
       boolean(expression(condition)),
       integral_operand(expression(c->left())),
       integral_operand(expression(c->right()))};
-    result.type() =
-      result.true_case().type() == t ? result.true_case().type() : t;
+    result.type() = !enum_result && result.true_case().type() == t
+                      ? result.true_case().type()
+                      : t;
     return result;
   }
   if(const auto *c = e.as_if<ConcatenationExpression>())
@@ -369,6 +460,8 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
   if(const auto *s = e.as_if<ElementSelectExpression>())
   {
     auto src = expression(s->value(), as_lvalue);
+    if(src.type().id() == ID_struct || src.type().id() == ID_union)
+      gap(at, "direct aggregate bit select");
     const auto index = integer_constant(s->selector());
     if(src.type().id() == ID_array)
     {
@@ -410,6 +503,8 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
                       ? ID_verilog_indexed_part_select_plus
                       : ID_verilog_indexed_part_select_minus;
     auto src = expression(s->value(), as_lvalue);
+    if(src.type().id() == ID_struct || src.type().id() == ID_union)
+      gap(at, "direct aggregate part select");
     auto right = part_select_bound(s->right());
     if(src.type().id() == ID_array)
     {
@@ -490,6 +585,27 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
 exprt loweringt::assignment_value(const Expression &source, const typet &target)
   const
 {
+  if(target.id() == ID_struct)
+  {
+    const auto *simple = source.as_if<SimpleAssignmentPatternExpression>();
+    const auto *named = source.as_if<StructuredAssignmentPatternExpression>();
+    if(simple || named)
+    {
+      // A typed pattern binds its elements to the prefix type. Equal
+      // packed widths can hide a different field layout at assignment.
+      const auto at = source.sourceRange.start();
+      if(!same_layout(type(*source.type, at), target))
+        gap(at, "struct assignment pattern layout conversion");
+      const auto values = simple ? simple->elements() : named->elements();
+      const auto &fields = to_struct_type(target).components();
+      if(values.size() != fields.size())
+        gap(at, "incomplete struct assignment pattern");
+      exprt::operandst entries;
+      for(size_t i = 0; i < fields.size(); ++i)
+        entries.push_back(assignment_value(*values[i], fields[i].type()));
+      return node(ID_struct, target, std::move(entries));
+    }
+  }
   // A one-bit assignment takes the low bit. A Boolean expression in a
   // condition instead tests whether any bit is set.
   if(target.id() == ID_bool)
@@ -503,8 +619,13 @@ exprt loweringt::assignment_value(const Expression &source, const typet &target)
         from_integer(0, integer_typet{})};
   }
   auto rhs = expression(source);
-  if(target.id() == ID_array || rhs.type().id() == ID_array)
-    return array_conversion(std::move(rhs), target, source.sourceRange.start());
+  if(
+    target.get(ID_C_verilog_type) == ID_verilog_enum &&
+    !same_layout(rhs.type(), target))
+    gap(source.sourceRange.start(), "assignment between distinct enum types");
+  if(aggregate(target) || aggregate(rhs.type()))
+    return aggregate_conversion(
+      std::move(rhs), target, source.sourceRange.start());
   // A context widens both self-determined operands of these Verilog
   // operations. Keep the annotations of that assignment context.
   if(
@@ -529,7 +650,7 @@ exprt loweringt::assignment_value(const Expression &source, const typet &target)
   }
   if(
     rhs.id() == ID_typecast && rhs.type() == target &&
-    to_typecast_expr(rhs).op().type().id() != ID_array)
+    !aggregate(to_typecast_expr(rhs).op().type()))
     rhs.type() = target;
   return typecast_exprt::conditional_cast(rhs, target);
 }
