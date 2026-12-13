@@ -5,6 +5,7 @@
 #include <slang/ast/EvalContext.h>
 #include <slang/ast/types/NetType.h>
 #include <slang/syntax/AllSyntax.h>
+#include <verilog/convert_literals.h>
 #include <verilog/verilog_bind.h>
 
 #include "slang_lowering.h"
@@ -84,7 +85,7 @@ void loweringt::declare(
   if(net && net->isImplicit)
     result.type = unsignedbv_typet{1};
   else if(
-    net && !port && result.type.id() != ID_array &&
+    net && !port && !aggregate(result.type) &&
     result.type.get(ID_C_verilog_vector_type).empty())
     result.type.set(ID_C_verilog_vector_type, ID_wire);
   result.is_lvalue = s.kind == SymbolKind::Variable;
@@ -118,7 +119,7 @@ void loweringt::declare(
   if(const auto *p = s.as_if<ParameterSymbol>())
   {
     const auto &value = p->getValue();
-    if(!value.isInteger() || result.type.id() == ID_array)
+    if(!value.isInteger() || aggregate(result.type))
       gap(at, "noninteger parameter");
     result.is_macro = true;
     result.value = literal(value.integer(), result.type, at);
@@ -515,10 +516,15 @@ void loweringt::instance_item(
                 : expression(*actual, true);
       if(
         port->direction == ArgumentDirection::Out &&
-        (value.type().id() == ID_array ||
-         formal_symbol.type().id() == ID_array) &&
-        !same_array_type(value.type(), formal_symbol.type()))
-        gap(child.location, "array output port conversion");
+        (aggregate(value.type()) || aggregate(formal_symbol.type()) ||
+         value.type().get(ID_C_verilog_type) == ID_verilog_enum ||
+         formal_symbol.type().get(ID_C_verilog_type) == ID_verilog_enum) &&
+        !same_layout(value.type(), formal_symbol.type()))
+        gap(
+          child.location,
+          value.type().id() == ID_array || formal_symbol.type().id() == ID_array
+            ? "array output port conversion"
+            : "aggregate or enum output port conversion");
     }
     if(named)
     {
@@ -592,6 +598,53 @@ void loweringt::generate_block(
   current.scope = outer;
 }
 
+void loweringt::declare_enum(const EnumType &enumeration)
+{
+  if(identifiers.count(&enumeration))
+    return;
+  auto at = enumeration.location;
+  if(!enumeration.getSyntax())
+    gap(at, "enum without declaration");
+  auto raw =
+    declaration_type(enumeration.getSyntax()->as_if<syntax::EnumTypeSyntax>());
+  if(!raw)
+    gap(at, "enum syntax");
+  auto &decl = to_verilog_enum_type(*raw);
+  const auto name = current.prefix + id2string(decl.base_name());
+  identifiers.emplace(&enumeration, name);
+  const auto base = type(enumeration, at);
+  size_t index = 0;
+  for(const auto &member : enumeration.values())
+  {
+    check_attributes(member);
+    const auto &value = member.getValue();
+    if(!value.isInteger() || index >= decl.enum_names().size())
+      gap(member.location, "enum value");
+    auto &entry = decl.enum_names()[index++];
+    auto symbol = named_symbol(std::string(member.name), base, member.location);
+    if(entry.base_name() != symbol.base_name)
+      gap(member.location, "expanded enumerator");
+    symbol.is_file_local = true;
+    symbol.is_macro = true;
+    symbol.value = literal(value.integer(), base, member.location);
+    if(
+      entry.value().id() == ID_constant &&
+      convert_integral_literal(id2string(entry.value().get(ID_value))).type() ==
+        base)
+      symbol.value.set("#verilog_value", entry.value().get(ID_value));
+    entry.identifier(symbol.name);
+    identifiers.emplace(&member, symbol.name);
+    add(std::move(symbol));
+  }
+  if(index != decl.enum_names().size())
+    gap(at, "unresolved enumerator");
+  type_symbolt symbol{name, *raw, ID_Verilog};
+  symbol.module = root;
+  symbol.is_file_local = true;
+  symbol.location = location(sources, at);
+  add(std::move(symbol));
+}
+
 void loweringt::members(const Scope &scope, declaration_passt *declarations)
 {
   // Each iteration reuses the same syntax, but has its own item list.
@@ -620,6 +673,10 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     groups.clear();
   };
   current.last_declaration = nullptr;
+  if(declarations)
+    for(const auto &entry : scope.membersOfType<TransparentMemberSymbol>())
+      if(const auto *member = entry.wrapped.as_if<EnumValueSymbol>())
+        declare_enum(member->getType().getCanonicalType().as<EnumType>());
   for(const auto &s : scope.members())
   {
     if(!declarations && scope.asSymbol().kind == SymbolKind::InstanceBody)
@@ -633,6 +690,9 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
       }
     }
     check_attributes(s);
+    if(const auto *entry = s.as_if<TransparentMemberSymbol>();
+       entry && entry->wrapped.kind == SymbolKind::EnumValue)
+      continue;
     if(const auto *loop = s.as_if<GenerateBlockArraySymbol>())
     {
       const auto name = loop->getExternalName();
@@ -658,6 +718,33 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     {
       if(!block->isUninstantiated)
         generate_block(*block, block->getExternalName(), declarations);
+      continue;
+    }
+    if(const auto *alias = s.as_if<TypeAliasType>())
+    {
+      const auto *written = alias->targetType.getTypeSyntax();
+      if(
+        !written ||
+        (!alias->isStruct() && !alias->isUnion() && !alias->isEnum()))
+        gap(alias->location, "typedef");
+      if(declarations)
+      {
+        auto symbol = named_symbol(
+          std::string(alias->name),
+          type(*alias, alias->location, nullptr, false),
+          alias->location);
+        symbol.is_type = true;
+        symbol.is_macro = true;
+        identifiers.emplace(alias, symbol.name);
+        add(std::move(symbol));
+      }
+      else
+        declaration(
+          symbols.lookup_ref(identifiers.at(alias)),
+          ID_typedef,
+          nullptr,
+          alias->getSyntax(),
+          written);
       continue;
     }
     if(declarations)

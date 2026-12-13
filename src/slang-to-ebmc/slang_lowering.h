@@ -32,6 +32,12 @@ source_locationt location(const SourceManager &sources, SourceLocation loc);
 exprt node(irep_idt id, typet type, exprt::operandst operands);
 exprt boolean(exprt value);
 
+inline bool aggregate(const typet &type)
+{
+  return type.id() == ID_array || type.id() == ID_struct ||
+         type.id() == ID_union;
+}
+
 class loweringt
 {
   const SourceManager &sources;
@@ -72,12 +78,14 @@ class loweringt
   typet type(
     const Type &t,
     SourceLocation at,
-    const ValueSymbol *decl = nullptr) const;
+    const ValueSymbol *decl = nullptr,
+    bool storage = true) const;
   exprt literal(const SVInt &n, const typet &t, SourceLocation at) const;
 
   symbolt named_symbol(irep_idt base, const typet &t, SourceLocation at) const;
   void add(symbolt symbol);
   void check_attributes(const Symbol &s) const;
+  void declare_enum(const EnumType &);
 
   std::optional<int64_t> integer_constant(const Expression &e) const;
   int64_t part_select_bound(const Expression &e) const;
@@ -85,10 +93,13 @@ class loweringt
     const;
   std::string spelling(const Expression &expr) const;
   exprt expression(const Expression &e, bool as_lvalue = false) const;
-  static bool same_array_type(const typet &, const typet &);
-  bool array_operand(const Expression &, const exprt &) const;
-  exprt
-  array_conversion(exprt value, const typet &target, SourceLocation at) const;
+  static bool same_layout(const typet &, const typet &);
+  std::optional<irep_idt>
+  aggregate_kind(const Expression &, const exprt &) const;
+  exprt aggregate_conversion(
+    exprt value,
+    const typet &target,
+    SourceLocation at) const;
   exprt assignment_value(const Expression &source, const typet &target) const;
 
   bool plain_nonansi_output(std::string_view name) const;
