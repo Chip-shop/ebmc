@@ -6,5 +6,6 @@ operators.sv
 ^\[main\.shift\].*: PROVED up to bound 5$
 ^\[main\.less\].*: PROVED up to bound 5$
 ^\[main\.truncate\].*: PROVED up to bound 5$
+^\[main\.nonzero\].*: PROVED up to bound 5$
 ^EXIT=0$
 ^SIGNAL=0$

@@ -21,6 +21,10 @@ exprt node(irep_idt id, typet type, exprt::operandst operands)
 
 exprt boolean(exprt value)
 {
+  // The shared array-to-bool cast extracts bit zero. A condition tests
+  // the whole packed value, unlike an assignment to a scalar.
+  if(value.type().id() == ID_array)
+    throw lowering_gapt{value.source_location(), "packed array condition"};
   if(value.type().id() == ID_bool)
     return value;
   mp_integer integer;
@@ -200,13 +204,22 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       return integral_operand(value);
     if(u->op == U::LogicalNot)
       return node(ID_not, bool_typet{}, {boolean(std::move(value))});
-    if(u->op == U::BitwiseNot && same_array_type(value.type(), t))
+    if(u->op == U::BitwiseNot)
     {
-      const auto operand_type = value.type();
-      return node(
-        operand_type.id() == ID_bool ? ID_not : ID_bitnot,
-        operand_type,
-        {std::move(value)});
+      // Assignment context may already have flattened the operand.
+      const auto &operand = u->operand().unwrapImplicitConversions();
+      if(
+        value.type().id() == ID_array ||
+        type(*operand.type, at).id() == ID_array)
+        gap(at, "packed array complement");
+      if(value.type() == t)
+      {
+        const auto operand_type = value.type();
+        return node(
+          operand_type.id() == ID_bool ? ID_not : ID_bitnot,
+          operand_type,
+          {std::move(value)});
+      }
     }
     value = integral_operand(value);
     t = integral_type(t);
@@ -253,6 +266,10 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     auto rhs = expression(b->right());
     if(id == ID_ashr && !b->left().type->isSigned())
       id = ID_lshr;
+    if(
+      id == ID_verilog_implies &&
+      (lhs.type().id() == ID_array || rhs.type().id() == ID_array))
+      gap(at, "packed array condition");
     if(id == ID_and || id == ID_or)
     {
       lhs = boolean(std::move(lhs));
