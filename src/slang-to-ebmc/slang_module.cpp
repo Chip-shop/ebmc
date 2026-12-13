@@ -130,6 +130,8 @@ void loweringt::declare(
     }
     if(init && init->kind == ExpressionKind::IntegerLiteral && init->syntax)
       result.value.set("#verilog_value", spelling(*init));
+    else if(init && init->kind == ExpressionKind::Call)
+      constant_call_spelling(init->as<CallExpression>(), result.value);
     else if(init && init->as_if<ValueExpressionBase>())
     {
       const auto *parameter = &init->as<ValueExpressionBase>().symbol;
@@ -322,6 +324,7 @@ void loweringt::select_module(const InstanceSymbol &instance)
 {
   current = module_contextt{};
   current.prefix = instance_name(instance) + ".";
+  current.instance_prefix_length = current.prefix.size();
   current.module = module_name(instance);
   current.scope = &instance.body;
   current.lexical_prefix = std::string(instance.getDefinition().name) + ".";
@@ -553,7 +556,6 @@ void loweringt::generate_block(
   const std::string &name,
   declaration_passt *declarations)
 {
-  check_attributes(block);
   if(declarations)
     add(named_symbol(name, typet{ID_named_block}, block.location));
   const auto *outer = current.scope;
@@ -633,6 +635,7 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
       }
       for(const auto *block : loop->entries)
       {
+        check_attributes(*block);
         const auto *index = block->getArrayIndex();
         if(!index || index->hasUnknown() || index->isNegative())
           gap(s.location, "invalid genvar index");
@@ -653,6 +656,8 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     {
       if(const auto *child = s.as_if<InstanceSymbol>())
         declarations->children.push_back(child);
+      else if(const auto *sub = s.as_if<SubroutineSymbol>())
+        declare_subroutine(*sub);
       else if(s.kind == SymbolKind::Genvar)
         add(named_symbol(
           std::string(s.name), verilog_genvar_typet{}, s.location));
@@ -666,6 +671,9 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     }
     switch(s.kind)
     {
+    case SymbolKind::Subroutine:
+      subroutine_item(s.as<SubroutineSymbol>());
+      break;
     case SymbolKind::Net:
     case SymbolKind::Variable:
       declaration_item(s.as<ValueSymbol>());

@@ -63,10 +63,14 @@ std::string loweringt::spelling(const Expression &expr) const
 exprt loweringt::expression(const Expression &e, bool as_lvalue) const
 {
   const auto at = e.sourceRange.start();
+  if(const auto *invocation = e.as_if<CallExpression>())
+    return call(*invocation, false);
   if(e.kind == ExpressionKind::LValueReference && current.compound_lhs)
     return expression(*current.compound_lhs);
   if(const auto *ref = e.as_if<ValueExpressionBase>())
   {
+    if(!as_lvalue && current.unwritten_locals.count(&ref->symbol))
+      gap(at, "read before local assignment");
     if(const auto *param = ref->symbol.as_if<ParameterSymbol>();
        param && param->isFromGenvar())
     {
@@ -208,7 +212,8 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       gap(at, "conditional pattern");
     auto &condition = *c->conditions.front().expr;
     // Do not inspect an unselected operand of a constant conditional.
-    if(const auto selected = integer_constant(condition))
+    if(const auto selected = integer_constant(condition);
+       selected && !current.subroutine)
       return typecast_exprt::conditional_cast(
         expression(*selected ? c->left() : c->right()), t);
     auto result = if_exprt{

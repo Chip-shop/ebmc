@@ -42,11 +42,14 @@ class loweringt
   std::map<const Symbol *, irep_idt> identifiers;
   std::map<const syntax::SyntaxNode *, irep_idt> block_ids;
   std::set<const syntax::SyntaxNode *> redeclarations;
+  std::map<const SubroutineSymbol *, bool> reaches_recursion;
+  std::set<const SubroutineSymbol *> value_returns;
   symbol_tablet symbols;
 
   struct module_contextt
   {
     std::string prefix;
+    size_t instance_prefix_length = 0;
     irep_idt module;
     const Scope *scope = nullptr;
     std::string lexical_prefix;
@@ -55,6 +58,8 @@ class loweringt
     verilog_module_exprt items;
     const Symbol *clock = nullptr;
     const Expression *compound_lhs = nullptr;
+    const SubroutineSymbol *subroutine = nullptr;
+    std::set<const Symbol *> unwritten_locals;
     size_t assertion_counter = 0;
     unsigned loop_depth = 0;
     bool unevaluated_branch = false;
@@ -85,6 +90,16 @@ class loweringt
 
   bool plain_nonansi_output(std::string_view name) const;
   void declare(const ValueSymbol &s, const PortSymbol *port, module_typet &mt);
+  void declare_subroutine(const SubroutineSymbol &sub);
+  bool index_calls(const SubroutineSymbol &sub);
+  void check_recursion(const SubroutineSymbol &sub) const;
+  void check_subroutine_exit(SourceLocation at) const;
+  static irep_idt local_lifetime(const VariableSymbol &var);
+  void subroutine_item(const SubroutineSymbol &sub);
+  std::string frame_suffix(const SubroutineSymbol &sub) const;
+  void constant_call_spelling(const CallExpression &call, exprt &value) const;
+  verilog_function_callt
+  call(const CallExpression &expr, bool as_statement) const;
 
   symbolt
   new_property(AssertionKind kind, std::string label, SourceLocation at);
