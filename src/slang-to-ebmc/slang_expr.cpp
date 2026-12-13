@@ -5,6 +5,7 @@
 #include <slang/ast/EvalContext.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxPrinter.h>
+#include <verilog/aval_bval_encoding.h>
 #include <verilog/convert_literals.h>
 #include <verilog/verilog_bits.h>
 
@@ -21,6 +22,9 @@ exprt node(irep_idt id, typet type, exprt::operandst operands)
 
 exprt boolean(exprt value)
 {
+  if(is_four_valued(value))
+    throw lowering_gapt{
+      value.source_location(), "four-state Boolean conversion"};
   // The shared aggregate-to-bool cast extracts bit zero. A condition tests
   // the whole packed value, unlike an assignment to a scalar.
   if(aggregate(value.type()))
@@ -35,13 +39,21 @@ exprt boolean(exprt value)
   return typecast_exprt{std::move(value), bool_typet{}};
 }
 
-std::optional<int64_t> loweringt::integer_constant(const Expression &e) const
+std::optional<int64_t>
+loweringt::integer_constant(const Expression &e, bool conditional) const
 {
   EvalContext context(current.scope->asSymbol());
   const auto value = e.eval(context);
   if(!value.isInteger())
     return {};
   const auto &number = value.integer();
+  // An X/Z selector merges the two arms. It never picks one statically.
+  if(number.hasUnknown())
+  {
+    if(conditional)
+      return {};
+    gap(e.sourceRange.start(), "unknown integer constant");
+  }
   const auto result = number.as<int64_t>();
   if(!result || (!number.isSigned() && *result < 0))
     gap(e.sourceRange.start(), "unknown or oversized integer constant");
@@ -79,7 +91,33 @@ std::string loweringt::spelling(const Expression &expr) const
     literal->kind != K::IntegerVectorExpression &&
     literal->kind != K::UnbasedUnsizedLiteralExpression)
     gap(expr.sourceRange.start(), "nonliteral integer syntax");
-  return syntax::SyntaxPrinter{}.setIncludeTrivia(false).print(*literal).str();
+  auto text =
+    syntax::SyntaxPrinter{}.setIncludeTrivia(false).print(*literal).str();
+  // Native includes the optional leading horizontal whitespace in the
+  // token for a based number with no size (but not in 'x or 'z).
+  if(text.size() > 2 && text.front() == '\'')
+  {
+    std::string_view space;
+    for(const auto &trivia : literal->getFirstToken().trivia())
+      space = trivia.kind == parsing::TriviaKind::Whitespace
+                ? trivia.getRawText()
+                : std::string_view{};
+    text.insert(0, space);
+  }
+  return text;
+}
+
+// Recover a Boolean before a context-driven unsigned extension.
+static const exprt *
+extended_scalar(const Expression &source, const exprt &value)
+{
+  const auto *conversion = source.as_if<ConversionExpression>();
+  if(
+    !conversion || !conversion->isImplicit() || value.id() != ID_typecast ||
+    value.type().id() != ID_unsignedbv)
+    return nullptr;
+  const auto &op = to_typecast_expr(value).op();
+  return op.type().id() == ID_bool ? &op : nullptr;
 }
 
 // Integral operators consume an unsigned vector even when slang retains
@@ -241,23 +279,45 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     const auto &value = e.kind == ExpressionKind::IntegerLiteral
                           ? e.as<IntegerLiteral>().getValue()
                           : e.as<UnbasedUnsizedIntegerLiteral>().getValue();
-    if(value.hasUnknown())
-      gap(at, "X/Z literal");
     if(!e.syntax)
       return literal(value, t, at);
-    auto text = spelling(e);
-    if(text.size() > 2 && text.front() == '\'')
-      text.insert(text.begin(), ' ');
+    const auto text = spelling(e);
     auto result = convert_integral_literal(text);
     if(result.id() == ID_verilog_unbased_unsized_literal)
       result = to_verilog_unbased_unsized_literal_expr(result).with_context(
         value.getBitWidth());
+    if(value.hasUnknown() && !is_four_valued(result))
+      gap(at, "unknown literal conversion");
     result.set("#verilog_value", text);
     return result;
   }
   if(const auto *c = e.as_if<ConversionExpression>())
   {
     auto value = expression(c->operand(), as_lvalue);
+    if(is_four_valued(value) && c->type->isFourState())
+    {
+      if(
+        !c->isImplicit() || aggregate(t) ||
+        t.get(ID_C_verilog_type) == ID_verilog_enum)
+        gap(at, "four-state conversion");
+      t = make_four_valued(t);
+    }
+    if(
+      is_four_valued(value) && c->isImplicit() &&
+      c->type->getBitWidth() > verilog_bits(value.type()))
+    {
+      // An unsized based literal extends a leading X/Z beyond 32 bits.
+      // A propagated unsigned context zero-extends a signed arm, whereas
+      // a direct assignment extends according to the RHS signedness.
+      if(value.id() == ID_verilog_based_unsized_literal)
+        value = to_verilog_based_unsized_literal_expr(value).with_context(
+          c->type->getBitWidth());
+      else if(
+        c->conversionKind == ConversionKind::Propagated &&
+        value.type().id() == ID_verilog_signedbv &&
+        (t.id() == ID_unsignedbv || t.id() == ID_verilog_unsignedbv))
+        return zero_extend_exprt{std::move(value), t};
+    }
     if(t.get(ID_C_verilog_type) == ID_verilog_enum)
     {
       if(c->conversionKind == ConversionKind::Explicit)
@@ -293,6 +353,8 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       {U::BitwiseNor, ID_reduction_nor},
       {U::BitwiseXnor, ID_reduction_xnor}};
     auto value = expression(u->operand());
+    if(is_four_valued(value))
+      gap(at, "four-state unary operator");
     if(u->op == U::Plus)
       return integral_operand(value);
     if(u->op == U::LogicalNot)
@@ -353,6 +415,14 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     auto id = found->second;
     auto lhs = expression(b->left());
     auto rhs = expression(b->right());
+    if(is_four_valued(lhs) || is_four_valued(rhs))
+    {
+      if(
+        (id != ID_verilog_case_equality && id != ID_verilog_case_inequality) ||
+        lhs.type() != rhs.type())
+        gap(at, "four-state binary operator");
+      return node(id, bool_typet{}, {std::move(lhs), std::move(rhs)});
+    }
     if(id == ID_ashr && !b->left().type->isSigned())
       id = ID_lshr;
     if(
@@ -402,17 +472,22 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       id == ID_equal || id == ID_notequal || id == ID_lt || id == ID_le ||
       id == ID_gt || id == ID_ge || id == ID_verilog_implies)
       t = bool_typet{};
-    if(lhs.type().id() == ID_bool && rhs.type().id() == ID_bool)
+    const auto bitwise = id == ID_bitand   ? ID_and
+                         : id == ID_bitor  ? ID_or
+                         : id == ID_bitxor ? ID_xor
+                                           : irep_idt{};
+    if(!bitwise.empty())
     {
-      const auto bitwise = id == ID_bitand   ? ID_and
-                           : id == ID_bitor  ? ID_or
-                           : id == ID_bitxor ? ID_xor
-                                             : irep_idt{};
-      if(!bitwise.empty())
+      if(lhs.type().id() == ID_bool && rhs.type().id() == ID_bool)
       {
         const auto operand_type = lhs.type();
         return node(bitwise, operand_type, {std::move(lhs), std::move(rhs)});
       }
+      // Native applies the comparison width to the scalar result.
+      const auto *l = extended_scalar(b->left(), lhs);
+      const auto *r = extended_scalar(b->right(), rhs);
+      if(l && r && lhs.type() == t && rhs.type() == t)
+        return typecast_exprt{node(bitwise, l->type(), {*l, *r}), t};
     }
     if(
       lhs.type() == t &&
@@ -432,16 +507,35 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       gap(at, "unpacked aggregate conditional");
     t = integral_type(t);
     auto &condition = *c->conditions.front().expr;
-    // Do not inspect an unselected operand of a constant conditional.
+    // Preserve a selected X/Z arm as part of the driver expression.
     const bool enum_result = t.get(ID_C_verilog_type) == ID_verilog_enum;
-    if(const auto selected = integer_constant(condition);
+    if(const auto selected = integer_constant(condition, true);
        selected && !current.subroutine && !enum_result)
-      return typecast_exprt::conditional_cast(
-        integral_operand(expression(*selected ? c->left() : c->right())), t);
-    auto result = if_exprt{
-      boolean(expression(condition)),
-      integral_operand(expression(c->left())),
-      integral_operand(expression(c->right()))};
+    {
+      auto value =
+        integral_operand(expression(*selected ? c->left() : c->right()));
+      if(!is_four_valued(value))
+        return typecast_exprt::conditional_cast(value, t);
+    }
+    auto test = expression(condition);
+    auto yes = integral_operand(expression(c->left()));
+    auto no = integral_operand(expression(c->right()));
+    if(!is_four_valued(test))
+      test = boolean(std::move(test));
+    if(is_four_valued(test) || is_four_valued(yes) || is_four_valued(no))
+    {
+      if(enum_result || aggregate(t))
+        gap(at, "four-state conditional result");
+      t = make_four_valued(t);
+      const auto arm = [&](const Expression &source, const exprt &value)
+      {
+        const auto *scalar = extended_scalar(source, value);
+        return typecast_exprt::conditional_cast(scalar ? *scalar : value, t);
+      };
+      return node(
+        ID_if, t, {std::move(test), arm(c->left(), yes), arm(c->right(), no)});
+    }
+    auto result = if_exprt{std::move(test), std::move(yes), std::move(no)};
     result.type() = !enum_result && result.true_case().type() == t
                       ? result.true_case().type()
                       : t;
@@ -450,19 +544,74 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
   if(const auto *c = e.as_if<ConcatenationExpression>())
   {
     exprt::operandst parts;
+    bool four_state = false;
     for(const auto *operand : c->operands())
-      parts.push_back(integral_operand(expression(*operand, as_lvalue)));
+    {
+      auto part = integral_operand(expression(*operand, as_lvalue));
+      if(
+        part.id() == ID_verilog_based_unsized_literal ||
+        part.id() == ID_verilog_unbased_unsized_literal)
+        gap(at, "unsized concatenation operand");
+      four_state |= is_four_valued(part);
+      if(
+        part.type().id() == ID_signedbv ||
+        part.type().id() == ID_verilog_signedbv)
+      {
+        const auto width =
+          numeric_cast_v<std::size_t>(verilog_bits(part.type()));
+        typet unsigned_type = unsignedbv_typet{width};
+        if(is_four_valued(part))
+          unsigned_type = verilog_unsignedbv_typet{width};
+        part = typecast_exprt{std::move(part), unsigned_type};
+      }
+      parts.push_back(std::move(part));
+    }
+    if(four_state)
+    {
+      for(auto &part : parts)
+      {
+        const auto width =
+          numeric_cast_v<std::size_t>(verilog_bits(part.type()));
+        part = typecast_exprt::conditional_cast(
+          part, verilog_unsignedbv_typet{width});
+      }
+      return node(
+        ID_concatenation,
+        verilog_unsignedbv_typet{e.type->getBitWidth()},
+        std::move(parts));
+    }
     return node(
       ID_concatenation,
       unsignedbv_typet{e.type->getBitWidth()},
       std::move(parts));
   }
+  if(const auto *rep = e.as_if<ReplicationExpression>())
+  {
+    const auto count = integer_constant(rep->count());
+    if(!count || *count <= 0 || as_lvalue)
+      gap(at, "replication count or target");
+    auto value = expression(rep->concat());
+    if(value.id() == ID_concatenation && value.operands().size() == 1)
+      value = exprt{value.operands().front()};
+    t = unsignedbv_typet{e.type->getBitWidth()};
+    if(is_four_valued(value))
+      t = make_four_valued(t);
+    return node(
+      ID_replication,
+      t,
+      {from_integer(*count, natural_typet{}), std::move(value)});
+  }
   if(const auto *s = e.as_if<ElementSelectExpression>())
   {
     auto src = expression(s->value(), as_lvalue);
+    if(is_four_valued(src))
+      gap(at, "four-state bit select");
     if(src.type().id() == ID_struct || src.type().id() == ID_union)
       gap(at, "direct aggregate bit select");
     const auto index = integer_constant(s->selector());
+    auto selector = expression(s->selector());
+    if(is_four_valued(selector))
+      gap(at, "four-state select index");
     if(src.type().id() == ID_array)
     {
       const auto &array = to_verilog_array_type(src.type());
@@ -472,7 +621,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       return node(
         ID_verilog_bit_select,
         std::move(element),
-        {std::move(src), expression(s->selector())});
+        {std::move(src), std::move(selector)});
     }
     if(type(*s->value().type, at).id() == ID_array)
       gap(at, "element select on a flattened array expression");
@@ -492,7 +641,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     return node(
       ID_verilog_bit_select,
       bool_typet{},
-      {std::move(src), expression(s->selector())});
+      {std::move(src), std::move(selector)});
   }
   if(const auto *s = e.as_if<RangeSelectExpression>())
   {
@@ -503,6 +652,8 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
                       ? ID_verilog_indexed_part_select_plus
                       : ID_verilog_indexed_part_select_minus;
     auto src = expression(s->value(), as_lvalue);
+    if(is_four_valued(src))
+      gap(at, "four-state part select");
     if(src.type().id() == ID_struct || src.type().id() == ID_union)
       gap(at, "direct aggregate part select");
     auto right = part_select_bound(s->right());
@@ -619,6 +770,26 @@ exprt loweringt::assignment_value(const Expression &source, const typet &target)
         from_integer(0, integer_typet{})};
   }
   auto rhs = expression(source);
+  // A direct assignment sizes the original four-state literal once.
+  if(const auto *conversion = source.as_if<ConversionExpression>();
+     conversion && conversion->isImplicit() && rhs.id() == ID_typecast &&
+     is_four_valued(rhs) &&
+     (target.id() == ID_signedbv || target.id() == ID_unsignedbv) &&
+     target.get(ID_C_verilog_type) != ID_verilog_enum &&
+     make_four_valued(target) == rhs.type() &&
+     source.unwrapImplicitConversions().kind == ExpressionKind::IntegerLiteral)
+  {
+    const auto &operand = to_typecast_expr(rhs).op();
+    // Keep the signed widening. Once it reaches the target width, the
+    // assignment itself performs the final unsigned reinterpretation.
+    if(
+      (conversion->operand().kind == ExpressionKind::IntegerLiteral &&
+       operand.type().id() == rhs.type().id()) ||
+      (target.id() == ID_unsignedbv &&
+       operand.type().id() == ID_verilog_signedbv &&
+       verilog_bits(operand.type()) == verilog_bits(target)))
+      return typecast_exprt{operand, target};
+  }
   if(
     target.get(ID_C_verilog_type) == ID_verilog_enum &&
     !same_layout(rhs.type(), target))

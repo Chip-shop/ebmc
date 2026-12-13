@@ -7,6 +7,7 @@
 #include <slang/syntax/AllSyntax.h>
 #include <verilog/convert_literals.h>
 #include <verilog/verilog_bind.h>
+#include <verilog/verilog_tristate.h>
 
 #include "slang_lowering.h"
 
@@ -72,16 +73,29 @@ void loweringt::declare(
   check_attributes(s);
   const auto at = s.location;
   const auto *net = s.as_if<NetSymbol>();
+  auto result =
+    named_symbol(std::string(s.name), type(s.getType(), at, &s), at);
   if(net)
   {
     auto [drive0, drive1] = net->getDriveStrength();
-    if(
-      net->netType.netKind != NetType::Wire || net->getDelay() || drive0 ||
-      drive1)
-      gap(at, "net " + std::string(s.name));
+    if(net->getDelay() || net->getChargeStrength() || drive0 || drive1)
+      gap(at, "delayed or strength-qualified net");
+    if(net->netType.netKind != NetType::Wire)
+    {
+      static const std::map<NetType::NetKind, irep_idt> kinds = {
+        {NetType::Tri, ID_tri},
+        {NetType::Tri0, ID_tri0},
+        {NetType::Tri1, ID_tri1},
+        {NetType::TriReg, ID_trireg},
+        {NetType::UWire, ID_uwire}};
+      const auto kind = kinds.find(net->netType.netKind);
+      if(
+        kind == kinds.end() || port || !is_tristate_net_type(result.type) ||
+        aggregate(result.type))
+        gap(at, "net " + std::string(s.name));
+      result.type.set("#net_kind", kind->second);
+    }
   }
-  auto result =
-    named_symbol(std::string(s.name), type(s.getType(), at, &s), at);
   if(net && net->isImplicit)
     result.type = unsignedbv_typet{1};
   else if(
@@ -91,9 +105,15 @@ void loweringt::declare(
   result.is_lvalue = s.kind == SymbolKind::Variable;
   if(port)
   {
+    const bool inout = port->direction == ArgumentDirection::InOut;
     if(
-      port->name != s.name || (port->direction != ArgumentDirection::In &&
-                               port->direction != ArgumentDirection::Out))
+      inout && (!net || !port->isAnsiPort || result.type.id() != ID_bool ||
+                result.type.get(ID_C_verilog_type) == ID_verilog_enum))
+      gap(at, "non-scalar or non-ANSI inout port");
+    if(
+      port->name != s.name ||
+      (port->direction != ArgumentDirection::In &&
+       port->direction != ArgumentDirection::Out && !inout))
       gap(at, "port " + std::string(port->name));
     if(port->getInitializer())
       gap(at, "port declaration initializer");
@@ -107,14 +127,16 @@ void loweringt::declare(
       result.type.remove(ID_C_verilog_vector_type);
     else if(!port->isAnsiPort && s.getInitializer())
       gap(at, "initializer on a port redeclaration");
-    result.is_input = port->direction == ArgumentDirection::In;
-    result.is_output = !result.is_input;
+    result.is_input = inout || port->direction == ArgumentDirection::In;
+    result.is_output = inout || port->direction == ArgumentDirection::Out;
     result.is_lvalue &= result.is_output;
     mt.ports().emplace_back(
       result.name,
       result.base_name,
       result.type,
-      result.is_input ? ID_input : ID_output);
+      inout             ? ID_inout
+      : result.is_input ? ID_input
+                        : ID_output);
   }
   if(const auto *p = s.as_if<ParameterSymbol>())
   {
@@ -217,9 +239,12 @@ void loweringt::declaration_item(const ValueSymbol &s)
     port && (!parent || (parent->kind != syntax::SyntaxKind::DataDeclaration &&
                          parent->kind != syntax::SyntaxKind::NetDeclaration)))
     return;
+  const auto kind = symbol.type.get("#net_kind");
   declaration(
     symbol,
-    symbol.is_lvalue ? ID_reg : ID_wire,
+    symbol.is_lvalue ? ID_reg
+    : kind.empty()   ? ID_wire
+                     : kind,
     s.getInitializer(),
     parent,
     s.getDeclaredType()->getTypeSyntax(),
@@ -442,6 +467,74 @@ void loweringt::instance_parameters(
   }
 }
 
+void loweringt::switch_item(
+  const PrimitiveInstanceSymbol &gate,
+  std::map<const syntax::SyntaxNode *, std::size_t> &groups)
+{
+  const auto at = gate.location;
+  const auto *syntax = gate.getSyntax();
+  const auto *instance =
+    syntax ? syntax->as_if<syntax::HierarchicalInstanceSyntax>() : nullptr;
+  const irep_idt kind{std::string(gate.primitiveType.name)};
+  const auto [drive0, drive1] = gate.getDriveStrength();
+  if(!instance || !instance->parent || !is_tristate_switch(kind))
+    gap(at, "primitive " + id2string(kind));
+  if(drive0 || drive1 || gate.getDelay())
+    gap(at, "delayed or strength-qualified switch");
+  for(const auto *connection : instance->connections)
+    if(!connection->attributes.empty())
+      gap(at, "switch connection attributes");
+
+  const auto anon = block_ids.find(instance);
+  if(!instance->decl && anon == block_ids.end())
+    gap(at, "unindexed switch instance");
+  const auto base = instance->decl ? std::string(gate.name) : anon->second;
+  auto symbol = named_symbol(base, typet{ID_primitive_module_instance}, at);
+  symbol.value = verilog_module_instancet{verilog_module_symbol(kind)};
+  add(std::move(symbol));
+
+  verilog_inst_baset::instancet item;
+  item.id(ID_inst);
+  item.base_name(base);
+  item.type() = bool_typet{};
+  item.add_source_location() = location(sources, at);
+  const auto ports = gate.getPortConnections();
+  if(ports.size() != gate.primitiveType.ports.size() || ports.empty())
+    gap(at, "switch terminal count");
+  for(const auto *port : ports)
+  {
+    const bool output = item.connections().empty();
+    if(output)
+      if(const auto *assignment = port->as_if<AssignmentExpression>())
+        port = &assignment->left();
+    const auto &terminal = port->unwrapImplicitConversions();
+    const auto *ref = terminal.as_if<ValueExpressionBase>();
+    if(
+      terminal.type->getBitWidth() != 1 ||
+      (output && (!ref || ref->symbol.kind != SymbolKind::Net)))
+      gap(at, "non-scalar switch terminal or non-net output");
+    auto value = expression(terminal, output);
+    if(
+      aggregate(value.type()) ||
+      value.type().get(ID_C_verilog_type) == ID_verilog_enum)
+      gap(at, "aggregate or enum switch terminal");
+    item.connections().push_back(std::move(value));
+  }
+  auto &items = current.items.module_items();
+  const auto [group, inserted] =
+    groups.emplace(instance->parent.get(), items.size());
+  if(inserted)
+  {
+    verilog_inst_builtint statement;
+    statement.module_base_name(kind);
+    statement.add_source_location() = location(sources, at);
+    items.push_back(std::move(statement));
+  }
+  to_verilog_inst_builtin(items[group->second])
+    .instances()
+    .push_back(std::move(item));
+}
+
 void loweringt::instance_item(
   const InstanceSymbol &child,
   std::map<const syntax::SyntaxNode *, std::size_t> &groups)
@@ -508,12 +601,25 @@ void loweringt::instance_item(
     exprt value = nil_exprt{};
     if(actual)
     {
-      if(port->direction == ArgumentDirection::Out)
+      if(port->direction != ArgumentDirection::In)
         if(const auto *assignment = actual->as_if<AssignmentExpression>())
           actual = &assignment->left();
+      if(port->direction == ArgumentDirection::InOut)
+      {
+        const auto *ref = actual->as_if<ValueExpressionBase>();
+        if(
+          !ref || ref->symbol.kind != SymbolKind::Net ||
+          actual->type->getBitWidth() != 1)
+          gap(child.location, "non-scalar inout net binding");
+      }
       value = port->direction == ArgumentDirection::In
                 ? assignment_value(*actual, formal_symbol.type())
                 : expression(*actual, true);
+      if(
+        port->direction == ArgumentDirection::InOut &&
+        (value.type().id() != ID_bool ||
+         value.type().get(ID_C_verilog_type) == ID_verilog_enum))
+        gap(child.location, "non-scalar inout net binding");
       if(
         port->direction == ArgumentDirection::Out &&
         (aggregate(value.type()) || aggregate(formal_symbol.type()) ||
@@ -806,6 +912,9 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
       break;
     case SymbolKind::Instance:
       instance_item(s.as<InstanceSymbol>(), groups);
+      break;
+    case SymbolKind::PrimitiveInstance:
+      switch_item(s.as<PrimitiveInstanceSymbol>(), groups);
       break;
     case SymbolKind::EmptyMember:
       current.items.module_items().emplace_back(ID_verilog_empty_item);
