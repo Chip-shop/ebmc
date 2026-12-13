@@ -129,7 +129,7 @@ verilog_statementt loweringt::assignment(const Expression &e)
                     : unary->op == U::Postdecrement ? ID_postdecrement
                                                     : ID_nil;
     if(id != ID_nil)
-      return verilog_statementt{id, {expression(unary->operand(), true)}, loc};
+      return verilog_statementt{id, {expression(unary->operand())}, loc};
   }
   const auto *a = e.as_if<AssignmentExpression>();
   if(!a || a->timingControl)
@@ -145,6 +145,11 @@ verilog_statementt loweringt::assignment(const Expression &e)
   }
   auto rhs = assignment_value(a->right(), lhs.type());
   current.compound_lhs = nullptr;
+  // Check the RHS before marking a local written. Neither a partial
+  // update nor a scheduled write initializes the whole variable here.
+  if(current.subroutine && !a->isNonBlocking() && !a->op)
+    if(const auto *target = a->left().as_if<NamedValueExpression>())
+      current.unwritten_locals.erase(&target->symbol);
   return verilog_statementt{
     a->isNonBlocking() ? ID_verilog_non_blocking_assign
                        : ID_verilog_blocking_assign,
@@ -156,9 +161,17 @@ verilog_statementt
 loweringt::local_variable(const VariableSymbol &var, bool loop)
 {
   check_attributes(var);
-  if(!loop && var.lifetime == VariableLifetime::Automatic)
-    gap(var.location, "automatic local variable");
   const auto *init = var.getInitializer();
+  if(!loop && current.subroutine)
+  {
+    // On this native base, the stored body omits the initializers of
+    // function/task locals. Never silently drop such an assignment.
+    if(init)
+      gap(var.location, "initialized subroutine local");
+    current.unwritten_locals.insert(&var);
+  }
+  else if(!loop && var.lifetime == VariableLifetime::Automatic)
+    gap(var.location, "automatic local variable");
   if(loop && !init)
     gap(var.location, "uninitialized for variable");
   auto symbol = named_symbol(
@@ -173,6 +186,9 @@ loweringt::local_variable(const VariableSymbol &var, bool loop)
   verilog_statementt result{ID_decl};
   auto &decl = to_verilog_decl(result);
   decl.set_class(loop ? ID_var : ID_reg);
+  if(!loop && current.subroutine)
+    if(const auto lifetime = local_lifetime(var); !lifetime.empty())
+      decl.add(ID_verilog_lifetime).id(lifetime);
   decl.type() = std::move(*raw);
   verilog_declaratort d;
   d.id(ID_declarator);
@@ -208,10 +224,15 @@ verilog_statementt loweringt::for_loop(const ForLoopStatement &loop)
   for(const auto *init : loop.initializers)
     result.initialization().push_back(assignment(*init));
   result.condition() = boolean(expression(*loop.stopExpr));
+  // There may be zero iterations. The step cannot define a local on
+  // entry to the first iteration either.
+  const auto entry = current.unwritten_locals;
   result.inc_statement() = assignment(*loop.steps.front());
+  current.unwritten_locals = entry;
   ++current.loop_depth;
   result.body() = statement(loop.body);
   --current.loop_depth;
+  current.unwritten_locals = entry;
   result.add_source_location() = location(sources, at);
   current.prefix.resize(length);
   return result;
@@ -312,13 +333,17 @@ verilog_statementt loweringt::statement(const Statement &s)
       return result;
     };
 
+    const auto entry = current.unwritten_locals;
     result.id(ID_if);
     result.operands() = {
       boolean(expression(test)),
       branch(cond->ifTrue, !constant || *constant != 0)};
+    auto then_unwritten = std::move(current.unwritten_locals);
+    current.unwritten_locals = entry;
     if(cond->ifFalse)
       result.operands().push_back(
         branch(*cond->ifFalse, !constant || *constant == 0));
+    current.unwritten_locals.merge(then_unwritten);
   }
   else if(const auto *cases = s.as_if<CaseStatement>())
   {
@@ -336,10 +361,15 @@ verilog_statementt loweringt::statement(const Statement &s)
     if(!syntax)
       gap(at, "case statement without source items");
     auto group = cases->items.begin();
+    bool vector_label = false;
+    const auto entry = current.unwritten_locals;
+    auto unwritten = cases->defaultCase ? decltype(entry){} : entry;
     const auto add_item = [&](exprt values, const Statement &body)
     {
       exprt item{ID_case_item};
       item.operands() = {std::move(values), statement(body)};
+      unwritten.merge(current.unwritten_locals);
+      current.unwritten_locals = entry;
       result.operands().push_back(std::move(item));
     };
     for(const auto *item : syntax->items)
@@ -353,7 +383,20 @@ verilog_statementt loweringt::statement(const Statement &s)
       {
         exprt values;
         for(const auto *label : group->expressions)
-          values.operands().push_back(expression(*label));
+        {
+          auto value = expression(*label);
+          // A one-bit vector label can cause slang to cast the label to
+          // the scalar selector. Native instead widens the selector.
+          if(
+            result.operands().front().type().id() == ID_bool &&
+            value.id() == ID_typecast && value.type().id() == ID_bool &&
+            value.operands().front().type() == unsignedbv_typet{1})
+          {
+            value = exprt{value.operands().front()};
+            vector_label = true;
+          }
+          values.operands().push_back(std::move(value));
+        }
         add_item(std::move(values), *group->stmt);
         ++group;
       }
@@ -362,9 +405,37 @@ verilog_statementt loweringt::statement(const Statement &s)
     }
     if(group != cases->items.end())
       gap(at, "mismatched case items");
+    if(vector_label)
+    {
+      const unsignedbv_typet one{1};
+      auto &selector = result.operands().front();
+      selector = typecast_exprt{selector, one};
+      for(std::size_t i = 1; i < result.operands().size(); ++i)
+        for(auto &label : result.operands()[i].operands().front().operands())
+          label = typecast_exprt::conditional_cast(label, one);
+    }
+    current.unwritten_locals = std::move(unwritten);
   }
   else if(const auto *st = s.as_if<ExpressionStatement>())
+  {
+    if(const auto *invocation = st->expr.as_if<CallExpression>())
+      return call(*invocation, true);
     return assignment(st->expr);
+  }
+  else if(const auto *ret = s.as_if<ReturnStatement>())
+  {
+    if(!current.subroutine)
+      gap(at, "return outside subroutine");
+    result.id(ID_return);
+    if(ret->expr)
+    {
+      const auto *slot = current.subroutine->returnValVar;
+      if(!slot)
+        gap(at, "return value without function result");
+      const auto &type = symbols.lookup_ref(identifiers.at(slot)).type;
+      result.add_to_operands(assignment_value(*ret->expr, type));
+    }
+  }
   else if(s.kind == StatementKind::Break)
     result.id(ID_break);
   else if(s.kind == StatementKind::Continue)

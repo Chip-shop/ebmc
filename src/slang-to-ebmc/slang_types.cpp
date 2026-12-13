@@ -27,6 +27,11 @@ typet loweringt::type(
                            : typet{unsignedbv_typet{width}};
   const auto *written =
     decl ? decl->getDeclaredType()->getTypeSyntax() : nullptr;
+  if(decl && !written && decl->getParentScope())
+    if(const auto *sub =
+         decl->getParentScope()->asSymbol().as_if<SubroutineSymbol>();
+       sub && sub->returnValVar == decl)
+      written = sub->declaredReturnType.getTypeSyntax();
   using K = syntax::SyntaxKind;
   const auto keyword = written ? written->kind : K::Unknown;
   const auto *header = written && written->parent
@@ -110,13 +115,66 @@ loweringt::written_constant(const syntax::ExpressionSyntax &expr) const
   if(expr.kind == K::IdentifierName && current.module_source)
   {
     const std::string name{expr.getFirstToken().valueText()};
+    // A written bound names the declaring lexical scope. In particular
+    // a genvar is declared in the loop header, outside its named body.
+    const Symbol *declaration = nullptr;
+    for(const auto *scope = current.scope; scope;
+        scope = scope->asSymbol().getParentScope())
+    {
+      declaration = scope->find(name);
+      if(declaration || scope->asSymbol().kind == SymbolKind::InstanceBody)
+        break;
+    }
+    std::string scoped = name;
+    for(const auto *site = declaration ? declaration->getSyntax() : nullptr;
+        site && site != current.module_source;
+        site = site->parent.get())
+    {
+      if(const auto *block = site->as_if<syntax::GenerateBlockSyntax>();
+         block && block->beginName)
+        scoped = std::string(block->beginName->name.valueText()) + "." + scoped;
+      if(const auto *sub = site->as_if<syntax::FunctionDeclarationSyntax>())
+        scoped = std::string(sub->prototype->name->getLastToken().valueText()) +
+                 "." + scoped;
+    }
     exprt ref{ID_verilog_identifier};
     ref.set(ID_base_name, name);
     ref.set(
       ID_scope,
       std::string(current.module_source->header->name.valueText()) + "." +
-        name);
+        scoped);
     return ref;
+  }
+  if(const auto *invoke = expr.as_if<syntax::InvocationExpressionSyntax>())
+  {
+    if(!invoke->arguments || invoke->left->kind != K::IdentifierName)
+      return {};
+    const auto name = invoke->left->getFirstToken().valueText();
+    const auto *sub = current.scope->find(name);
+    if(!sub || sub->kind != SymbolKind::Subroutine)
+      return {};
+    exprt callee{ID_verilog_identifier};
+    callee.set(ID_base_name, std::string(name));
+    callee.set(ID_scope, current.lexical_prefix + std::string(name) + ".");
+    verilog_function_callt result;
+    result.function() = std::move(callee);
+    for(const auto *arg : invoke->arguments->parameters)
+    {
+      const auto *ordinary = arg->as_if<syntax::OrderedArgumentSyntax>();
+      const auto *property =
+        ordinary ? ordinary->expr->as_if<syntax::SimplePropertyExprSyntax>()
+                 : nullptr;
+      const auto *sequence =
+        property ? property->expr->as_if<syntax::SimpleSequenceExprSyntax>()
+                 : nullptr;
+      if(!sequence || sequence->repetition)
+        return {};
+      auto value = written_constant(*sequence->expr);
+      if(!value)
+        return {};
+      result.arguments().push_back(std::move(*value));
+    }
+    return result;
   }
   if(
     expr.kind == K::AddExpression || expr.kind == K::SubtractExpression ||

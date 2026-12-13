@@ -28,6 +28,7 @@ if(EBMC_SLANG)
     ../slang-to-ebmc/slang_types.cpp
     ../slang-to-ebmc/slang_expr.cpp
     ../slang-to-ebmc/slang_stmt.cpp
+    ../slang-to-ebmc/slang_subroutine.cpp
     ../slang-to-ebmc/slang_module.cpp)
   target_include_directories(slang-ebmc PRIVATE "${EBMC_SRC}" "${CBMC}")
   target_compile_definitions(slang-ebmc PRIVATE "LOCAL_IREP_IDS=<hw_cbmc_irep_ids.h>")

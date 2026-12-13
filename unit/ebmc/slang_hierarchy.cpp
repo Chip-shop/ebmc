@@ -8,6 +8,7 @@
 #include <testing-utils/use_catch.h>
 
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,59 @@ TEST_CASE("Diagnostic limits cannot hide a generate error", "[ebmc][verilog]")
         error.what().find("incomplete diagnostic collection") !=
         std::string::npos;
       CHECK(incomplete == (count == 70));
+    }
+  }
+}
+
+TEST_CASE(
+  "Recursive early returns stop before RTL expansion",
+  "[ebmc][verilog]")
+{
+  temporary_filet fixture{"recursive-call", ".sv"};
+  const auto path = fixture();
+  std::ofstream(path) << R"(
+module main(input wire clk);
+  function automatic bit even(input int n);
+    if(n==0) return 1;
+    return odd(n-1);
+  endfunction
+  function automatic bit odd(input int n);
+    if(n==0) return 0;
+    return even(n-1);
+  endfunction
+  wire y = odd(3);
+  p: assert property (@(posedge clk) y);
+endmodule
+)";
+
+  // Inspect the retry decision without invoking the native RTL builder.
+  for(const auto *frontend : {"slang", "slang-strict"})
+  {
+    CAPTURE(frontend);
+    const char *argv[] = {"ebmc", "--frontend", frontend, path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    std::ostringstream output;
+    stream_message_handlert messages{output};
+    const std::string reason = "recursive call chain with early return";
+    if(cmdline.get_value("frontend") == "slang")
+    {
+      CHECK_FALSE(slang_elaborate(cmdline, messages).has_value());
+      CHECK(messages.get_message_count(messaget::M_WARNING) == 1);
+      CHECK(output.str().find(reason) != std::string::npos);
+    }
+    else
+    {
+      try
+      {
+        slang_elaborate(cmdline, messages);
+        FAIL("Strict mode must reject the recursive early return");
+      }
+      catch(const ebmc_errort &error)
+      {
+        CHECK(error.exit_code() == 2);
+        CHECK(error.what().find(reason) != std::string::npos);
+      }
     }
   }
 }
