@@ -1,0 +1,10 @@
+CORE
+automatic-init3.sv
+--bound 2
+automatic array of mixed two/four-state structs: unsupported$
+^EXIT=2$
+^SIGNAL=0$
+--
+^\[main\.p\]
+--
+An automatic array of mixed two/four-state structs fails closed.

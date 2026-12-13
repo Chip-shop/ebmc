@@ -30,6 +30,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "verilog_bits.h"
 #include "verilog_constant_folding.h"
 #include "verilog_expr.h"
+#include "verilog_initializer.h"
 #include "verilog_lowering.h"
 #include "verilog_tristate.h"
 #include "verilog_typecheck_base.h"
@@ -285,6 +286,8 @@ protected:
   public:
     std::vector<statet> return_states;
     std::optional<symbol_exprt> return_value;
+    // locals without a lifetime are automatic (1800-2017 6.21)
+    bool automatic = false;
   };
 
   /// The frames of the enclosing loop and of the enclosing task or
@@ -686,6 +689,11 @@ protected:
     const verilog_rtl_slicet &,
     const exprt &value);
   std::size_t committed_unknowns = 0;
+  // fresh values of automatic variables without an initializer
+  std::size_t automatic_unknowns = 0;
+  std::optional<exprt>
+  automatic_default(const typet &, const irep_idt &identifier);
+  void initialize_automatic_locals(const symbolt &, statet &, const framest &);
 
   void commit(
     const statet &,
@@ -837,6 +845,147 @@ Function: verilog_rtl_buildert::bind_value
           values of procedural assignments.
 
 \*******************************************************************/
+
+/// Whether \p type has four-state bits, also when they are stored
+/// two-valued (see make_two_valued).
+static bool has_four_state_bits(const typet &type)
+{
+  if(is_four_state_vector(type))
+    return true;
+  if(type.id() == ID_struct)
+  {
+    for(const auto &component : to_struct_type(type).components())
+      if(has_four_state_bits(component.type()))
+        return true;
+  }
+  if(type.id() == ID_array)
+    return has_four_state_bits(to_array_type(type).element_type());
+  return false;
+}
+
+/// Whether \p type is or contains a real (real, shortreal, realtime).
+static bool has_real(const typet &type)
+{
+  if(
+    type.id() == ID_verilog_real || type.id() == ID_verilog_shortreal ||
+    type.id() == ID_verilog_realtime || type.id() == ID_floatbv)
+  {
+    return true;
+  }
+  if(type.id() == ID_struct)
+  {
+    for(const auto &component : to_struct_type(type).components())
+      if(has_real(component.type()))
+        return true;
+    return false;
+  }
+  if(type.id() == ID_array)
+    return has_real(to_array_type(type).element_type());
+  return false;
+}
+
+/// Whether \p type has two-state bits.
+static bool has_two_state_bits(const typet &type)
+{
+  if(type.id() == ID_struct)
+  {
+    for(const auto &component : to_struct_type(type).components())
+      if(has_two_state_bits(component.type()))
+        return true;
+    return false;
+  }
+  if(type.id() == ID_array)
+    return has_two_state_bits(to_array_type(type).element_type());
+  return (type.id() == ID_unsignedbv || type.id() == ID_signedbv ||
+          type.id() == ID_bool) &&
+         !is_four_state_vector(type);
+}
+
+/// The default of an automatic variable without an initializer
+/// (1800-2017 6.8): x for four-state bits, i.e., a fresh unconstrained
+/// value, as an x written to a four-state variable (see
+/// sample_committed_unknowns); 0 for two-state bits; none for other types.
+/// Structs are defaulted memberwise. An array with four-state elements is
+/// one fresh value; one whose elements mix two-state and four-state bits
+/// has none here (a single fresh array would lose the two-state zeros).
+std::optional<exprt> verilog_rtl_buildert::automatic_default(
+  const typet &type,
+  const irep_idt &identifier)
+{
+  if(type.id() == ID_struct)
+  {
+    exprt::operandst members;
+    for(const auto &component : to_struct_type(type).components())
+    {
+      auto member = automatic_default(component.type(), identifier);
+      if(!member.has_value())
+        return {};
+      members.push_back(std::move(*member));
+    }
+    return struct_exprt{std::move(members), type};
+  }
+  if(
+    type.id() == ID_array && has_four_state_bits(type) &&
+    has_two_state_bits(type))
+  {
+    return {};
+  }
+  if(has_four_state_bits(type))
+  {
+    return nondet_symbol_exprt{
+      id2string(identifier) + "::automatic_x" +
+        std::to_string(automatic_unknowns++),
+      type};
+  }
+  return verilog_default_initializer(type);
+}
+
+/// Initialize the automatic locals of a function or task on each call
+/// (1800-2017 6.21): those declared automatic, and those without a lifetime
+/// in an automatic function or task. Static locals are left alone. The
+/// formals keep the values bound from the arguments, also where an
+/// old-style declaration redeclares them (13.3).
+void verilog_rtl_buildert::initialize_automatic_locals(
+  const symbolt &symbol,
+  statet &state,
+  const framest &frames)
+{
+  std::set<irep_idt> formals;
+  for(const auto &parameter : to_code_type(symbol.type).parameters())
+    formals.insert(parameter.get_identifier());
+  for(const auto &local : symbol.value.find(ID_verilog_declarations).get_sub())
+  {
+    if(local.id() != ID_decl)
+      continue; // e.g., localparam, let, import
+    verilog_declt decl = to_verilog_decl(local);
+    const auto decl_class = decl.get_class();
+    const auto lifetime = decl.find(ID_verilog_lifetime).id();
+    if(
+      decl_class == ID_input || decl_class == ID_output ||
+      decl_class == ID_output_register || decl_class == ID_inout ||
+      decl_class == ID_verilog_ref || decl_class == ID_verilog_no_direction ||
+      lifetime == ID_static ||
+      (lifetime != ID_automatic && !frames.tf->automatic))
+    {
+      continue;
+    }
+    auto &declarators = decl.declarators();
+    declarators.erase(
+      std::remove_if(
+        declarators.begin(),
+        declarators.end(),
+        [this, &formals](const verilog_declaratort &declarator)
+        {
+          const symbolt *port;
+          return formals.count(declarator.identifier()) != 0 ||
+                 (!ns.lookup(declarator.identifier(), port) &&
+                  (port->is_input || port->is_output));
+        }),
+      declarators.end());
+    if(!declarators.empty())
+      build_statement(to_verilog_statement(decl), state, frames);
+  }
+}
 
 /// Whether \p expr contains an explicit x/z literal. Each shared subterm is
 /// visited once: the values of merged branches share their common parts, and
@@ -2456,6 +2605,7 @@ exprt verilog_rtl_buildert::expand_function_call(
 
   tf_framet tf_frame;
   tf_frame.return_value = return_symbol.symbol_expr();
+  tf_frame.automatic = symbol.type.get(ID_verilog_lifetime) == ID_automatic;
   framest body_frames{nullptr, &tf_frame};
 
   // remember the guard
@@ -2472,6 +2622,8 @@ exprt verilog_rtl_buildert::expand_function_call(
   assign_input_parameters(parameters, actuals, state);
 
   // the body
+  initialize_automatic_locals(symbol, state, body_frames);
+
   for(auto &body_statement : symbol.value.operands())
     build_statement(to_verilog_statement(body_statement), state, body_frames);
 
@@ -4219,6 +4371,7 @@ void verilog_rtl_buildert::build_function_call(
 
   // the frame for the return statements of this call
   tf_framet tf_frame;
+  tf_frame.automatic = symbol.type.get(ID_verilog_lifetime) == ID_automatic;
   framest body_frames{frames.loop, &tf_frame};
 
   // remember the guard
@@ -4235,6 +4388,8 @@ void verilog_rtl_buildert::build_function_call(
   assign_input_parameters(parameters, actuals, state);
 
   // the body
+  initialize_automatic_locals(symbol, state, body_frames);
+
   for(auto &body_statement : symbol.value.operands())
     build_statement(to_verilog_statement(body_statement), state, body_frames);
 
@@ -4523,11 +4678,15 @@ void verilog_rtl_buildert::build_statement(
   }
   else if(statement.id() == ID_decl)
   {
-    // Block-level declarations do not contribute statements to the
-    // RTL representation; the values of declarators yield the
-    // initial state. The declared variables are recorded.
+    // Block-level declarations of static variables do not contribute
+    // statements to the RTL representation; the values of declarators
+    // yield the initial state. The declared variables are recorded.
     auto &decl = to_verilog_decl(statement);
     auto decl_class = decl.get_class();
+    const auto lifetime = decl.find(ID_verilog_lifetime).id();
+    const bool automatic =
+      lifetime == ID_automatic ||
+      (lifetime != ID_static && frames.tf != nullptr && frames.tf->automatic);
 
     if(
       decl_class != ID_function && decl_class != ID_task &&
@@ -4537,6 +4696,39 @@ void verilog_rtl_buildert::build_statement(
       {
         auto lhs = declarator.symbol_expr();
         record_variable(lhs.get_identifier());
+
+        // An automatic variable is initialized on each entry to its
+        // block (1800-2017 6.21), like a blocking assignment here, to its
+        // initializer or else to the default of its type (6.8). Four-state
+        // bits default to x: a fresh unconstrained value, as an x written
+        // to a four-state variable (see sample_committed_unknowns).
+        if(automatic)
+        {
+          // assignments to reals are ignored: no value on entry is modelled
+          if(has_real(lhs.type()))
+          {
+            throw errort().with_location(decl.source_location())
+              << "automatic real variable: unsupported";
+          }
+          auto value = declarator.has_value()
+                         ? std::optional<exprt>{declarator.value()}
+                         : automatic_default(lhs.type(), lhs.get_identifier());
+          if(!value.has_value())
+          {
+            const typet &type = lhs.type();
+            throw errort().with_location(decl.source_location())
+              << (type.id() == ID_array && has_four_state_bits(type) &&
+                      has_two_state_bits(type)
+                    ? "automatic array of mixed two/four-state structs: "
+                      "unsupported"
+                    : "no default value for an automatic variable of this "
+                      "type");
+          }
+          verilog_blocking_assignt assignment{lhs, std::move(*value)};
+          assignment.add_source_location() = decl.source_location();
+          build_assign(assignment, state, true);
+          continue;
+        }
 
         // A static variable declared inside a procedural block with an
         // initializer yields an initial value, exactly like a

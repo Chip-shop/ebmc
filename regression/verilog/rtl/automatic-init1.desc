@@ -1,0 +1,19 @@
+CORE
+automatic-init1.sv
+--bound 5
+^\[main\.p_stable\] .*: REFUTED$
+^\[main\.p_follow\] .*: PROVED up to bound 5$
+^\[main\.p_ff_stable\] .*: REFUTED$
+^\[main\.p_static\] .*: PROVED up to bound 5$
+^\[main\.p_int\] .*: PROVED up to bound 5$
+^\[main\.p_array\] .*: PROVED up to bound 5$
+^\[main\.p_logic_x\] .*: REFUTED$
+^\[main\.p_integer_x\] .*: REFUTED$
+^\[main\.p_mixed_two\] .*: PROVED up to bound 5$
+^\[main\.p_mixed_four\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+An automatic variable is initialized on each entry to its block, to its initializer or its type's default (0 for int, x for logic); a static one once, at time 0.

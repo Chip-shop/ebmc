@@ -545,6 +545,10 @@ void verilog_typecheckt::convert_function_or_task(
   function_or_task_name="";
 
   symbol.value=decl.body();
+  // kept for the RTL builder, which initializes the locals of an
+  // automatic function or task on each call
+  symbol.value.add(ID_verilog_declarations) =
+    decl.find(ID_verilog_declarations);
 }
 
 /*******************************************************************\
