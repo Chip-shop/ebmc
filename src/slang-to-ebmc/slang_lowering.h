@@ -92,6 +92,8 @@ class loweringt
   void declare(const ValueSymbol &s, const PortSymbol *port, module_typet &mt);
   void declare_subroutine(const SubroutineSymbol &sub);
   bool index_calls(const SubroutineSymbol &sub);
+  void check_recursion(const SubroutineSymbol &sub) const;
+  void check_subroutine_exit(SourceLocation at) const;
   static irep_idt local_lifetime(const VariableSymbol &var);
   void subroutine_item(const SubroutineSymbol &sub);
   std::string frame_suffix(const SubroutineSymbol &sub) const;

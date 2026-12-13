@@ -434,7 +434,9 @@ verilog_statementt loweringt::statement(const Statement &s)
         gap(at, "return value without function result");
       const auto &type = symbols.lookup_ref(identifiers.at(slot)).type;
       result.add_to_operands(assignment_value(*ret->expr, type));
+      current.unwritten_locals.erase(slot);
     }
+    check_subroutine_exit(at);
   }
   else if(s.kind == StatementKind::Break)
     result.id(ID_break);

@@ -106,6 +106,50 @@ bool loweringt::index_calls(const SubroutineSymbol &sub)
   return recursive;
 }
 
+void loweringt::check_recursion(const SubroutineSymbol &sub) const
+{
+  // The RTL builder substitutes even the unselected operands of an
+  // expression. Require a statement-level base case and no fallthrough.
+  const auto *branch = sub.getBody().as_if<ConditionalStatement>();
+  if(!branch || !branch->ifFalse || !sub.returnValVar)
+    gap(sub.location, "recursive call chain with early return");
+  const auto terminal = [&](const Statement &arm)
+  {
+    if(const auto *ret = arm.as_if<ReturnStatement>())
+      return ret->expr != nullptr;
+    const auto *stmt = arm.as_if<ExpressionStatement>();
+    const auto *assign =
+      stmt ? stmt->expr.as_if<AssignmentExpression>() : nullptr;
+    const auto *lhs =
+      assign ? assign->left().as_if<NamedValueExpression>() : nullptr;
+    return lhs && &lhs->symbol == sub.returnValVar &&
+           !assign->isNonBlocking() && !assign->op;
+  };
+  if(!terminal(branch->ifTrue) || !terminal(*branch->ifFalse))
+    gap(sub.location, "recursive call chain with early return");
+  sub.getBody().visit(makeVisitor(
+    [&](auto &, const ConditionalExpression &expr)
+    { gap(expr.sourceRange.start(), "recursive conditional expression"); },
+    [&](auto &visitor, const BinaryExpression &expr)
+    {
+      if(OpInfo::isShortCircuit(expr.op))
+        gap(expr.sourceRange.start(), "recursive short-circuit expression");
+      visitor.visitDefault(expr);
+    }));
+}
+
+void loweringt::check_subroutine_exit(SourceLocation at) const
+{
+  const auto &sub = *current.subroutine;
+  if(sub.returnValVar && current.unwritten_locals.count(sub.returnValVar))
+    gap(at, "unassigned function result");
+  for(const auto *arg : sub.getArguments())
+    if(
+      arg->direction == ArgumentDirection::Out &&
+      current.unwritten_locals.count(arg))
+      gap(at, "unassigned output argument");
+}
+
 // Register signatures before lowering any body, including mutually visible
 // functions. Each instance has its own slang symbols and native prefix.
 void loweringt::declare_subroutine(const SubroutineSymbol &sub)
@@ -119,17 +163,8 @@ void loweringt::declare_subroutine(const SubroutineSymbol &sub)
   const bool task = sub.subroutineKind == SubroutineKind::Task;
   if(task && proto.lifetime)
     gap(sub.location, "explicit task lifetime");
-  if(index_calls(sub) && value_returns.count(&sub))
-  {
-    // The shared RTL builder can expand a recursive call even after an
-    // earlier return killed the current path. Permit explicit returns
-    // only in terminal alternatives with no subsequent statement.
-    const auto *branch = sub.getBody().as_if<ConditionalStatement>();
-    if(
-      !branch || !branch->ifFalse || !branch->ifTrue.as_if<ReturnStatement>() ||
-      !branch->ifFalse->as_if<ReturnStatement>())
-      gap(sub.location, "recursive call chain with early return");
-  }
+  if(index_calls(sub))
+    check_recursion(sub);
 
   typet result{ID_verilog_void};
   if(task)
@@ -146,11 +181,12 @@ void loweringt::declare_subroutine(const SubroutineSymbol &sub)
   add(std::move(symbol));
   auto &code =
     to_code_type(symbols.get_writeable_ref(identifiers.at(&sub)).type);
-  for(const auto &member : sub.members())
-    if(
-      member.kind == SymbolKind::Variable &&
-      local_lifetime(member.as<VariableSymbol>()) == ID_static)
-      code.set("verilog_has_static_locals", true);
+  sub.getBody().visit(makeVisitor(
+    [&](auto &, const VariableDeclStatement &local)
+    {
+      if(local_lifetime(local.symbol) == ID_static)
+        code.set("verilog_has_static_locals", true);
+    }));
   if(proto.lifetime)
     code.set(
       ID_verilog_lifetime,
@@ -228,6 +264,8 @@ void loweringt::subroutine_item(const SubroutineSymbol &sub)
   current.lexical_prefix += std::string(sub.name) + ".";
   current.scope = &sub;
   current.subroutine = &sub;
+  if(sub.returnValVar)
+    current.unwritten_locals.insert(sub.returnValVar);
   const auto args = sub.getArguments();
   if(proto.portList && proto.portList->ports.size() != args.size())
     gap(sub.location, "subroutine port list");
@@ -237,6 +275,8 @@ void loweringt::subroutine_item(const SubroutineSymbol &sub)
   for(size_t i = 0; i < args.size(); ++i)
   {
     const auto &arg = *args[i];
+    if(arg.direction == ArgumentDirection::Out)
+      current.unwritten_locals.insert(&arg);
     const auto *written = arg.getDeclaredType()->getTypeSyntax();
     bool implicit = false;
     if(proto.portList)
@@ -316,6 +356,7 @@ void loweringt::subroutine_item(const SubroutineSymbol &sub)
   }
   else
     emit(bound);
+  check_subroutine_exit(sub.location);
   symbols.get_writeable_ref(identifier).value = body;
   current.items.module_items().push_back(std::move(decl));
   current.unwritten_locals.clear();
