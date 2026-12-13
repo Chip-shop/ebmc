@@ -86,6 +86,7 @@ class loweringt
   std::string spelling(const Expression &expr) const;
   exprt expression(const Expression &e, bool as_lvalue = false) const;
   static bool same_array_type(const typet &, const typet &);
+  bool array_operand(const Expression &, const exprt &) const;
   exprt
   array_conversion(exprt value, const typet &target, SourceLocation at) const;
   exprt assignment_value(const Expression &source, const typet &target) const;

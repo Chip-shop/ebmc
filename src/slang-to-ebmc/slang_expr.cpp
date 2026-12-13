@@ -98,6 +98,16 @@ bool loweringt::same_array_type(const typet &lhs, const typet &rhs)
          same_array_type(a.element_type(), b.element_type());
 }
 
+// Slang may flatten the operand in its assignment or case context. Keep
+// explicit casts as boundaries, but check through implicit conversions.
+bool loweringt::array_operand(const Expression &source, const exprt &value)
+  const
+{
+  const auto &operand = source.unwrapImplicitConversions();
+  return value.type().id() == ID_array ||
+         type(*operand.type, operand.sourceRange.start()).id() == ID_array;
+}
+
 exprt loweringt::array_conversion(
   exprt value,
   const typet &target,
@@ -206,11 +216,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       return node(ID_not, bool_typet{}, {boolean(std::move(value))});
     if(u->op == U::BitwiseNot)
     {
-      // Assignment context may already have flattened the operand.
-      const auto &operand = u->operand().unwrapImplicitConversions();
-      if(
-        value.type().id() == ID_array ||
-        type(*operand.type, at).id() == ID_array)
+      if(array_operand(u->operand(), value))
         gap(at, "packed array complement");
       if(value.type() == t)
       {

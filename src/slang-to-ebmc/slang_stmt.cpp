@@ -353,7 +353,7 @@ verilog_statementt loweringt::statement(const Statement &s)
       gap(at, "qualified or wildcard case statement");
     result.id(ID_verilog_case);
     result.operands().push_back(expression(cases->expr));
-    if(result.operands().front().type().id() == ID_array)
+    if(array_operand(cases->expr, result.operands().front()))
       gap(at, "array case selector");
 
     // Slang keeps the default separately. Keep its source position in the
@@ -387,7 +387,7 @@ verilog_statementt loweringt::statement(const Statement &s)
         for(const auto *label : group->expressions)
         {
           auto value = expression(*label);
-          if(value.type().id() == ID_array)
+          if(array_operand(*label, value))
             gap(label->sourceRange.start(), "array case label");
           // A one-bit vector label can cause slang to cast the label to
           // the scalar selector. Native instead widens the selector.
