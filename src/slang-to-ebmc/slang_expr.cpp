@@ -60,6 +60,39 @@ std::string loweringt::spelling(const Expression &expr) const
     .str();
 }
 
+exprt loweringt::array_conversion(
+  exprt value,
+  const typet &target,
+  SourceLocation at) const
+{
+  if(value.type() == target)
+    return value;
+  if(target.get(ID_C_verilog_type) == ID_verilog_unpacked_array)
+  {
+    if(value.type().get(ID_C_verilog_type) != ID_verilog_unpacked_array)
+      gap(at, "unpacked array conversion");
+    const auto &src = to_verilog_array_type(value.type());
+    const auto &dest = to_verilog_array_type(target);
+    if(
+      src.size_int() != dest.size_int() ||
+      src.element_type() != dest.element_type())
+      gap(at, "array element conversion");
+    // Unpacked assignment pairs elements from the left of each range.
+    exprt::operandst elements;
+    const auto size = src.size_int();
+    for(mp_integer i = 0; i < size; ++i)
+    {
+      const auto index = src.offset() + (src.increasing() ? i : size - 1 - i);
+      elements.push_back(verilog_bit_select_exprt{
+        value, from_integer(index, integer_typet{}), src.element_type()});
+    }
+    return array_exprt{std::move(elements), dest};
+  }
+  if(value.type().get(ID_C_verilog_type) == ID_verilog_unpacked_array)
+    gap(at, "unpacked array used as a vector");
+  return typecast_exprt{std::move(value), target};
+}
+
 exprt loweringt::expression(const Expression &e, bool as_lvalue) const
 {
   const auto at = e.sourceRange.start();
@@ -108,6 +141,8 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
   if(const auto *c = e.as_if<ConversionExpression>())
   {
     auto value = expression(c->operand(), as_lvalue);
+    if(t.id() == ID_array || value.type().id() == ID_array)
+      return array_conversion(std::move(value), t, at);
     return typecast_exprt::conditional_cast(std::move(value), t);
   }
   if(const auto *u = e.as_if<UnaryExpression>())
@@ -182,6 +217,25 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       rhs = boolean(std::move(rhs));
       return node(id, bool_typet{}, {std::move(lhs), std::move(rhs)});
     }
+    // Slang treats a scalar and a one-bit packed element as equivalent.
+    // EBMC equality needs both operands in the same representation.
+    if(
+      (id == ID_equal || id == ID_notequal || id == ID_verilog_case_equality ||
+       id == ID_verilog_case_inequality) &&
+      lhs.type() != rhs.type())
+    {
+      if(lhs.type().get(ID_C_verilog_type) == ID_verilog_unpacked_array)
+        rhs = array_conversion(std::move(rhs), lhs.type(), at);
+      else if(
+        b->left().type->getBitWidth() == 1 &&
+        b->right().type->getBitWidth() == 1)
+      {
+        lhs = typecast_exprt::conditional_cast(lhs, unsignedbv_typet{1});
+        rhs = typecast_exprt::conditional_cast(rhs, unsignedbv_typet{1});
+      }
+      else
+        gap(at, "incompatible equality operands");
+    }
     if(
       id == ID_equal || id == ID_notequal || id == ID_lt || id == ID_le ||
       id == ID_gt || id == ID_ge || id == ID_verilog_implies)
@@ -238,6 +292,17 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
   {
     auto src = expression(s->value(), as_lvalue);
     const auto index = integer_constant(s->selector());
+    if(src.type().id() == ID_array)
+    {
+      const auto &array = to_verilog_array_type(src.type());
+      if(array.is_packed() && index)
+        check_index(s->value(), *index, at);
+      auto element = array.element_type();
+      return node(
+        ID_verilog_bit_select,
+        std::move(element),
+        {std::move(src), expression(s->selector())});
+    }
     if(!index && !current.loop_depth)
       gap(at, "nonconstant bit select");
     const auto range = s->value().type->getFixedRange();
@@ -265,7 +330,45 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
                       ? ID_verilog_indexed_part_select_plus
                       : ID_verilog_indexed_part_select_minus;
     auto src = expression(s->value(), as_lvalue);
-    const auto right = part_select_bound(s->right());
+    auto right = part_select_bound(s->right());
+    if(src.type().id() == ID_array)
+    {
+      auto left = part_select_bound(s->left());
+      check_index(s->value(), left, at);
+      const auto &array = to_verilog_array_type(src.type());
+      int64_t low, width;
+      if(kind == RangeSelectionKind::Simple)
+      {
+        check_index(s->value(), right, at);
+        if(left < right)
+          std::swap(left, right);
+        low = right;
+        width = left - right + 1;
+      }
+      else
+      {
+        const auto range = s->value().type->getFixedRange();
+        const bool up = kind == RangeSelectionKind::IndexedUp;
+        if(
+          right <= 0 ||
+          right - 1 > (up ? range.upper() - left : left - range.lower()))
+          gap(at, "out-of-range array slice");
+        low = up ? left : left - right + 1;
+        width = right;
+      }
+      verilog_array_typet slice{
+        array.get(ID_C_verilog_type),
+        array.element_type(),
+        width,
+        low,
+        array.increasing()};
+      return node(
+        id,
+        std::move(slice),
+        {std::move(src),
+         from_integer(left, integer_typet{}),
+         from_integer(right, integer_typet{})});
+    }
     exprt left;
     if(kind == RangeSelectionKind::Simple)
     {
@@ -317,6 +420,14 @@ exprt loweringt::assignment_value(const Expression &source, const typet &target)
         expression(conversion->operand()), from_integer(0, integer_typet{})};
   }
   auto rhs = expression(source);
+  if(target.id() == ID_array || rhs.type().id() == ID_array)
+  {
+    if(
+      rhs.type().get(ID_C_verilog_type) == ID_verilog_packed_array &&
+      target.id() != ID_array)
+      rhs = typecast_exprt{rhs, unsignedbv_typet{source.type->getBitWidth()}};
+    return array_conversion(std::move(rhs), target, source.sourceRange.start());
+  }
   // A context widens both self-determined operands of these Verilog
   // operations. Keep the annotations of that assignment context.
   if(
@@ -339,7 +450,9 @@ exprt loweringt::assignment_value(const Expression &source, const typet &target)
           operand.type() = target;
     }
   }
-  if(rhs.id() == ID_typecast && rhs.type() == target)
+  if(
+    rhs.id() == ID_typecast && rhs.type() == target &&
+    to_typecast_expr(rhs).op().type().id() != ID_array)
     rhs.type() = target;
   return typecast_exprt::conditional_cast(rhs, target);
 }

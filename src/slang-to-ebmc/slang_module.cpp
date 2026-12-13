@@ -116,7 +116,7 @@ void loweringt::declare(
   if(const auto *p = s.as_if<ParameterSymbol>())
   {
     const auto &value = p->getValue();
-    if(!value.isInteger())
+    if(!value.isInteger() || result.type.id() == ID_array)
       gap(at, "noninteger parameter");
     result.is_macro = true;
     result.value = literal(value.integer(), result.type, at);

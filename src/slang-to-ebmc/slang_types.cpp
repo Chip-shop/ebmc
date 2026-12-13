@@ -16,6 +16,21 @@ typet loweringt::type(
 {
   const auto &c = t.getCanonicalType();
   const auto *packed = c.as_if<PackedArrayType>();
+  const auto *unpacked = c.as_if<FixedSizeUnpackedArrayType>();
+  if(
+    unpacked ||
+    (packed && packed->elementType.getCanonicalType().as_if<PackedArrayType>()))
+  {
+    const auto &element =
+      unpacked ? unpacked->elementType : packed->elementType;
+    const auto range = c.getFixedRange();
+    return verilog_array_typet{
+      unpacked ? ID_verilog_unpacked_array : ID_verilog_packed_array,
+      type(element, at, decl, port),
+      range.width(),
+      range.lower(),
+      !range.isDescending()};
+  }
   const auto *predefined = c.as_if<PredefinedIntegerType>();
   if(
     !predefined && !c.as_if<ScalarType>() &&
@@ -111,6 +126,17 @@ loweringt::written_constant(const syntax::ExpressionSyntax &expr) const
     exprt number{ID_constant};
     number.set(ID_value, std::string(expr.getFirstToken().rawText()));
     return number;
+  }
+  if(expr.kind == K::UnaryMinusExpression)
+  {
+    const auto &neg = expr.as<syntax::PrefixUnaryExpressionSyntax>();
+    if(auto value = written_constant(*neg.operand))
+    {
+      exprt result{ID_unary_minus};
+      result.add_to_operands(std::move(*value));
+      return result;
+    }
+    return {};
   }
   const auto identifier = [&](
                             const syntax::ExpressionSyntax &id,
@@ -228,25 +254,26 @@ std::optional<typet> loweringt::declaration_type(
     : written->kind == K::BitType ? ID_verilog_bit
                                   : ID_verilog_logic};
   const auto &dimensions = integer ? integer->dimensions : implicit->dimensions;
-  if(dimensions.empty())
-    return raw;
-  if(dimensions.size() != 1 || !dimensions[0]->specifier)
-    return {};
-  const auto *range =
-    dimensions[0]->specifier->as_if<syntax::RangeDimensionSpecifierSyntax>();
-  if(!range || range->selector->kind != K::SimpleRangeSelect)
-    return {};
-  const auto &bounds = range->selector->as<syntax::RangeSelectSyntax>();
-  exprt values;
-  for(const auto *bound : {bounds.left.get(), bounds.right.get()})
+  for(auto i = dimensions.size(); i != 0; --i)
   {
-    auto value = written_constant(*bound);
-    if(!value)
+    const auto &specifier = dimensions[i - 1]->specifier;
+    const auto *range =
+      specifier ? specifier->as_if<syntax::RangeDimensionSpecifierSyntax>()
+                : nullptr;
+    if(!range || range->selector->kind != K::SimpleRangeSelect)
       return {};
-    values.add_to_operands(std::move(*value));
+    const auto &bounds = range->selector->as<syntax::RangeSelectSyntax>();
+    exprt values;
+    for(const auto *bound : {bounds.left.get(), bounds.right.get()})
+    {
+      auto value = written_constant(*bound);
+      if(!value)
+        return {};
+      values.add_to_operands(std::move(*value));
+    }
+    raw = typet{ID_verilog_packed_array, std::move(raw)};
+    raw.add(ID_range) = std::move(values);
   }
-  typet packed{ID_verilog_packed_array, std::move(raw)};
-  packed.add(ID_range) = std::move(values);
-  return packed;
+  return raw;
 }
 } // namespace slang_to_ebmc

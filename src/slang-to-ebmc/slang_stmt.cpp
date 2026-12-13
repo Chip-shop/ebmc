@@ -555,10 +555,14 @@ void loweringt::process(const ProceduralBlockSymbol &p)
   }
   const bool ff = p.procedureKind == ProceduralBlockKind::AlwaysFF;
   const bool legacy = p.procedureKind == ProceduralBlockKind::Always;
-  if(!ff && !legacy && p.procedureKind != ProceduralBlockKind::AlwaysComb)
+  const bool initial = p.procedureKind == ProceduralBlockKind::Initial;
+  if(
+    !ff && !legacy && !initial &&
+    p.procedureKind != ProceduralBlockKind::AlwaysComb)
     gap(at, "procedure " + std::string(toString(p.procedureKind)));
   verilog_module_itemt item{
-    ff       ? ID_verilog_always_ff
+    initial  ? ID_initial
+    : ff     ? ID_verilog_always_ff
     : legacy ? ID_verilog_always
              : ID_verilog_always_comb};
   if(ff || legacy)
