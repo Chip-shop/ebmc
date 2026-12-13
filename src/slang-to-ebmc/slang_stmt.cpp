@@ -165,8 +165,7 @@ loweringt::local_variable(const VariableSymbol &var, bool loop)
   const auto *init = var.getInitializer();
   if(!loop && current.subroutine)
   {
-    // On this native base, the stored body omits the initializers of
-    // function/task locals. Never silently drop such an assignment.
+    // Only lower locals assigned explicitly in the body.
     if(init)
       gap(var.location, "initialized subroutine local");
     current.unwritten_locals.insert(&var);

@@ -362,7 +362,9 @@ void loweringt::subroutine_item(const SubroutineSymbol &sub)
   else
     emit(bound);
   check_subroutine_exit(sub.location);
-  symbols.get_writeable_ref(identifier).value = body;
+  auto &value = symbols.get_writeable_ref(identifier).value;
+  value = body;
+  value.add(ID_verilog_declarations) = decl.find(ID_verilog_declarations);
   current.items.module_items().push_back(std::move(decl));
   current.unwritten_locals.clear();
   current.prefix.resize(length);
