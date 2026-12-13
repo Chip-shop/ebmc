@@ -24,6 +24,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <ebmc/netlist.h>
 #include <ebmc/report_results.h>
 #include <ebmc/witness_lasso.h>
+#include <ic3/minisat/minisat/mtl/XAlloc.h>
 #include <temporal-logic/ctl.h>
 #include <temporal-logic/ltl.h>
 #include <temporal-logic/temporal_logic.h>
@@ -36,6 +37,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "ic3_solver.h"
 
 #include <algorithm>
+#include <new>
 #include <sstream>
 
 static bool new_ic3_supports_property(const exprt &expr)
@@ -246,12 +248,20 @@ static ic3_resultt check_property(
   literalt prop_lit = build_property_literal(
     prop_netlist, property.normalized_expr, ns, message_handler);
 
-  ic3_solvert solver{prop_netlist, prop_lit, message_handler};
-  solver.record_chain = chain != nullptr;
-  auto result = solver.solve();
-  if(chain && result.outcome == ic3_resultt::outcomet::REFUTED)
-    *chain = cube_trace(netlist, solver, result, message_handler);
-  return result;
+  // IC3's MiniSAT throws its own type when it runs out of memory
+  try
+  {
+    ic3_solvert solver{prop_netlist, prop_lit, message_handler};
+    solver.record_chain = chain != nullptr;
+    auto result = solver.solve();
+    if(chain && result.outcome == ic3_resultt::outcomet::REFUTED)
+      *chain = cube_trace(netlist, solver, result, message_handler);
+    return result;
+  }
+  catch(const IctMinisat::OutOfMemoryException &)
+  {
+    throw std::bad_alloc();
+  }
 }
 
 static void apply_result(
@@ -399,14 +409,26 @@ static property_checker_resultt new_ic3_engine_on(
     // certify_property_witnesses
     std::optional<trans_tracet> chain;
     const bool want_chain = finite_prefix_eligible(transition_system, property);
-    auto result = check_property(
-      netlist, property, ns, message_handler, want_chain ? &chain : nullptr);
-    apply_result(property, result.outcome);
+    std::optional<ic3_resultt> result;
+    try
+    {
+      result = check_property(
+        netlist, property, ns, message_handler, want_chain ? &chain : nullptr);
+    }
+    catch(const std::bad_alloc &)
+    {
+      // each property has its own solver, so the others can still be checked
+      message.status() << property.name << ": solver ran out of memory"
+                       << messaget::eom;
+      property.inconclusive();
+      continue;
+    }
+    apply_result(property, result->outcome);
     if(chain && property.is_refuted())
     {
       property.engine_cube_trace = std::move(chain);
       message.debug() << property.name << ": counterexample chain of "
-                      << result.counterexample_cubes.size() << " cubes"
+                      << result->counterexample_cubes.size() << " cubes"
                       << messaget::eom;
     }
   }
