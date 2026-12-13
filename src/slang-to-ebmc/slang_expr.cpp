@@ -11,8 +11,6 @@
 
 #include "slang_lowering.h"
 
-#include <algorithm>
-
 namespace slang_to_ebmc
 {
 exprt node(irep_idt id, typet type, exprt::operandst operands)
@@ -304,6 +302,22 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
         gap(at, "four-state conversion");
       t = make_four_valued(t);
     }
+    if(
+      is_four_valued(value) && c->isImplicit() &&
+      c->type->getBitWidth() > verilog_bits(value.type()))
+    {
+      // An unsized based literal extends a leading X/Z beyond 32 bits.
+      // A propagated unsigned context zero-extends a signed arm, whereas
+      // a direct assignment extends according to the RHS signedness.
+      if(value.id() == ID_verilog_based_unsized_literal)
+        value = to_verilog_based_unsized_literal_expr(value).with_context(
+          c->type->getBitWidth());
+      else if(
+        c->conversionKind == ConversionKind::Propagated &&
+        value.type().id() == ID_verilog_signedbv &&
+        (t.id() == ID_unsignedbv || t.id() == ID_verilog_unsignedbv))
+        return zero_extend_exprt{std::move(value), t};
+    }
     if(t.get(ID_C_verilog_type) == ID_verilog_enum)
     {
       if(c->conversionKind == ConversionKind::Explicit)
@@ -530,12 +544,29 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
   if(const auto *c = e.as_if<ConcatenationExpression>())
   {
     exprt::operandst parts;
+    bool four_state = false;
     for(const auto *operand : c->operands())
-      parts.push_back(integral_operand(expression(*operand, as_lvalue)));
-    if(std::any_of(
-         parts.begin(),
-         parts.end(),
-         [](const auto &part) { return is_four_valued(part); }))
+    {
+      auto part = integral_operand(expression(*operand, as_lvalue));
+      if(
+        part.id() == ID_verilog_based_unsized_literal ||
+        part.id() == ID_verilog_unbased_unsized_literal)
+        gap(at, "unsized concatenation operand");
+      four_state |= is_four_valued(part);
+      if(
+        part.type().id() == ID_signedbv ||
+        part.type().id() == ID_verilog_signedbv)
+      {
+        const auto width =
+          numeric_cast_v<std::size_t>(verilog_bits(part.type()));
+        typet unsigned_type = unsignedbv_typet{width};
+        if(is_four_valued(part))
+          unsigned_type = verilog_unsignedbv_typet{width};
+        part = typecast_exprt{std::move(part), unsigned_type};
+      }
+      parts.push_back(std::move(part));
+    }
+    if(four_state)
     {
       for(auto &part : parts)
       {
@@ -560,6 +591,9 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     if(!count || *count <= 0 || as_lvalue)
       gap(at, "replication count or target");
     auto value = expression(rep->concat());
+    if(value.id() == ID_concatenation && value.operands().size() == 1)
+      value = exprt{value.operands().front()};
+    t = unsignedbv_typet{e.type->getBitWidth()};
     if(is_four_valued(value))
       t = make_four_valued(t);
     return node(
@@ -575,6 +609,9 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     if(src.type().id() == ID_struct || src.type().id() == ID_union)
       gap(at, "direct aggregate bit select");
     const auto index = integer_constant(s->selector());
+    auto selector = expression(s->selector());
+    if(is_four_valued(selector))
+      gap(at, "four-state select index");
     if(src.type().id() == ID_array)
     {
       const auto &array = to_verilog_array_type(src.type());
@@ -584,7 +621,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       return node(
         ID_verilog_bit_select,
         std::move(element),
-        {std::move(src), expression(s->selector())});
+        {std::move(src), std::move(selector)});
     }
     if(type(*s->value().type, at).id() == ID_array)
       gap(at, "element select on a flattened array expression");
@@ -604,7 +641,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     return node(
       ID_verilog_bit_select,
       bool_typet{},
-      {std::move(src), expression(s->selector())});
+      {std::move(src), std::move(selector)});
   }
   if(const auto *s = e.as_if<RangeSelectExpression>())
   {

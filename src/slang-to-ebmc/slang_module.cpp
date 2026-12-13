@@ -106,7 +106,9 @@ void loweringt::declare(
   if(port)
   {
     const bool inout = port->direction == ArgumentDirection::InOut;
-    if(inout && (!net || !port->isAnsiPort || result.type.id() != ID_bool))
+    if(
+      inout && (!net || !port->isAnsiPort || result.type.id() != ID_bool ||
+                result.type.get(ID_C_verilog_type) == ID_verilog_enum))
       gap(at, "non-scalar or non-ANSI inout port");
     if(
       port->name != s.name ||
@@ -511,7 +513,12 @@ void loweringt::switch_item(
       terminal.type->getBitWidth() != 1 ||
       (output && (!ref || ref->symbol.kind != SymbolKind::Net)))
       gap(at, "non-scalar switch terminal or non-net output");
-    item.connections().push_back(expression(terminal, output));
+    auto value = expression(terminal, output);
+    if(
+      aggregate(value.type()) ||
+      value.type().get(ID_C_verilog_type) == ID_verilog_enum)
+      gap(at, "aggregate or enum switch terminal");
+    item.connections().push_back(std::move(value));
   }
   auto &items = current.items.module_items();
   const auto [group, inserted] =
@@ -608,6 +615,11 @@ void loweringt::instance_item(
       value = port->direction == ArgumentDirection::In
                 ? assignment_value(*actual, formal_symbol.type())
                 : expression(*actual, true);
+      if(
+        port->direction == ArgumentDirection::InOut &&
+        (value.type().id() != ID_bool ||
+         value.type().get(ID_C_verilog_type) == ID_verilog_enum))
+        gap(child.location, "non-scalar inout net binding");
       if(
         port->direction == ArgumentDirection::Out &&
         (aggregate(value.type()) || aggregate(formal_symbol.type()) ||
