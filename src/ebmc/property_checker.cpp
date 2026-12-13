@@ -766,31 +766,31 @@ property_checker_resultt property_checker(
   if(result.status == property_checker_resultt::statust::VERIFICATION_RESULT)
   {
 #ifdef HAVE_SLANG
-    if(!frontend_unsupported.empty())
-    {
-      const auto dropped_assumption = std::any_of(
-        frontend_unsupported.begin(),
-        frontend_unsupported.end(),
-        [](const auto &property) { return property.is_assumption(); });
-      if(dropped_assumption)
-        for(auto &property : result.properties)
-          if(
-            property.is_refuted() ||
-            property.status ==
-              ebmc_propertiest::propertyt::statust::REFUTED_WITH_BOUND ||
-            (property.is_exists_path() &&
-             (property.is_proved() || property.is_proved_with_bound())))
-          {
-            property.inconclusive();
-            property.witness_trace.reset();
-            property.witness_depth_hint.reset();
-            property.witness_certificate =
-              ebmc_propertiest::propertyt::witness_certificatet::NONE;
-          }
-      result.properties.merge(
-        frontend_unsupported,
-        [](const auto &a, const auto &b) { return a.number < b.number; });
-    }
+    const bool dropped_assumption = std::any_of(
+      frontend_unsupported.begin(),
+      frontend_unsupported.end(),
+      [](const auto &p) { return p.is_assumption(); });
+    result.properties.merge(
+      frontend_unsupported,
+      [](const auto &a, const auto &b) { return a.number < b.number; });
+    // Finite-prefix bit BMC and legacy IC3 report a cover hit as REFUTED.
+    using propertyt = ebmc_propertiest::propertyt;
+    const bool ambiguous = !strict && (bit_bmc || cmdline.isset("ic3"));
+    if(dropped_assumption)
+      for(auto &p : result.properties)
+      {
+        // Universal proofs and cover misses survive without a witness.
+        const bool negative =
+          p.is_refuted() || p.status == propertyt::statust::REFUTED_WITH_BOUND;
+        if(
+          (negative && (!p.is_exists_path() || ambiguous)) ||
+          (p.is_exists_path() && (p.is_proved() || p.is_proved_with_bound())))
+          p.inconclusive();
+        p.witness_trace.reset();
+        p.engine_cube_trace.reset();
+        p.witness_depth_hint.reset();
+        p.witness_certificate = propertyt::witness_certificatet::NONE;
+      }
 #endif
     const namespacet ns{transition_system.symbol_table};
     certify_property_witnesses(

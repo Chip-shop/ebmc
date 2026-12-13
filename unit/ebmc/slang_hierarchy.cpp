@@ -199,7 +199,9 @@ endmodule
   CHECK(function.type.get_bool("verilog_has_static_locals"));
 }
 
-TEST_CASE("An undriven override selects one Verilog child", "[ebmc][verilog]")
+TEST_CASE(
+  "Undriven overrides preserve sibling identity and read masks",
+  "[ebmc][verilog]")
 {
   temporary_filet fixture{"verilog-hierarchy", ".sv"};
   const auto path = fixture();
@@ -208,39 +210,86 @@ module child(output wire q);
   wire floating;
   assign q = floating;
 endmodule
-module main(output wire a, b);
+module source(inout wire pad);
+  assign pad = 1'b1;
+endmodule
+module main(input wire d, output wire a,b,y);
   child left(.q(a)), right(.q(b));
+  wire bus;
+  source s(bus);
+  wire [3:0] partial;
+  wire unused;
+  assign partial[1:0] = {d,d};
+  (* anyconst *) wire held;
+  (* anyseq *) wire fresh;
+  assign y = partial[3] ^ held ^ fresh ^ bus;
 endmodule
 )";
 
+  using mode = verilog_undriven_modet;
   for(const auto *frontend : {"ebmc", "slang-strict"})
-  {
-    CAPTURE(frontend);
-    const char *argv[] = {
-      "ebmc", "--frontend", frontend, "--top", "main", path.c_str()};
-    cmdlinet cmdline;
-    REQUIRE_FALSE(cmdline.parse(6, argv, "(frontend):(top):"));
-    null_message_handlert messages;
-    verilog_ebmc_languaget language{cmdline, messages};
-    if(cmdline.get_value("frontend") == "slang-strict")
-      language.typed_frontend = slang_elaborate;
-
-    std::vector<std::string> reported;
-    auto system = language.transition_system(
-      [&](const auto &nets)
+    for(bool global_const : {false, true})
+    {
+      CAPTURE(frontend, global_const);
+      const char *argv[] = {
+        "ebmc",
+        "--frontend",
+        frontend,
+        "--top",
+        "main",
+        "--undriven",
+        global_const ? "const" : "seq",
+        path.c_str()};
+      cmdlinet cmdline;
+      REQUIRE_FALSE(cmdline.parse(8, argv, "(frontend):(top):(undriven):"));
+      null_message_handlert messages;
+      verilog_ebmc_languaget language{cmdline, messages};
+      if(cmdline.get_value("frontend") == "slang-strict")
+        language.typed_frontend = slang_elaborate;
+      const auto opposite = global_const ? mode::SEQ : mode::CONST;
+      std::map<std::string, std::string> reported;
+      auto system = language.transition_system(
+        [&](const auto &nets)
+        {
+          for(const auto &net : nets)
+          {
+            CHECK(id2string(net.location.get_file()) == path);
+            CHECK(reported.emplace(net.name, id2string(net.location.get_line()))
+                    .second);
+          }
+        },
+        {{"main.left.floating", opposite},
+         {"main.held", mode::SEQ},
+         {"main.fresh", mode::CONST}});
+      REQUIRE(system);
+      REQUIRE(reported.size() == 2);
+      CHECK(reported.at("main.right.floating") == "3");
+      CHECK(reported.at("main.partial[3]") == "13");
+      const auto &symbols = system->symbol_table.symbols;
+      const auto has_state = [&](const std::string &net)
       {
-        for(const auto &net : nets)
-          reported.push_back(net.name);
-      },
-      {{"main.left.floating", verilog_undriven_modet::CONST}});
-    REQUIRE(system);
-    CHECK(reported == std::vector<std::string>{"main.right.floating"});
-    const auto &symbols = system->symbol_table.symbols;
-    const auto held =
-      symbols.find("Verilog::$root.main.left.floating::undriven_0");
-    REQUIRE(held != symbols.end());
-    CHECK(held->second.is_state_var);
-    CHECK_FALSE(
-      symbols.count("Verilog::$root.main.right.floating::undriven_0"));
-  }
+        auto it = symbols.find("Verilog::$root.main." + net);
+        return it != symbols.end() && it->second.is_state_var;
+      };
+      CHECK(has_state("left.floating::undriven_0") == !global_const);
+      CHECK(has_state("right.floating::undriven_0") == global_const);
+      CHECK(has_state("partial::undriven_2") == global_const);
+      CHECK(has_state("held::undriven_0"));
+      CHECK_FALSE(has_state("fresh::undriven_0"));
+      for(const auto *bad :
+          {"main.partial", "main.left.q", "main.bus", "main.missing"})
+      {
+        CAPTURE(bad);
+        try
+        {
+          language.transition_system({}, {{bad, opposite}});
+          FAIL("accepted invalid override");
+        }
+        catch(const ebmc_errort &e)
+        {
+          CHECK(e.exit_code() == 2);
+          CHECK(e.what().find(bad) != std::string::npos);
+        }
+      }
+    }
 }
