@@ -8,11 +8,8 @@
 
 namespace slang_to_ebmc
 {
-typet loweringt::type(
-  const Type &t,
-  SourceLocation at,
-  const ValueSymbol *decl,
-  bool port) const
+typet loweringt::type(const Type &t, SourceLocation at, const ValueSymbol *decl)
+  const
 {
   const auto &c = t.getCanonicalType();
   const auto *packed = c.as_if<PackedArrayType>();
@@ -26,7 +23,7 @@ typet loweringt::type(
     const auto range = c.getFixedRange();
     return verilog_array_typet{
       unpacked ? ID_verilog_unpacked_array : ID_verilog_packed_array,
-      type(element, at, decl, port),
+      type(element, at, decl),
       range.width(),
       range.lower(),
       !range.isDescending()};
@@ -73,8 +70,6 @@ typet loweringt::type(
     else if(keyword == K::ImplicitType || !written)
     {
       bits.set(ID_C_implicit, true);
-      if(decl->kind == SymbolKind::Net && !port)
-        bits.set(ID_C_verilog_vector_type, ID_wire);
     }
   }
   else if(predefined && decl && !inferred_parameter)

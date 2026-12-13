@@ -72,8 +72,7 @@ class loweringt
   typet type(
     const Type &t,
     SourceLocation at,
-    const ValueSymbol *decl = nullptr,
-    bool port = false) const;
+    const ValueSymbol *decl = nullptr) const;
   exprt literal(const SVInt &n, const typet &t, SourceLocation at) const;
 
   symbolt named_symbol(irep_idt base, const typet &t, SourceLocation at) const;
@@ -86,6 +85,7 @@ class loweringt
     const;
   std::string spelling(const Expression &expr) const;
   exprt expression(const Expression &e, bool as_lvalue = false) const;
+  static bool same_array_type(const typet &, const typet &);
   exprt
   array_conversion(exprt value, const typet &target, SourceLocation at) const;
   exprt assignment_value(const Expression &source, const typet &target) const;

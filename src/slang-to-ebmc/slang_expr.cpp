@@ -6,6 +6,7 @@
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxPrinter.h>
 #include <verilog/convert_literals.h>
+#include <verilog/verilog_bits.h>
 
 #include "slang_lowering.h"
 
@@ -32,7 +33,13 @@ std::optional<int64_t> loweringt::integer_constant(const Expression &e) const
 {
   EvalContext context(current.scope->asSymbol());
   const auto value = e.eval(context);
-  return value.isInteger() ? value.integer().as<int64_t>() : std::nullopt;
+  if(!value.isInteger())
+    return {};
+  const auto &number = value.integer();
+  const auto result = number.as<int64_t>();
+  if(!result || (!number.isSigned() && *result < 0))
+    gap(e.sourceRange.start(), "unknown or oversized integer constant");
+  return result;
 }
 
 int64_t loweringt::part_select_bound(const Expression &e) const
@@ -60,13 +67,44 @@ std::string loweringt::spelling(const Expression &expr) const
     .str();
 }
 
+// Integral operators consume an unsigned vector even when slang retains
+// the packed shape. Array indexing and assignment still need that shape.
+static typet integral_type(const typet &type)
+{
+  if(type.get(ID_C_verilog_type) == ID_verilog_packed_array)
+    return unsignedbv_typet{numeric_cast_v<std::size_t>(verilog_bits(type))};
+  return type;
+}
+
+static exprt integral_operand(const exprt &value)
+{
+  return typecast_exprt::conditional_cast(value, integral_type(value.type()));
+}
+
+// Ordinary irep equality skips comment keys, including array kind and
+// direction. Both are significant at every dimension.
+bool loweringt::same_array_type(const typet &lhs, const typet &rhs)
+{
+  if(lhs.id() != ID_array || rhs.id() != ID_array)
+    return lhs == rhs;
+  const auto &a = to_verilog_array_type(lhs);
+  const auto &b = to_verilog_array_type(rhs);
+  return a.is_packed() == b.is_packed() && a.size_int() == b.size_int() &&
+         a.offset() == b.offset() && a.increasing() == b.increasing() &&
+         same_array_type(a.element_type(), b.element_type());
+}
+
 exprt loweringt::array_conversion(
   exprt value,
   const typet &target,
   SourceLocation at) const
 {
-  if(value.type() == target)
+  if(same_array_type(value.type(), target))
     return value;
+  // Native assignment skips conversion for types equal without comments.
+  // Do not silently copy an array with a different layout in this case.
+  if(value.type() == target)
+    gap(at, "array kind or direction conversion");
   if(target.get(ID_C_verilog_type) == ID_verilog_unpacked_array)
   {
     if(value.type().get(ID_C_verilog_type) != ID_verilog_unpacked_array)
@@ -75,7 +113,7 @@ exprt loweringt::array_conversion(
     const auto &dest = to_verilog_array_type(target);
     if(
       src.size_int() != dest.size_int() ||
-      src.element_type() != dest.element_type())
+      !same_array_type(src.element_type(), dest.element_type()))
       gap(at, "array element conversion");
     // Unpacked assignment pairs elements from the left of each range.
     exprt::operandst elements;
@@ -90,7 +128,7 @@ exprt loweringt::array_conversion(
   }
   if(value.type().get(ID_C_verilog_type) == ID_verilog_unpacked_array)
     gap(at, "unpacked array used as a vector");
-  return typecast_exprt{std::move(value), target};
+  return typecast_exprt::conditional_cast(integral_operand(value), target);
 }
 
 exprt loweringt::expression(const Expression &e, bool as_lvalue) const
@@ -159,10 +197,10 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       {U::BitwiseXnor, ID_reduction_xnor}};
     auto value = expression(u->operand());
     if(u->op == U::Plus)
-      return value;
+      return integral_operand(value);
     if(u->op == U::LogicalNot)
       return node(ID_not, bool_typet{}, {boolean(std::move(value))});
-    if(u->op == U::BitwiseNot && value.type() == t)
+    if(u->op == U::BitwiseNot && same_array_type(value.type(), t))
     {
       const auto operand_type = value.type();
       return node(
@@ -170,6 +208,10 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
         operand_type,
         {std::move(value)});
     }
+    value = integral_operand(value);
+    t = integral_type(t);
+    if(u->op == U::Minus && t == value.type())
+      t = value.type();
     const auto id = ids.find(u->op);
     if(id == ids.end())
       gap(at, "unary operator " + std::string(toString(u->op)));
@@ -217,12 +259,22 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       rhs = boolean(std::move(rhs));
       return node(id, bool_typet{}, {std::move(lhs), std::move(rhs)});
     }
+    const bool equality = id == ID_equal || id == ID_notequal ||
+                          id == ID_verilog_case_equality ||
+                          id == ID_verilog_case_inequality;
+    if(
+      equality && lhs.type() == rhs.type() &&
+      !same_array_type(lhs.type(), rhs.type()))
+      gap(at, "array kind or direction comparison");
+    if(!equality || lhs.type() != rhs.type())
+    {
+      lhs = integral_operand(lhs);
+      rhs = integral_operand(rhs);
+      t = integral_type(t);
+    }
     // Slang treats a scalar and a one-bit packed element as equivalent.
     // EBMC equality needs both operands in the same representation.
-    if(
-      (id == ID_equal || id == ID_notequal || id == ID_verilog_case_equality ||
-       id == ID_verilog_case_inequality) &&
-      lhs.type() != rhs.type())
+    if(equality && !same_array_type(lhs.type(), rhs.type()))
     {
       if(lhs.type().get(ID_C_verilog_type) == ID_verilog_unpacked_array)
         rhs = array_conversion(std::move(rhs), lhs.type(), at);
@@ -264,16 +316,19 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
   {
     if(c->conditions.size() != 1 || c->conditions.front().pattern)
       gap(at, "conditional pattern");
+    if(t.get(ID_C_verilog_type) == ID_verilog_unpacked_array)
+      gap(at, "unpacked array conditional");
+    t = integral_type(t);
     auto &condition = *c->conditions.front().expr;
     // Do not inspect an unselected operand of a constant conditional.
     if(const auto selected = integer_constant(condition);
        selected && !current.subroutine)
       return typecast_exprt::conditional_cast(
-        expression(*selected ? c->left() : c->right()), t);
+        integral_operand(expression(*selected ? c->left() : c->right())), t);
     auto result = if_exprt{
       boolean(expression(condition)),
-      expression(c->left()),
-      expression(c->right())};
+      integral_operand(expression(c->left())),
+      integral_operand(expression(c->right()))};
     result.type() =
       result.true_case().type() == t ? result.true_case().type() : t;
     return result;
@@ -282,7 +337,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
   {
     exprt::operandst parts;
     for(const auto *operand : c->operands())
-      parts.push_back(expression(*operand, as_lvalue));
+      parts.push_back(integral_operand(expression(*operand, as_lvalue)));
     return node(
       ID_concatenation,
       unsignedbv_typet{e.type->getBitWidth()},
@@ -303,6 +358,8 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
         std::move(element),
         {std::move(src), expression(s->selector())});
     }
+    if(type(*s->value().type, at).id() == ID_array)
+      gap(at, "element select on a flattened array expression");
     if(!index && !current.loop_depth)
       gap(at, "nonconstant bit select");
     const auto range = s->value().type->getFixedRange();
@@ -369,6 +426,8 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
          from_integer(left, integer_typet{}),
          from_integer(right, integer_typet{})});
     }
+    if(type(*s->value().type, at).id() == ID_array)
+      gap(at, "slice of a flattened array expression");
     exprt left;
     if(kind == RangeSelectionKind::Simple)
     {
@@ -417,17 +476,12 @@ exprt loweringt::assignment_value(const Expression &source, const typet &target)
       conversion && conversion->isImplicit() &&
       conversion->operand().type->getBitWidth() > 1)
       return extractbit_exprt{
-        expression(conversion->operand()), from_integer(0, integer_typet{})};
+        integral_operand(expression(conversion->operand())),
+        from_integer(0, integer_typet{})};
   }
   auto rhs = expression(source);
   if(target.id() == ID_array || rhs.type().id() == ID_array)
-  {
-    if(
-      rhs.type().get(ID_C_verilog_type) == ID_verilog_packed_array &&
-      target.id() != ID_array)
-      rhs = typecast_exprt{rhs, unsignedbv_typet{source.type->getBitWidth()}};
     return array_conversion(std::move(rhs), target, source.sourceRange.start());
-  }
   // A context widens both self-determined operands of these Verilog
   // operations. Keep the annotations of that assignment context.
   if(
