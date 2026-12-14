@@ -235,11 +235,67 @@ exprt loweringt::aggregate_conversion(
   return typecast_exprt::conditional_cast(integral_operand(value), target);
 }
 
+verilog_function_callt loweringt::sampled_call(const CallExpression &call) const
+{
+  const auto at = call.sourceRange.start();
+  const auto name = call.getSubroutineName();
+  const bool past = name == "$past";
+  if(
+    !past && name != "$rose" && name != "$fell" && name != "$changed" &&
+    name != "$stable")
+    gap(at, "system or method call");
+  // Separate instance bodies cannot establish a common sampling event.
+  if(!flat_scope)
+    gap(at, "sampled history across instances");
+  auto args = call.arguments();
+  if(
+    args.empty() || args.size() > (past ? 2u : 1u) ||
+    (args.size() == 2 && args[1]->kind == ExpressionKind::EmptyArgument))
+    gap(at, "sampled gate or clock argument");
+
+  // Native cold samples are zero. A four-state sample can instead be X.
+  const auto &input = *args[0];
+  if(!input.type->isIntegral() || input.type->isFourState())
+    gap(at, "non-two-state sample");
+  input.visit(makeVisitor([&](auto &, const CallExpression &)
+                          { gap(at, "nested sampled call"); }));
+  auto value = expression(input);
+  if(aggregate(value.type()) || is_four_valued(value))
+    gap(at, "aggregate or four-state sample");
+  verilog_function_callt result;
+  result.function() = verilog_identifier_exprt{std::string(name)};
+  // Native system function names carry only a base name before synthesis.
+  result.function().remove(ID_type);
+  result.type() = past ? value.type() : bool_typet{};
+  result.arguments().push_back(std::move(value));
+  if(args.size() == 2)
+  {
+    const auto &count = *args[1];
+    const auto ticks = integer_constant(count);
+    if(!ticks || *ticks <= 0 || *ticks > INT32_MAX)
+      gap(at, "invalid sample depth");
+    auto n = expression(count);
+    if(!n.is_constant())
+    {
+      if(n.type().id() != ID_signedbv && n.type().id() != ID_unsignedbv)
+        gap(at, "sample depth type");
+      n = from_integer(*ticks, n.type());
+    }
+    result.arguments().push_back(std::move(n));
+  }
+  result.add_source_location() = location(sources, at);
+  return result;
+}
+
 exprt loweringt::expression(const Expression &e, bool as_lvalue) const
 {
   const auto at = e.sourceRange.start();
   if(const auto *invocation = e.as_if<CallExpression>())
+  {
+    if(current.sampling && invocation->isSystemCall())
+      return sampled_call(*invocation);
     return call(*invocation, false);
+  }
   if(e.kind == ExpressionKind::LValueReference && current.compound_lhs)
     return expression(*current.compound_lhs);
   if(const auto *ref = e.as_if<ValueExpressionBase>())
