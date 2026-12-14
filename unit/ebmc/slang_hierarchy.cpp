@@ -1248,6 +1248,7 @@ TEST_CASE("Resident slang injections use the open design", "[ebmc][resident]")
 module main(input wire clk, input bit d);
   bit q = 0;
   always_ff @(posedge clk) q <= d;
+  clocking cb @(posedge clk); endclocking
   zero: assert property (@(posedge clk) !q);
 endmodule
 )";
@@ -1258,6 +1259,13 @@ endmodule
 
   resident_check_requestt request;
   request.bound = 2;
+  request.inject = {{"main", "cb: assert property (@(posedge clk) d);"}};
+  CHECK(
+    std::get<resident_errort>(s->model(request, messages)).kind ==
+    kind::BAD_REQUEST);
+  const auto clash = std::get<resident_errort>(s->check(request, messages));
+  CHECK(clash.kind == kind::BAD_REQUEST);
+  CHECK(clash.message.find("label already declared: cb") != std::string::npos);
   request.inject = {
     {"main", "limit: assume property (@(posedge clk) !d);"},
     {"main", "safe: assert property (@(posedge clk) !q);"}};

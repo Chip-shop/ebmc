@@ -22,7 +22,7 @@ namespace
 struct itemt
 {
   std::set<std::string> names;
-  std::string clock;
+  std::string label, clock;
   bool temporal = false, disable = false, cover = false, call = false;
 
   void visit(const SyntaxNode &node)
@@ -107,6 +107,7 @@ struct itemt
       !stmt.action->statement ||
       stmt.action->statement->kind != SyntaxKind::EmptyStatement)
       refuse("expected a labeled property without actions");
+    label = stmt.label->name.valueText();
     const auto &spec = *stmt.propertySpec;
     disable = spec.disable != nullptr;
     auto *timing = spec.clocking
@@ -146,6 +147,12 @@ void loweringt::snapshot(const InstanceSymbol &instance)
     s.mixed |= instance.body.find(clock->name) != clock;
   }
   for(const auto &member : instance.body.members())
+  {
+    // Even members with no RTL symbol (e.g. an empty clocking block)
+    // occupy a name in the scope where the label would be declared.
+    if(member.name.empty())
+      continue;
+    auto &declaration = s.declarations[std::string(member.name)];
     if(
       member.kind == SymbolKind::Variable || member.kind == SymbolKind::Net ||
       member.kind == SymbolKind::Parameter)
@@ -157,8 +164,9 @@ void loweringt::snapshot(const InstanceSymbol &instance)
       if(auto *param = member.as_if<ParameterSymbol>())
         decl = "localparam " + decl + " = " +
                param->getValue().integer().toString(LiteralBase::Binary);
-      s.declarations.emplace(member.name, decl + ";\n");
+      declaration = decl + ";\n";
     }
+  }
 }
 
 std::vector<verilog_assert_assume_cover_module_itemt> loweringt::inject(
@@ -235,6 +243,8 @@ try
         continue;
       found[j] = true;
       const auto &item = parsed[j];
+      if(scope.declarations.count(item.label))
+        refuse("injected property label already declared: " + item.label);
       if(scope.mixed || (!scope.clock.empty() && item.clock != scope.clock))
         refuse("conflicting injection clock");
       if(
@@ -256,7 +266,7 @@ try
     for(const auto &name : names)
     {
       auto decl = scope.declarations.find(name);
-      if(decl == scope.declarations.end())
+      if(decl == scope.declarations.end() || decl->second.empty())
         refuse("unsupported or unknown signal " + name);
       source += decl->second;
     }
