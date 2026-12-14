@@ -1,7 +1,7 @@
 CORE
 negative-guard.sv
 --frontend slang --bound 6
-^\[main\.guard\] .*: UNSUPPORTED: property Assume$
+^\[main\.guard\] .*: UNSUPPORTED: named assertion body$
 ^\[main\.keep\] .*: PROVED up to bound 6$
 ^\[main\.verdict\] .*: INCONCLUSIVE$
 ^EXIT=10$

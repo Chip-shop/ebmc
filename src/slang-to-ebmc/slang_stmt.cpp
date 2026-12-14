@@ -586,7 +586,7 @@ const Symbol *loweringt::assertion_clock(const TimingControl &timing)
   return posedge(timing).expr.getSymbolReference();
 }
 
-exprt loweringt::disable_condition(const Expression &e)
+exprt loweringt::disable_condition(const Expression &e) const
 {
   // The RTL builder evaluates disable and the property in the same state.
   // A register written in the NBA region can change before disable is tested.
@@ -756,6 +756,22 @@ void loweringt::check_sequence(const exprt &property, SourceLocation at) const
     if(e.id() == ID_sva_sequence_property_instance)
       return self(
         self, to_sva_sequence_property_instance_expr(e).declaration().cond());
+    if(e.id() == ID_sva_case)
+    {
+      // Case items live in an untyped list, outside the ordinary operand walk.
+      sizet total{0, 0, false, 0};
+      for(const auto &item : to_sva_case_expr(e).case_items())
+      {
+        const auto arm = self(self, item.result());
+        total.terms += std::max<std::size_t>(1, arm.terms);
+        total.matches += arm.matches;
+        total.has_empty |= arm.has_empty;
+        total.span = std::max(total.span, arm.span);
+        if(total.terms > limit || total.matches > limit)
+          excessive();
+      }
+      return total;
+    }
     if(e.id() == ID_sva_boolean)
       return {1, 1, false, 1};
     if(
@@ -862,6 +878,9 @@ exprt loweringt::assertion_expr(
       return value;
     return sva_sequence_property_exprt{std::move(value)};
   };
+  if(!sequence)
+    if(auto value = temporal_property(a, kind, at))
+      return std::move(*value);
   if(const auto *simple = a.as_if<SimpleAssertionExpr>())
   {
     if(const auto *call = simple->expr.as_if<AssertionInstanceExpression>())
@@ -1064,20 +1083,24 @@ exprt loweringt::property_condition(
       gap(at, "inherited generate disable iff");
   }
   const auto *simple = body.as_if<SimpleAssertionExpr>();
-  // Support just the Boolean dual of a cover, not general sequence strength.
-  const auto *negation = body.as_if<UnaryAssertionExpr>();
-  if(
-    flat && kind == AssertionKind::Assert && negation &&
-    negation->op == UnaryAssertionOperator::Not && !negation->range)
+  // Only the established flat Boolean cover twin uses this special path.
+  bool dual = false;
+  if(const auto *neg = body.as_if<UnaryAssertionExpr>();
+     neg && neg->op == UnaryAssertionOperator::Not && !neg->range)
   {
-    const auto *strong = negation->expr.as_if<StrongWeakAssertionExpr>();
-    if(strong && strong->strength == StrongWeakAssertionExpr::Strong)
+    if(auto *strong = neg->expr.as_if<StrongWeakAssertionExpr>();
+       strong && strong->strength == StrongWeakAssertionExpr::Strong)
+    {
       simple = strong->expr.as_if<SimpleAssertionExpr>();
+      if(
+        !flat || kind != AssertionKind::Assert || !simple || simple->repetition)
+        gap(at, "property " + std::string(toString(kind)));
+      dual = true;
+    }
   }
   if(!simple || simple->repetition)
   {
-    if(
-      negation || kind == AssertionKind::CoverProperty || !clock || !flat_scope)
+    if(kind == AssertionKind::CoverProperty || !clock || !flat_scope)
       gap(at, "property " + std::string(toString(kind)));
     check_domain = true;
   }
@@ -1105,7 +1128,7 @@ exprt loweringt::property_condition(
         if(!current.assertion_locals.emplace(var, std::move(local)).second)
           gap(at, "shared assertion local");
       }
-      if(negation || kind == AssertionKind::CoverProperty)
+      if(dual || kind == AssertionKind::CoverProperty)
         gap(at, "named cover or dual");
       check_domain = true;
       if(const auto *timed = call.body.as_if<ClockingAssertionExpr>())
@@ -1121,7 +1144,7 @@ exprt loweringt::property_condition(
     {
       if(call.isSystemCall())
       {
-        if(negation || kind == AssertionKind::CoverProperty)
+        if(dual || kind == AssertionKind::CoverProperty)
           gap(at, "sampled cover or dual");
         check_domain = true;
       }
@@ -1129,6 +1152,10 @@ exprt loweringt::property_condition(
     });
   const ScopeGuard clear_locals([&] { current.assertion_locals.clear(); });
   body.visit(check_calls);
+  if(
+    auto *reason = temporal_hazard(
+      body, disable || fallback, kind == AssertionKind::CoverProperty))
+    gap(at, reason);
   if(check_domain)
   {
     auto domain = process_clocks.find(current.module);
@@ -1139,12 +1166,12 @@ exprt loweringt::property_condition(
   }
   current.sampling = clock != nullptr;
   const ScopeGuard restore([&] { current.sampling = false; });
-  auto result = negation ? boolean(expression(simple->expr))
-                         : assertion_expr(body, kind, false);
+  auto result = dual ? boolean(expression(simple->expr))
+                     : assertion_expr(body, kind, false);
   if(disable)
     result = sva_disable_iff_exprt{
       disable_condition(disable->condition), std::move(result)};
-  if(negation)
+  if(dual)
     result = sva_not_exprt{sva_strong_exprt{
       ID_sva_strong,
       sva_boolean_exprt{std::move(result), verilog_sva_sequence_typet{}}}};

@@ -29,6 +29,7 @@ if(EBMC_SLANG)
     ../slang-to-ebmc/slang_expr.cpp
     ../slang-to-ebmc/slang_stmt.cpp
     ../slang-to-ebmc/slang_assertions.cpp
+    ../slang-to-ebmc/slang_temporal.cpp
     ../slang-to-ebmc/slang_subroutine.cpp
     ../slang-to-ebmc/slang_module.cpp)
   target_include_directories(slang-ebmc PRIVATE "${EBMC_SRC}" "${CBMC}")

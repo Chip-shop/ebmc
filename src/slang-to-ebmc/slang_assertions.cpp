@@ -100,6 +100,9 @@ void check_assertion_bindings(
     // Resolve even bind targets against the complete definition index.
     // Native generation can select a different arm, so include possible
     // children from all arms when auditing a whole-design retry.
+    temporal_retryt risk;
+    if(mode == assertion_checkt::retry)
+      risk.bind(compilation, sources);
     std::set<const SyntaxNode *> seen;
     while(!pending.empty())
     {
@@ -108,8 +111,14 @@ void check_assertion_bindings(
       if(!seen.insert(root).second)
         continue;
       std::set<std::string_view> references, declarations;
+      std::vector<const SyntaxNode *> deferred;
       const auto walk = [&](auto &&self, const SyntaxNode &n) -> void
       {
+        if(n.as_if<ConcurrentAssertionStatementSyntax>())
+          deferred.push_back(&n);
+        else if(risk.unsafe(n, declarations))
+          reject(
+            n.sourceRange().start(), "unverified temporal property on retry");
         const auto declaration = [&](const auto &decl)
         {
           const auto at = decl.name.location();
@@ -160,6 +169,11 @@ void check_assertion_bindings(
             self(self, *child);
       };
       walk(walk, *root);
+      for(auto *statement : deferred)
+        if(risk.unsafe(*statement, declarations))
+          reject(
+            statement->sourceRange().start(),
+            "unverified temporal property on retry");
     }
     if(mode == assertion_checkt::incomplete)
       return;
