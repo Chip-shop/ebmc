@@ -1,6 +1,6 @@
 CORE
 main.sv
---frontend slang --initial-zero --bound 3 -D UNSUPPORTED_ONLY -D TEMPORAL_GUARD
+--frontend slang --initial-zero --bound 3 -D UNSUPPORTED_ONLY -D REPEATED_GUARD
 ^\[main\.guard\].*: UNSUPPORTED: property Assume$
 ^\[main\.verdict\].*: UNSUPPORTED: property Assert$
 ^EXIT=10$

@@ -126,6 +126,105 @@ module main(input wire clk, d);
   }
 }
 
+TEST_CASE("Unsupported timing stays local to the property", "[ebmc][verilog]")
+{
+  // Check elaboration only. The shared evaluator can refute a pending
+  // followed-by alternative before its last permissible match.
+  const std::string item = GENERATE(
+    "p: assert property",
+    "p: assume property",
+    "restrict property",
+    "p: cover property");
+  const std::string op = GENERATE("#-#", "#=#");
+  const bool cover = item == "p: cover property";
+  const bool restrict_item = item == "restrict property";
+  const std::string body =
+    cover ? "a ##1 b" : "a |-> ((a ##[1:2] b) " + op + " d)";
+  temporary_filet file{"timing-gap", ".sv"};
+  const auto path = file();
+  const bool dual_first = cover && op == "#=#";
+  const std::string dual =
+    "dual: assert property (@(posedge clk) not strong(a ##1 b));\n";
+  const auto check = item + " (@(posedge clk) " + body + ");\n";
+  std::ofstream(path)
+    << "module main(input wire clk, a, b, d);\n"
+    << (dual_first ? dual + check : check + dual)
+    << "keep: assert property (@(posedge clk) a || !a);\nendmodule\n";
+  for(const auto *mode : {"slang-strict", "slang"})
+  {
+    CAPTURE(item, op, mode);
+    const char *argv[] = {"ebmc", "--frontend", mode, path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    null_message_handlert messages;
+    const std::string reason = cover ? "property CoverProperty" : "followed-by";
+    if(cmdline.get_value("frontend") == "slang-strict")
+    {
+      try
+      {
+        slang_elaborate(cmdline, messages);
+        FAIL("strict accepted unsupported timing");
+      }
+      catch(const ebmc_errort &error)
+      {
+        CHECK(error.exit_code() == 2);
+        CHECK(
+          error.what().find(dual_first ? "property Assert" : reason) !=
+          std::string::npos);
+      }
+      continue;
+    }
+    const auto model = slang_elaborate(cmdline, messages);
+    REQUIRE(model.has_value());
+    const auto &symbols = model->symbol_table;
+    const auto &p = symbols.lookup_ref(
+      restrict_item ? "Verilog::$root.main..1" : "Verilog::$root.main.p");
+    CHECK(p.type.get("#slang_unsupported") == reason);
+    CHECK(
+      p.type.get_bool("#slang_assumption") ==
+      (restrict_item || item == "p: assume property"));
+    CHECK(
+      symbols.lookup_ref("Verilog::$root.main.dual")
+        .type.get("#slang_unsupported") == "property Assert");
+    CHECK(symbols.lookup_ref("Verilog::$root.main.keep")
+            .type.get("#slang_unsupported")
+            .empty());
+  }
+}
+
+TEST_CASE("Unsafe delay bounds never reach synthesis", "[ebmc][verilog]")
+{
+  const std::string bound =
+    GENERATE("[1:$]", "[3:1]", "(-1)", "(2'bxx)", "(64'd4294967297)", "(n)");
+  temporary_filet file{"delay-gap", ".sv"};
+  const auto path = file();
+  std::ofstream(path)
+    << "module main(input wire clk, a, b, input bit [3:0] n);\n"
+    << "p: assert property (@(posedge clk) a ##" << bound << " b);\n"
+    << "endmodule\n";
+  for(const auto *mode : {"slang-strict", "slang"})
+  {
+    CAPTURE(mode, bound);
+    const char *argv[] = {"ebmc", "--frontend", mode, path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    null_message_handlert messages;
+    try
+    {
+      const auto model = slang_elaborate(cmdline, messages);
+      REQUIRE(cmdline.get_value("frontend") == "slang");
+      REQUIRE(model.has_value());
+      CHECK(!model->symbol_table.lookup_ref("Verilog::$root.main.p")
+               .type.get("#slang_unsupported")
+               .empty());
+    }
+    catch(const ebmc_errort &error)
+    {
+      CHECK(error.exit_code() == 2);
+    }
+  }
+}
+
 static void
 require_lowering_gap(const std::string &source, const std::string &reason)
 {
