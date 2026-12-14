@@ -169,6 +169,18 @@ public:
   static std::variant<std::unique_ptr<resident_sessiont>, resident_errort>
   open(const resident_open_optionst &, message_handlert &);
 
+#ifdef HAVE_SLANG
+  /// Explicit frontend selection requires a build with slang support.
+  enum class frontendt
+  {
+    EBMC,
+    SLANG,
+    SLANG_STRICT
+  };
+  static std::variant<std::unique_ptr<resident_sessiont>, resident_errort>
+  open(const resident_open_optionst &, message_handlert &, frontendt);
+#endif
+
   ~resident_sessiont();
 
   /// Runs one check; its messages go to \p message_handler

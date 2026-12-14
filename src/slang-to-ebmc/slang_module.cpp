@@ -1134,6 +1134,8 @@ void loweringt::lower_module(const InstanceSymbol &instance, module_typet mt)
   if(current.module_source)
     nonansi_port_declarations(*current.module_source);
   members(instance.body, nullptr);
+  if(scopes)
+    snapshot(instance);
   const auto module = module_name(instance);
   const irep_idt name = std::string(instance.getDefinition().name);
   symbolt module_symbol{module, std::move(mt), ID_Verilog};
@@ -1158,9 +1160,12 @@ loweringt::loweringt(
 {
 }
 
-symbol_tablet
-loweringt::run(const InstanceSymbol &top, const std::vector<std::string> &files)
+symbol_tablet loweringt::run(
+  const InstanceSymbol &top,
+  const std::vector<std::string> &files,
+  slang_scopest *snapshot_scopes)
 {
+  scopes = snapshot_scopes;
   for(const auto &file : files)
     input_paths.emplace(std::filesystem::weakly_canonical(file), file);
   index_blocks();

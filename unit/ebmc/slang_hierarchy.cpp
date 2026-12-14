@@ -3,10 +3,14 @@
 #include <util/tempfile.h>
 
 #include <ebmc/ebmc_error.h>
+#include <ebmc/format_hooks.h>
+#include <ebmc/resident_session.h>
 #include <ebmc/transition_system.h>
+#include <langapi/mode.h>
 #include <slang-to-ebmc/slang_frontend.h>
 #include <testing-utils/use_catch.h>
 #include <verilog/verilog_expr.h>
+#include <verilog/verilog_language.h>
 
 #include <fstream>
 #include <sstream>
@@ -1223,4 +1227,108 @@ endmodule
         }
       }
     }
+}
+
+TEST_CASE("Resident slang injections use the open design", "[ebmc][resident]")
+{
+  register_language(new_verilog_language);
+  format_hooks();
+  using frontend = resident_sessiont::frontendt;
+  using status = resident_propertyt::statust;
+  using session = std::unique_ptr<resident_sessiont>;
+  using kind = resident_errort::kindt;
+  null_message_handlert messages;
+  temporary_filet fixture{"resident", ".sv"};
+  resident_open_optionst options;
+  options.live = GENERATE(false, true);
+  options.files = {fixture()};
+  options.allow_constant_oob_read = true;
+  const auto mode = GENERATE(frontend::SLANG, frontend::SLANG_STRICT);
+  std::ofstream(fixture()) << R"(
+module main(input wire clk, input bit d);
+  bit q = 0;
+  always_ff @(posedge clk) q <= d;
+  zero: assert property (@(posedge clk) !q);
+endmodule
+)";
+  auto opened = resident_sessiont::open(options, messages, mode);
+  REQUIRE(std::holds_alternative<session>(opened));
+  auto &s = std::get<session>(opened);
+  std::ofstream(fixture()) << "module main; endmodule\n";
+
+  resident_check_requestt request;
+  request.bound = 2;
+  request.inject = {
+    {"main", "limit: assume property (@(posedge clk) !d);"},
+    {"main", "safe: assert property (@(posedge clk) !q);"}};
+  auto result = std::get<resident_check_resultt>(s->check(request, messages));
+  REQUIRE(result.properties.size() == 3);
+  CHECK(result.properties[0].status == status::PROVED_WITH_BOUND);
+  CHECK(result.properties[1].name == "main.limit");
+  CHECK(result.properties[1].status == status::ASSUMED);
+  CHECK(result.properties[2].name == "main.safe");
+  CHECK(result.properties[2].status == status::PROVED_WITH_BOUND);
+
+  request.inject = {
+    {"main", "guard: assume property (@(posedge clk) $onehot0({d,1'b1}));"}};
+  auto model = s->model(request, messages);
+  if(mode == frontend::SLANG_STRICT)
+  {
+    CHECK(std::get<resident_errort>(model).kind == kind::BAD_REQUEST);
+    CHECK(
+      std::get<resident_errort>(s->check(request, messages)).kind ==
+      kind::BAD_REQUEST);
+  }
+  else
+  {
+    auto &p = std::get<resident_modelt>(model).properties.properties;
+    REQUIRE(p.size() == 2);
+    CHECK(p.back().is_assumption());
+    CHECK(p.back().is_unsupported());
+    auto dropped =
+      std::get<resident_check_resultt>(s->check(request, messages));
+    REQUIRE(dropped.properties.size() == 2);
+    CHECK(dropped.properties[0].status == status::INCONCLUSIVE);
+    CHECK_FALSE(dropped.properties[0].witness_trace.has_value());
+    CHECK(dropped.properties[1].status == status::UNSUPPORTED);
+  }
+  request.inject.clear();
+  auto clean = std::get<resident_check_resultt>(s->check(request, messages));
+  REQUIRE(clean.properties.size() == 1);
+  CHECK(clean.properties[0].status == status::REFUTED);
+  CHECK(clean.properties[0].failing_frame == 1);
+}
+
+TEST_CASE(
+  "Resident injection respects omitted default disables",
+  "[ebmc][resident]")
+{
+  register_language(new_verilog_language);
+  format_hooks();
+  temporary_filet fixture{"default-disable", ".sv"};
+  std::ofstream(fixture()) << R"(
+module main(input wire clk, d);
+  bit rst = 1;
+  always_ff @(posedge clk) rst <= 0;
+  default disable iff (rst);
+endmodule
+)";
+  null_message_handlert messages;
+  resident_open_optionst options;
+  options.files = {fixture()};
+  auto opened = resident_sessiont::open(
+    options, messages, resident_sessiont::frontendt::SLANG);
+  auto &s = std::get<std::unique_ptr<resident_sessiont>>(opened);
+  resident_check_requestt request;
+  request.inject = {{"main", "a: assume property (@(posedge clk) d);"}};
+  auto inherited = s->model(request, messages);
+  REQUIRE(
+    std::get<resident_errort>(inherited).kind ==
+    resident_errort::kindt::BAD_REQUEST);
+  request.inject = {
+    {"main", "a: assume property (@(posedge clk) disable iff (0) d);"}};
+  auto model = s->model(request, messages);
+  auto &p = std::get<resident_modelt>(model).properties.properties;
+  REQUIRE(p.size() == 1);
+  CHECK(p.front().status == resident_propertyt::statust::ASSUMED);
 }

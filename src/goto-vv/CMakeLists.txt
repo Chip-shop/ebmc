@@ -25,6 +25,7 @@ if(EBMC_SLANG)
   endif()
   add_library(slang-ebmc STATIC
     ../slang-to-ebmc/slang_driver.cpp
+    ../slang-to-ebmc/slang_inject.cpp
     ../slang-to-ebmc/slang_types.cpp
     ../slang-to-ebmc/slang_expr.cpp
     ../slang-to-ebmc/slang_stmt.cpp

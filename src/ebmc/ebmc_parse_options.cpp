@@ -170,7 +170,7 @@ int ebmc_parse_optionst::doit()
   format_hooks();
 
 #ifdef HAVE_SLANG
-  const auto reject_slang_options = [&]()
+  const auto reject_slang_options = [&](bool worker)
   {
     const auto frontend = cmdline.get_value("frontend");
     if(frontend != "slang" && frontend != "slang-strict")
@@ -178,7 +178,9 @@ int ebmc_parse_optionst::doit()
 
     for(const auto *option :
         {"resident-worker", "resident-encoding", "warn-implicit-nets"})
-      if(cmdline.isset(option))
+      if(
+        cmdline.isset(option) &&
+        (!worker || std::string(option) == "warn-implicit-nets"))
       {
         messaget{ui_message_handler}.error()
           << "slang frontend cannot honor --" << option << messaget::eom;
@@ -186,7 +188,7 @@ int ebmc_parse_optionst::doit()
       }
     return false;
   };
-  if(reject_slang_options())
+  if(reject_slang_options(cmdline.isset("resident-worker")))
     return 2;
 #endif
 
@@ -203,7 +205,7 @@ int ebmc_parse_optionst::doit()
   {
     expand_command_files(cmdline);
 #ifdef HAVE_SLANG
-    if(reject_slang_options())
+    if(reject_slang_options(false))
       return 2;
 #endif
     check_coi_seed_options(cmdline);

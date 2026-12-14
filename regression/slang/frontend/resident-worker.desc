@@ -1,6 +1,6 @@
 CORE
 main.sv
 --frontend slang --resident-worker
-slang frontend cannot honor --resident-worker
-^EXIT=2$
+--resident-worker takes only --resident-encoding and --frontend
+^EXIT=1$
 ^SIGNAL=0$
