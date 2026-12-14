@@ -7,6 +7,7 @@
 #include <slang/ast/ASTVisitor.h>
 #include <slang/driver/Driver.h>
 #include <slang/syntax/SyntaxFwd.h>
+#include <slang/syntax/SyntaxNode.h>
 #include <verilog/verilog_expr.h>
 #include <verilog/verilog_typecheck_base.h>
 #include <verilog/verilog_types.h>
@@ -89,9 +90,13 @@ class loweringt
     bool sampling = false;
     bool top = false;
     bool generate_region = false;
-    const Expression *compound_lhs = nullptr;
+    mutable const Expression *compound_lhs = nullptr;
     const SubroutineSymbol *subroutine = nullptr;
     std::set<const Symbol *> unwritten_locals;
+    std::string assertion_scope;
+    std::map<irep_idt, symbolt> pending_locals;
+    std::map<const Symbol *, exprt> assertion_locals;
+    std::size_t assertion_instance = 0;
     size_t assertion_counter = 0;
     unsigned loop_depth = 0;
     bool unevaluated_branch = false;
@@ -99,6 +104,14 @@ class loweringt
 
   std::vector<lowering_gapt> property_gaps;
   std::map<const Symbol *, lowering_gapt> invalid_declarations;
+  std::map<const Symbol *, const AssertionInstanceExpression *> local_examples;
+  void assertion_declarations(
+    const Symbol &,
+    const syntax::SyntaxList<syntax::LocalVariableDeclarationSyntax> &,
+    verilog_sequence_property_declaration_baset &);
+  exprt match_items(exprt, std::span<const Expression *const>, SourceLocation)
+    const;
+  void index_assertion_locals(const InstanceSymbol &);
   void named_declaration(const Symbol &symbol);
   exprt declaration_body(const syntax::SyntaxNode &node) const;
   exprt named_call(
@@ -137,6 +150,7 @@ class loweringt
     const typet &target,
     SourceLocation at) const;
   exprt assignment_value(const Expression &source, const typet &target) const;
+  exprt assertion_value(const Expression &source, const typet &target) const;
 
   bool plain_nonansi_output(std::string_view name) const;
   void declare(const ValueSymbol &s, const PortSymbol *port, module_typet &mt);
