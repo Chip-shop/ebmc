@@ -46,6 +46,24 @@ static SourceLocation shadowed_initializer(
   return {};
 }
 
+// This check also runs on bound expressions if an unrelated RTL gap
+// requests a retry before normal assertion lowering has visited the RHS.
+static bool widened_operation(const Expression &source)
+{
+  bool widened = false;
+  source.visit(makeVisitor(
+    [&](auto &v, const ConversionExpression &cast)
+    {
+      if(
+        cast.conversionKind == ConversionKind::Propagated &&
+        cast.type->isIntegral() && cast.operand().type->isIntegral() &&
+        cast.type->getBitWidth() > cast.operand().type->getBitWidth())
+        widened = true;
+      v.visitDefault(cast);
+    }));
+  return widened;
+}
+
 // A native retry can encounter a nil declaration on a forward reference
 // or try to assign a bit width to a declaration-only formal. Check the
 // selected hierarchy before even an unrelated RTL gap can request a retry.
@@ -143,7 +161,8 @@ void check_assertion_bindings(
       };
       walk(walk, *root);
     }
-    return;
+    if(mode == assertion_checkt::incomplete)
+      return;
   }
   const auto ports = [&](const Symbol &s)
   {
@@ -172,9 +191,27 @@ void check_assertion_bindings(
       if(!s.isUninstantiated)
         v.visitDefault(s);
     },
+    [&](auto &v, const AssignmentExpression &assign)
+    {
+      if(mode == assertion_checkt::retry)
+        if(const auto *target = assign.left().getSymbolReference();
+           target && target->kind == SymbolKind::LocalAssertionVar)
+          if(widened_operation(assign.right()))
+            reject(
+              assign.right().sourceRange.start(),
+              "widened assertion local operation on retry");
+      v.visitDefault(assign);
+    },
     [&](auto &v, const AssertionInstanceExpression &instance)
     {
       ports(instance.symbol);
+      if(mode == assertion_checkt::retry)
+        for(const auto *var : instance.localVars)
+          if(const auto *init = var->getInitializer())
+            if(widened_operation(*init))
+              reject(
+                init->sourceRange.start(),
+                "widened assertion local operation on retry");
       const auto at = instance.sourceRange.start();
       if(
         instance.isRecursiveProperty ||
@@ -587,16 +624,9 @@ exprt loweringt::assertion_value(const Expression &source, const typet &target)
     {
       if(literal.type->getBitWidth() > 1 || verilog_bits(target) > 1)
         gap(literal.sourceRange.start(), "widened assertion local fill");
-    },
-    [&](auto &v, const ConversionExpression &cast)
-    {
-      v.visitDefault(cast);
-      if(
-        cast.conversionKind == ConversionKind::Propagated &&
-        cast.type->isIntegral() && cast.operand().type->isIntegral() &&
-        cast.type->getBitWidth() > cast.operand().type->getBitWidth())
-        gap(cast.sourceRange.start(), "widened assertion local operation");
     }));
+  if(widened_operation(source))
+    gap(source.sourceRange.start(), "widened assertion local operation");
   return assignment_value(source, target);
 }
 

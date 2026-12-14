@@ -631,11 +631,15 @@ TEST_CASE(
     "fill-nested",
     "fill-retry",
     "fill-write-retry",
-    "operation");
+    "operation",
+    "operation-retry",
+    "operation-init-retry");
+  const bool op_retry =
+    which == "operation-retry" || which == "operation-init-retry";
   const bool fill = which.rfind("fill-", 0) == 0;
   const bool earlier = which == "earlier";
-  const bool retry =
-    which == "retry" || which == "fill-retry" || which == "fill-write-retry";
+  const bool retry = op_retry || which == "retry" || which == "fill-retry" ||
+                     which == "fill-write-retry";
   const std::string reason =
     which == "operation"   ? "widened assertion local operation"
     : fill                 ? "widened assertion local fill"
@@ -645,15 +649,19 @@ TEST_CASE(
   temporary_filet fixture{"assertion-scope", ".sv"};
   const auto path = fixture();
   std::ofstream src(path);
+  if(op_retry)
+    src << "typedef bit unused_t;\n";
   src << "module main(input bit clk, a, x);\n";
-  if(retry)
+  if(retry && !op_retry)
     src << "logic q; always_latch if(a) q <= x;\n";
   src << "property test; ";
   if(which == "late-type")
     src << "bit x; bit signed [2:0] y; (1,x=a,y=0) |-> x;";
   else if(which == "body")
     src << "bit x = a; (x ? a : !a);";
-  else if(which == "operation")
+  else if(which == "operation-init-retry")
+    src << "bit [3:0] x=3'd7 + 3'd1; x==4'd8;";
+  else if(which == "operation" || which == "operation-retry")
     src << "bit [3:0] x; (1, x=3'd7 + 3'd1) |-> x==4'd8;";
   else if(which == "fill-init" || which == "fill-retry")
     src << "bit [3:0] x = '1; x==4'd15;";
@@ -709,9 +717,10 @@ TEST_CASE(
       CHECK(error.exit_code() == 2);
       CHECK(
         error.what().find(
-          retry ? (fill ? "assertion local fill on retry"
-                        : "shadowed assertion initializer on retry")
-                : reason) != std::string::npos);
+          op_retry ? "widened assertion local operation on retry"
+          : retry  ? (fill ? "assertion local fill on retry"
+                           : "shadowed assertion initializer on retry")
+                   : reason) != std::string::npos);
     }
   }
 }
