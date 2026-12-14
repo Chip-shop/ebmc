@@ -887,12 +887,40 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
   const auto *parent = scope.asSymbol().getParentScope();
   if(pending && parent && compilation.getDefaultDisable(*parent) == pending)
     pending = nullptr;
+  // Validate before the first property, even for a trailing declaration.
+  // A failed default affects only concurrent checks without an override.
+  std::optional<exprt> condition;
+  if(pending)
+  {
+    try
+    {
+      const syntax::SyntaxNode *node =
+        pending->unwrapImplicitConversions().syntax;
+      while(node && node->kind != syntax::SyntaxKind::DefaultDisableDeclaration)
+        node = node->parent;
+      if(
+        !node || !node->parent ||
+        node->parent->kind == syntax::SyntaxKind::GenerateRegion ||
+        !node->as<syntax::DefaultDisableDeclarationSyntax>().attributes.empty())
+        gap(
+          pending->sourceRange.start(),
+          "unsupported default disable declaration");
+      condition = disable_condition(*pending);
+    }
+    catch(const lowering_gapt &error)
+    {
+      if(strict)
+        throw;
+      current.invalid_defaults.emplace(pending, error);
+      pending = nullptr;
+    }
+  }
   const auto emit_default = [&]()
   {
     verilog_default_disablet item;
     item.add_source_location() =
       location(sources, pending->sourceRange.start());
-    item.add_to_operands(disable_condition(*pending));
+    item.add_to_operands(std::move(*condition));
     current.items.module_items().push_back(std::move(item));
     current.last_declaration = nullptr;
     pending = nullptr;
@@ -988,7 +1016,24 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
           !p->isFromAssertion &&
           (p->procedureKind == ProceduralBlockKind::AlwaysFF ||
            p->procedureKind == ProceduralBlockKind::Always))
-          has_timed_process = true;
+        {
+          const auto *stmt = p->getBody().as_if<TimedStatement>();
+          if(stmt)
+          {
+            const auto *event = stmt->timing.as_if<SignalEventControl>();
+            if(
+              (event && event->edge != EdgeKind::None) ||
+              stmt->timing.kind == TimingControlKind::EventList)
+            {
+              auto &domain = process_clocks[current.module];
+              const auto *signal = process_edge(stmt->timing);
+              if(!signal || (domain.signal && domain.signal != signal))
+                domain.mixed = true;
+              else
+                domain.signal = signal;
+            }
+          }
+        }
       }
       else if(const auto *sub = s.as_if<SubroutineSymbol>())
         declare_subroutine(*sub);
@@ -1012,13 +1057,12 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
         s.getSyntax()
           ? s.getSyntax()->as_if<syntax::ClockingDeclarationSyntax>()
           : nullptr;
-      if(
-        !flat_scope || !decl || !decl->items.empty() ||
-        decl->globalOrDefault.kind == parsing::TokenKind::GlobalKeyword ||
-        scope.asSymbol().kind != SymbolKind::InstanceBody || region)
+      // Data members may contribute RTL. An empty block only provides
+      // timing, so relaxed mode validates the event at each property use.
+      if(!decl || !decl->items.empty())
         gap(s.location, "unsupported clocking block");
-      current.clock = posedge(block.getEvent()).expr.getSymbolReference();
-      current.uses_sampling_context = true;
+      if(strict)
+        clocking_block(block, false);
       auto &item =
         current.items.module_items().emplace_back(ID_verilog_clocking);
       item.add_source_location() = location(sources, s.location);
@@ -1086,12 +1130,6 @@ void loweringt::lower_module(const InstanceSymbol &instance, module_typet mt)
   if(current.module_source)
     nonansi_port_declarations(*current.module_source);
   members(instance.body, nullptr);
-  if(
-    current.uses_sampling_context &&
-    (current.incompatible_event || (current.clock && current.legacy_clock &&
-                                    current.clock != current.legacy_clock)))
-    gap(instance.location, "conflicting sampling event");
-
   const auto module = module_name(instance);
   const irep_idt name = std::string(instance.getDefinition().name);
   symbolt module_symbol{module, std::move(mt), ID_Verilog};

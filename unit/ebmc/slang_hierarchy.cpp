@@ -6,6 +6,7 @@
 #include <ebmc/transition_system.h>
 #include <slang-to-ebmc/slang_frontend.h>
 #include <testing-utils/use_catch.h>
+#include <verilog/verilog_expr.h>
 
 #include <fstream>
 #include <sstream>
@@ -48,6 +49,80 @@ TEST_CASE("Diagnostic limits cannot hide a generate error", "[ebmc][verilog]")
         std::string::npos;
       CHECK(incomplete == (count == 70));
     }
+  }
+}
+
+TEST_CASE(
+  "A failed default only affects dependent properties",
+  "[ebmc][verilog]")
+{
+  const bool late = GENERATE(false, true);
+  temporary_filet fixture{"disable", ".sv"};
+  const auto path = fixture();
+  const std::string declaration = "default disable iff (rst);\n";
+  std::ofstream(path) << R"(
+module main(input wire clk, d);
+  bit rst = 1;
+  always_ff @(posedge clk) rst <= 0;
+)" << (late ? "" : declaration)
+                      << R"(
+  guard: assume property (@(posedge clk) d);
+  restrict property (@(posedge clk) d);
+  dependent: assert property (@(posedge clk) !rst);
+  independent: assert property (@(posedge clk) disable iff (1'b0) d || !d);
+  always @(posedge clk) begin : checks
+    now: assert(d || !d);
+  end
+)" << (late ? declaration : "")
+                      << "endmodule\n";
+
+  // The native retry would test rst before the nonblocking update.
+  // Inspect both decisions without synthesizing this design.
+  for(const auto *mode : {"slang-strict", "slang"})
+  {
+    CAPTURE(late, mode);
+    const char *argv[] = {"ebmc", "--frontend", mode, path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    std::ostringstream output;
+    stream_message_handlert messages{output};
+    if(cmdline.get_value("frontend") == "slang-strict")
+    {
+      try
+      {
+        slang_elaborate(cmdline, messages);
+        FAIL("strict accepted a state-dependent disable");
+      }
+      catch(const ebmc_errort &error)
+      {
+        CHECK(error.exit_code() == 2);
+        CHECK(
+          error.what().find("state-dependent disable iff") !=
+          std::string::npos);
+      }
+      continue;
+    }
+    const auto model = slang_elaborate(cmdline, messages);
+    REQUIRE(model.has_value());
+    CHECK(messages.get_message_count(messaget::M_WARNING) == 3);
+    for(std::string name :
+        {"guard", ".1", "dependent", "independent", "checks.now"})
+    {
+      CAPTURE(name);
+      const auto &symbols = model->symbol_table.symbols;
+      const auto it = symbols.find("Verilog::$root.main." + name);
+      REQUIRE(it != symbols.end());
+      const auto &type = it->second.type;
+      const bool assumption = name == "guard" || name == ".1";
+      CHECK(type.get_bool("#slang_assumption") == assumption);
+      CHECK(
+        type.get("#slang_unsupported") == (assumption || name == "dependent"
+                                             ? "state-dependent disable iff"
+                                             : ""));
+    }
+    for(const auto &item :
+        model->symbol_table.lookup_ref("Verilog::main").value.operands())
+      CHECK(item.id() != ID_verilog_default_disable);
   }
 }
 
