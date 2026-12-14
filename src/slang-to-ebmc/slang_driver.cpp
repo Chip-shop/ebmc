@@ -79,6 +79,12 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
     is_sv ? "--std=1800-2023" : "--std=1364-2005"};
   if(strict)
     args.emplace_back("-Werror");
+  else
+  {
+    args.emplace_back("--allow-enum-literal-width-mismatch");
+    args.emplace_back("--allow-use-before-declare");
+    args.emplace_back("--allow-initial-always-ff-drivers");
+  }
   const auto append = [&](const auto &values, const char *option)
   {
     for(const auto &value : values)
@@ -104,8 +110,8 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
     !driver.processOptions())
     throw ebmc_errort{}.with_exit_code(2)
       << "slang frontend could not process input options";
-  // Restrict compatibility to a pedantic parser diagnostic; do not use modes
-  // which accept conflicting drivers or change legal design behavior.
+  // Keep compatibility modes narrow: allow only unambiguous relaxed diagnostics
+  // and the PLENA compatibility flags without accepting conflicting drivers.
   if(!strict)
     driver.diagEngine.setBaselineSeverity(
       diag::DeclarationsAtStart, DiagnosticSeverity::Warning);

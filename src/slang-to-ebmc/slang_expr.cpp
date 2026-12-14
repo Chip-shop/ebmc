@@ -367,19 +367,23 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     }
     if(
       is_four_valued(value) && c->isImplicit() &&
-      c->type->getBitWidth() > verilog_bits(value.type()))
+      c->type->getBitWidth() > verilog_bits(value.type()) &&
+      value.id() == ID_verilog_based_unsized_literal)
     {
       // An unsized based literal extends a leading X/Z beyond 32 bits.
+      value = to_verilog_based_unsized_literal_expr(value).with_context(
+        c->type->getBitWidth());
+    }
+    if(
+      c->conversionKind == ConversionKind::Propagated &&
+      c->type->getBitWidth() > verilog_bits(value.type()) &&
+      (value.type().id() == ID_signedbv ||
+       value.type().id() == ID_verilog_signedbv) &&
+      (t.id() == ID_unsignedbv || t.id() == ID_verilog_unsignedbv))
+    {
       // A propagated unsigned context zero-extends a signed arm, whereas
       // a direct assignment extends according to the RHS signedness.
-      if(value.id() == ID_verilog_based_unsized_literal)
-        value = to_verilog_based_unsized_literal_expr(value).with_context(
-          c->type->getBitWidth());
-      else if(
-        c->conversionKind == ConversionKind::Propagated &&
-        value.type().id() == ID_verilog_signedbv &&
-        (t.id() == ID_unsignedbv || t.id() == ID_verilog_unsignedbv))
-        return zero_extend_exprt{std::move(value), t};
+      return zero_extend_exprt{std::move(value), t};
     }
     if(t.get(ID_C_verilog_type) == ID_verilog_enum)
     {
@@ -401,6 +405,13 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
         {aggregate_conversion(std::move(value), t, at)});
     if(aggregate(t) || aggregate(value.type()))
       return aggregate_conversion(std::move(value), t, at);
+    if(
+      c->conversionKind == ConversionKind::Explicit &&
+      !c->type->isFourState() && is_four_valued(value))
+      return node(
+        ID_verilog_explicit_type_cast,
+        t,
+        {typecast_exprt::conditional_cast(std::move(value), t)});
     return typecast_exprt::conditional_cast(std::move(value), t);
   }
   if(const auto *u = e.as_if<UnaryExpression>())
@@ -766,7 +777,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       auto bound = part_select_bound(s->left());
       check_index(s->value(), bound, at);
       check_index(s->value(), right, at);
-      if(src.id() == ID_sva_local && bound < right)
+      if(bound < right)
         std::swap(bound, right);
       left = from_integer(bound, integer_typet{});
     }
