@@ -300,6 +300,13 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     return expression(*current.compound_lhs);
   if(const auto *ref = e.as_if<ValueExpressionBase>())
   {
+    if(ref->symbol.kind == SymbolKind::LocalAssertionVar)
+    {
+      auto it = current.assertion_locals.find(&ref->symbol);
+      if(it == current.assertion_locals.end())
+        gap(at, "unbound assertion local");
+      return it->second;
+    }
     if(!as_lvalue && current.unwritten_locals.count(&ref->symbol))
       gap(at, "read before local assignment");
     if(const auto *param = ref->symbol.as_if<ParameterSymbol>();
@@ -756,9 +763,11 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     exprt left;
     if(kind == RangeSelectionKind::Simple)
     {
-      const auto bound = part_select_bound(s->left());
+      auto bound = part_select_bound(s->left());
       check_index(s->value(), bound, at);
       check_index(s->value(), right, at);
+      if(src.id() == ID_sva_local && bound < right)
+        std::swap(bound, right);
       left = from_integer(bound, integer_typet{});
     }
     else
@@ -781,10 +790,21 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     auto result = unsignedbv_typet{e.type->getBitWidth()};
     if(kind != RangeSelectionKind::Simple && s->value().type->isFourState())
       result.set(ID_C_verilog_vector_type, ID_verilog_logic);
-    return node(
+    const bool local = src.id() == ID_sva_local;
+    auto select = node(
       id,
       std::move(result),
       {std::move(src), std::move(left), from_integer(right, integer_typet{})});
+    if(local && kind != RangeSelectionKind::Simple)
+    {
+      // Indexed writes must keep the coordinate system of the local.
+      const auto range = s->value().type->getFixedRange();
+      if(range.lower() != 0)
+        select.set(ID_C_offset, std::to_string(range.lower()));
+      if(range.left < range.right)
+        select.set(ID_C_increasing, true);
+    }
+    return select;
   }
   gap(at, "expression " + std::string(toString(e.kind)));
 }

@@ -346,8 +346,10 @@ TEST_CASE(
   "[ebmc][verilog]")
 {
   const std::string which =
-    GENERATE("loop", "child", "bind", "plain", "decoy", "package");
-  const std::string decl = "property named(bit x); x; endproperty\n";
+    GENERATE("loop", "child", "bind", "plain", "decoy", "package", "fill");
+  const std::string decl =
+    which == "fill" ? "property named; bit [3:0] v='1; v==4'd15; endproperty\n"
+                    : "property named(bit x); x; endproperty\n";
   const bool retry = which == "plain" || which == "decoy";
   temporary_filet file{"assertion-limit", ".sv"};
   const auto path = file();
@@ -356,7 +358,7 @@ TEST_CASE(
     source << "package unused; " << decl << "endpackage\n";
   source << "module main(input wire clk);\n"
          << "for(genvar i=0;i<131073;++i) begin : g\n";
-  if(which == "loop" || which == "child")
+  if(which == "loop" || which == "child" || which == "fill")
     source << "if(i==131072) begin : last\n"
            << (which == "loop" ? decl : "leaf u();\n") << "end\n";
   source << "end\nendmodule\n";
@@ -581,6 +583,135 @@ require_lowering_gap(const std::string &source, const std::string &reason)
         CHECK(error.exit_code() == 2);
         CHECK(error.what().find(reason) != std::string::npos);
       }
+    }
+  }
+}
+
+TEST_CASE(
+  "Assertion local effects require whole-design recovery",
+  "[ebmc][verilog]")
+{
+  const std::string prefix = R"(
+module main(input bit clk, d);
+  bit q;
+  function automatic bit touch();
+    q = d;
+    return 1;
+  endfunction
+  property test;
+)";
+  const std::string suffix = R"(
+  endproperty
+  guard: assume property (@(posedge clk) test);
+  keep: assert property (@(posedge clk) !q);
+endmodule
+)";
+  require_lowering_gap(
+    prefix + "bit v = touch(); v;" + suffix,
+    "side effect in assertion local initializer");
+  require_lowering_gap(
+    prefix + "bit v; (1,v=$unsigned(touch())) |-> v;" + suffix,
+    "side effect in sequence match action");
+}
+
+TEST_CASE(
+  "Rejected assertion locals leave no orphan symbols",
+  "[ebmc][verilog]")
+{
+  const std::string which = GENERATE(
+    "self",
+    "later",
+    "earlier",
+    "late-type",
+    "body",
+    "retry",
+    "fill-init",
+    "fill-match",
+    "fill-field",
+    "fill-nested",
+    "fill-retry",
+    "fill-write-retry",
+    "operation");
+  const bool fill = which.rfind("fill-", 0) == 0;
+  const bool earlier = which == "earlier";
+  const bool retry =
+    which == "retry" || which == "fill-retry" || which == "fill-write-retry";
+  const std::string reason =
+    which == "operation"   ? "widened assertion local operation"
+    : fill                 ? "widened assertion local fill"
+    : which == "late-type" ? "aggregate or signed assertion local"
+    : which == "body"      ? "named assertion body"
+                           : "shadowed assertion local initializer";
+  temporary_filet fixture{"assertion-scope", ".sv"};
+  const auto path = fixture();
+  std::ofstream src(path);
+  src << "module main(input bit clk, a, x);\n";
+  if(retry)
+    src << "logic q; always_latch if(a) q <= x;\n";
+  src << "property test; ";
+  if(which == "late-type")
+    src << "bit x; bit signed [2:0] y; (1,x=a,y=0) |-> x;";
+  else if(which == "body")
+    src << "bit x = a; (x ? a : !a);";
+  else if(which == "operation")
+    src << "bit [3:0] x; (1, x=3'd7 + 3'd1) |-> x==4'd8;";
+  else if(which == "fill-init" || which == "fill-retry")
+    src << "bit [3:0] x = '1; x==4'd15;";
+  else if(which == "fill-match" || which == "fill-write-retry")
+    src << "bit [3:0] x; (1,x='1) |-> x==4'd15;";
+  else if(which == "fill-field")
+    src << "bit [3:0] x; (1,x[2:1]='1) |-> x[2:1]==2'd3;";
+  else if(which == "fill-nested")
+    src << "bit [3:0] x; (1,x=('1 ^ 4'd1)) |-> x==4'd14;";
+  else if(which == "later")
+    src << "bit y=x, x=a; y;";
+  else if(earlier)
+    src << "bit x=a, y=x; y;";
+  else
+    src << "bit x=x; x;";
+  src << " endproperty\n"
+         "guard: assume property (@(posedge clk) test);\n"
+         "keep: assert property (@(posedge clk) a || !a); endmodule\n";
+  src.close();
+  for(const auto *mode : {"slang-strict", "slang"})
+  {
+    const char *argv[] = {"ebmc", "--frontend", mode, path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    const bool strict = cmdline.get_value("frontend") == "slang-strict";
+    if(retry && strict)
+      continue;
+    CAPTURE(which, mode);
+    null_message_handlert messages;
+    try
+    {
+      const auto model = slang_elaborate(cmdline, messages);
+      REQUIRE(model.has_value());
+      REQUIRE((earlier || (!strict && !retry)));
+      const auto &symbols = model->symbol_table;
+      if(!fill && which != "operation")
+        for(auto name : {"test", "test.x", "test.y"})
+          CHECK(
+            symbols.has_symbol(std::string("Verilog::$root.main.") + name) ==
+            earlier);
+      const auto &guard = symbols.lookup_ref("Verilog::$root.main.guard").type;
+      CHECK(guard.get("#slang_unsupported") == (earlier ? "" : reason));
+      if(!earlier)
+        CHECK(guard.get_bool("#slang_assumption"));
+      CHECK(symbols.lookup_ref("Verilog::$root.main.keep")
+              .type.get("#slang_unsupported")
+              .empty());
+    }
+    catch(const ebmc_errort &error)
+    {
+      CAPTURE(error.what());
+      REQUIRE((!earlier && (strict || retry)));
+      CHECK(error.exit_code() == 2);
+      CHECK(
+        error.what().find(
+          retry ? (fill ? "assertion local fill on retry"
+                        : "shadowed assertion initializer on retry")
+                : reason) != std::string::npos);
     }
   }
 }

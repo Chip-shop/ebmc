@@ -1164,6 +1164,7 @@ loweringt::run(const InstanceSymbol &top, const std::vector<std::string> &files)
   for(const auto &file : files)
     input_paths.emplace(std::filesystem::weakly_canonical(file), file);
   index_blocks();
+  index_assertion_locals(top);
   std::vector<modulet> modules;
   declare_modules(top, modules);
   if(modules.size() == 1)

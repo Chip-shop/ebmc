@@ -887,6 +887,9 @@ exprt loweringt::assertion_expr(
   }
   if(const auto *group = a.as_if<SequenceWithMatchExpr>())
   {
+    if(!group->matchItems.empty() && !group->repetition)
+      return finish(match_items(
+        assertion_expr(group->expr, kind, true), group->matchItems, at));
     if(
       !group->matchItems.empty() || !group->repetition ||
       group->repetition->kind != SequenceRepetition::Consecutive ||
@@ -900,12 +903,11 @@ exprt loweringt::assertion_expr(
   }
   if(const auto *first = a.as_if<FirstMatchAssertionExpr>())
   {
-    if(!first->matchItems.empty())
-      gap(at, "first_match actions");
-    return finish(node(
+    auto matched = node(
       ID_sva_sequence_first_match,
       verilog_sva_sequence_typet{},
-      {assertion_expr(first->seq, kind, true), nil_exprt{}}));
+      {assertion_expr(first->seq, kind, true), nil_exprt{}});
+    return finish(match_items(std::move(matched), first->matchItems, at));
   }
   if(const auto *sw = a.as_if<StrongWeakAssertionExpr>(); sw && !sequence)
   {
@@ -1088,6 +1090,21 @@ exprt loweringt::property_condition(
         gap(at, "procedural named assertion");
       if(++instances > 4096)
         gap(at, "named assertion expansion exceeds 4096 calls");
+      // Native numbers all named property and sequence uses, including
+      // those without locals. Keep declaration symbols out of the RTL.
+      const auto number = ++current.assertion_instance;
+      for(const auto *var : call.localVars)
+      {
+        exprt local{ID_sva_local, type(var->getType(), var->location, var)};
+        local.set(ID_base_name, std::string(var->name));
+        local.set(
+          ID_identifier,
+          current.prefix + std::string(call.symbol.name) + "." +
+            std::string(var->name) + "::" + std::to_string(number));
+        local.add_source_location() = location(sources, var->location);
+        if(!current.assertion_locals.emplace(var, std::move(local)).second)
+          gap(at, "shared assertion local");
+      }
       if(negation || kind == AssertionKind::CoverProperty)
         gap(at, "named cover or dual");
       check_domain = true;
@@ -1110,6 +1127,7 @@ exprt loweringt::property_condition(
       }
       visitor.visitDefault(call);
     });
+  const ScopeGuard clear_locals([&] { current.assertion_locals.clear(); });
   body.visit(check_calls);
   if(check_domain)
   {
