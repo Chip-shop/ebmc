@@ -51,7 +51,7 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
        "libfile",
        "libext",
        "vl2smv-extensions",
-       "allow-constant-oob-read"})
+       "warn-implicit-nets"})
     if(cmdline.isset(unsupported))
       throw ebmc_errort{}.with_exit_code(2)
         << "slang frontend cannot honor --" << unsupported;
@@ -194,8 +194,12 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
     result.top_standard = result.transition_standard =
       is_sv ? verilog_standardt::SV2023 : verilog_standardt::V2005_SMV;
 
+    const auto *open = dynamic_cast<const slang_open_cmdlinet *>(&cmdline);
+    slang_scopest scopes;
     result.symbol_table = loweringt{driver, *compilation, handler, strict}.run(
-      *tops.front(), cmdline.args);
+      *tops.front(), cmdline.args, open ? &scopes : nullptr);
+    if(open)
+      open->scopes = std::move(scopes);
     return result;
   }
   catch(const lowering_gapt &e)

@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Frontend selection belongs to the resident design, never a check."""
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+worker = [str(Path(sys.argv[1]).resolve()), "--resident-worker"]
+strict = ["--frontend", "slang-strict"]
+relaxed = ["--frontend", "slang"]
+check = {"op": "check", "args": ["--bound", "2"]}
+canary = ["frontend/main.sv", "-D", "ATTRIBUTE"]
+
+
+def run(options, *requests):
+    result = subprocess.run(worker + options, check=True, capture_output=True,
+                            text=True, input="".join(json.dumps(r) + "\n" for r in requests))
+    replies = list(map(json.loads, result.stdout.splitlines()))
+    assert len(replies) == len(requests)
+    assert all(r["worker_state"] == "clean" for r in replies)
+    return replies
+
+
+def design(options, *args):
+    return {"op": "open_design", "args": options + list(args)}
+
+
+for invalid in [strict + strict, strict + relaxed, ["--frontend", "other"]]:
+    assert subprocess.run(worker + invalid, capture_output=True, input=b"").returncode == 1
+    assert run([], design(invalid, "frontend/main.sv"))[0]["error"]["kind"] == "bad-request"
+
+for fixed in (True, False):
+    start = strict if fixed else []
+    selected = [] if fixed else strict
+    clash, gap, opened, late, result = run(
+        start, design(selected + relaxed, "frontend/main.sv"),
+        design(selected + canary), design(selected, "frontend/main.sv"),
+        dict(check, args=relaxed), check)
+    assert clash["error"]["kind"] == late["error"]["kind"] == "bad-request"
+    assert gap["exit_code"] == 2 and "attributes on retained" in gap["error"]["message"]
+    assert opened["protocol"] == 1
+    assert result["properties"][0]["status"] == "PROVED_WITH_BOUND"
+
+    with tempfile.TemporaryDirectory(dir=".") as tmp:
+        log = Path(tmp) / "open.log"
+        opened, result = run(relaxed if fixed else [],
+                             dict(design(([] if fixed else relaxed) + canary), log=str(log)), check)
+        assert opened["ok"] and result["exit_code"] == 0
+        assert log.read_text().count("using --frontend ebmc") == 1

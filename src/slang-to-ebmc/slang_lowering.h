@@ -12,6 +12,8 @@
 #include <verilog/verilog_typecheck_base.h>
 #include <verilog/verilog_types.h>
 
+#include "slang_frontend.h"
+
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -65,6 +67,7 @@ class loweringt
   const Compilation &compilation;
   messaget message;
   const bool strict;
+  slang_scopest *scopes = nullptr;
   const Scope *flat_scope = nullptr;
   struct clock_domaint
   {
@@ -271,8 +274,18 @@ public:
     const Compilation &c,
     message_handlert &m,
     bool strict);
-  symbol_tablet
-  run(const InstanceSymbol &top, const std::vector<std::string> &files);
+  symbol_tablet run(
+    const InstanceSymbol &top,
+    const std::vector<std::string> &files,
+    slang_scopest * = nullptr);
+  void snapshot(const InstanceSymbol &);
+  std::vector<verilog_assert_assume_cover_module_itemt> inject(
+    const InstanceSymbol &,
+    const irep_idt &,
+    const irep_idt &,
+    bool,
+    symbol_tablet &,
+    std::vector<irep_idt> &);
 };
 } // namespace slang_to_ebmc
 

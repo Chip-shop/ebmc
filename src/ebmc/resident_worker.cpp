@@ -429,12 +429,35 @@ json_objectt json_property(const resident_propertyt &p)
   return result;
 }
 
+#ifdef HAVE_SLANG
+using frontendt = resident_sessiont::frontendt;
+std::optional<frontendt> frontend_of(const cmdlinet &cmdline)
+{
+  if(!cmdline.isset("frontend"))
+    return {};
+  if(cmdline.get_values("frontend").size() != 1)
+    throw bad_requestt{"duplicate --frontend"};
+  const auto name = cmdline.get_value("frontend");
+  if(name == "ebmc")
+    return frontendt::EBMC;
+  if(name == "slang")
+    return frontendt::SLANG;
+  if(name == "slang-strict")
+    return frontendt::SLANG_STRICT;
+  throw bad_requestt{"--frontend expects ebmc, slang, or slang-strict"};
+}
+#endif
+
 class workert
 {
 public:
   workert(FILE *_out, bool _live) : out(_out), live(_live)
   {
   }
+
+#ifdef HAVE_SLANG
+  std::optional<frontendt> frontend;
+#endif
 
   /// the exit code of the worker, if it stops after this request
   std::optional<int> request(const std::string &line)
@@ -510,13 +533,27 @@ json_objectt workert::open(const json_objectt &request)
   if(session != nullptr)
     throw bad_requestt{"a design is open"};
   auto arguments = string_array(request, "args");
+#ifdef HAVE_SLANG
+  auto allowed = open_options;
+  if(!frontend)
+    allowed.insert("frontend");
+  auto cmdline = parse_arguments(arguments, allowed, "open_design");
+  const auto selected = frontend ? frontend : frontend_of(cmdline);
+  auto options = open_options_of(cmdline);
+#else
   auto options =
     open_options_of(parse_arguments(arguments, open_options, "open_design"));
+#endif
   options.live = live;
   verbosity = options.verbosity;
   redirect_outputt redirect(optional_string(request, "log"));
   auto ui = message_handler();
+#ifdef HAVE_SLANG
+  auto opened =
+    resident_sessiont::open(options, ui, selected.value_or(frontendt::EBMC));
+#else
   auto opened = resident_sessiont::open(options, ui);
+#endif
   if(auto error = std::get_if<resident_errort>(&opened))
   {
     poisoned = poisoned || error->state == resident_worker_statet::POISONED;
@@ -668,9 +705,28 @@ int resident_worker(const cmdlinet &cmdline)
   for(const auto &name : cmdline.option_names())
     options += name.empty() ? 0 : 1;
   const bool encoding = cmdline.isset("resident-encoding");
+#ifdef HAVE_SLANG
+  std::optional<frontendt> frontend;
+  try
+  {
+    frontend = frontend_of(cmdline);
+  }
+  catch(const bad_requestt &e)
+  {
+    std::cerr << e.message << '\n';
+    return CPROVER_EXIT_USAGE_ERROR;
+  }
+  if(frontend)
+    --options;
+#endif
   if(!cmdline.args.empty() || options != 1u + encoding)
   {
+#ifdef HAVE_SLANG
+    std::cerr
+      << "--resident-worker takes only --resident-encoding and --frontend\n";
+#else
     std::cerr << "--resident-worker takes only --resident-encoding\n";
+#endif
     return CPROVER_EXIT_USAGE_ERROR;
   }
   // live by default; off is for debugging
@@ -703,6 +759,9 @@ int resident_worker(const cmdlinet &cmdline)
     return CPROVER_EXIT_EXCEPTION;
 
   workert worker(protocol, mode == "live");
+#ifdef HAVE_SLANG
+  worker.frontend = frontend;
+#endif
   char *buffer = nullptr;
   std::size_t capacity = 0;
   std::string line;

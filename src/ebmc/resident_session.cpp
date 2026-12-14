@@ -18,6 +18,10 @@ Author: EBMC contributors
 #include <verilog/verilog_ebmc_language.h>
 #include <verilog/verilog_inject.h>
 
+#ifdef HAVE_SLANG
+#  include <slang-to-ebmc/slang_frontend.h>
+#endif
+
 #include "build_transition_system.h"
 #include "ebmc_error.h"
 #include "ebmc_parse_options.h"
@@ -35,6 +39,9 @@ struct resident_sessiont::designt
   std::vector<std::string> arguments;
   std::optional<verilog_elaborationt> elaboration;
   std::optional<verilog_instance_ordert> order;
+#ifdef HAVE_SLANG
+  slang_scopest scopes;
+#endif
   // declared last: refers to nothing above
   transition_systemt transition_system;
   bool live;
@@ -359,6 +366,17 @@ std::variant<std::unique_ptr<resident_sessiont>, resident_errort>
 resident_sessiont::open(
   const resident_open_optionst &options,
   message_handlert &caller_message_handler)
+#ifdef HAVE_SLANG
+{
+  return open(options, caller_message_handler, frontendt::EBMC);
+}
+
+std::variant<std::unique_ptr<resident_sessiont>, resident_errort>
+resident_sessiont::open(
+  const resident_open_optionst &options,
+  message_handlert &caller_message_handler,
+  frontendt frontend)
+#endif
 try
 {
   error_recordert recorder{caller_message_handler};
@@ -372,8 +390,20 @@ try
 
     auto new_design = std::make_unique<designt>();
     new_design->arguments = arguments(options);
+#ifdef HAVE_SLANG
+    if(frontend != frontendt::EBMC)
+      add(
+        new_design->arguments,
+        "--frontend",
+        std::string(frontend == frontendt::SLANG ? "slang" : "slang-strict"));
+#endif
     new_design->live = options.live;
+#ifdef HAVE_SLANG
+    slang_open_cmdlinet cmdline{
+      parse(new_design->arguments), new_design->scopes};
+#else
     auto cmdline = parse(new_design->arguments);
+#endif
 
     bool all_verilog = true;
     for(auto &file : options.files)
@@ -408,6 +438,10 @@ try
     {
       verilog_ebmc_languaget language{cmdline, message_handler};
       language.elaboration = &new_design->elaboration;
+#ifdef HAVE_SLANG
+      if(frontend != frontendt::EBMC)
+        language.typed_frontend = slang_elaborate;
+#endif
       verilog_undriven_reportert reporter;
       if(options.undriven_reporter)
         reporter = [&options](const std::vector<verilog_undriven_nett> &nets)
@@ -553,8 +587,19 @@ resident_sessiont::run_check(
       std::vector<verilog_injected_itemt> items;
       for(auto &item : request.inject)
         items.push_back({item.module, item.item});
-      injection = verilog_inject_properties(
-        *design->elaboration, *design->order, items, message_handler);
+#ifdef HAVE_SLANG
+      if(cmdline.isset("frontend"))
+        injection = slang_inject_properties(
+          *design->elaboration,
+          *design->order,
+          items,
+          design->scopes,
+          cmdline.get_value("frontend") == "slang-strict",
+          message_handler);
+      else
+#endif
+        injection = verilog_inject_properties(
+          *design->elaboration, *design->order, items, message_handler);
       for(auto &symbol : injection->properties)
         if(transition_system.symbol_table.add(symbol))
           throw ebmc_errort{}.with_exit_code(2)
