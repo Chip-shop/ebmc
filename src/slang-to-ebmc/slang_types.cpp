@@ -174,6 +174,65 @@ exprt loweringt::literal(const SVInt &n, const typet &t, SourceLocation at)
 
 // Native retains the written range and parameter expressions alongside the
 // evaluated type and value. These nodes carry the parser's lexical scope.
+std::optional<exprt> loweringt::written_identifier(
+  const syntax::ExpressionSyntax &id,
+  bool function,
+  bool assertion) const
+{
+  if(!current.module_source)
+    return {};
+  const std::string name{id.getFirstToken().valueText()};
+  // A written bound names the declaring lexical scope. In particular
+  // a genvar is declared in the loop header, outside its named body.
+  const Symbol *declaration = nullptr;
+  for(const auto *scope = current.scope; scope;
+      scope = scope->asSymbol().getParentScope())
+  {
+    declaration = scope->find(name);
+    if(declaration || scope->asSymbol().kind == SymbolKind::InstanceBody)
+      break;
+  }
+  if(function && (!declaration || declaration->kind != SymbolKind::Subroutine))
+    return {};
+  std::string scoped = function ? name + "." : name;
+  for(const auto *site = declaration ? declaration->getSyntax() : nullptr;
+      site && site != current.module_source;
+      site = site->parent.get())
+  {
+    if(const auto *block = site->as_if<syntax::GenerateBlockSyntax>();
+       block && block->beginName)
+      scoped = std::string(block->beginName->name.valueText()) + "." + scoped;
+    if(const auto *sub = site->as_if<syntax::FunctionDeclarationSyntax>();
+       sub && !function)
+      scoped = std::string(sub->prototype->name->getLastToken().valueText()) +
+               "." + scoped;
+  }
+  exprt ref{ID_verilog_identifier};
+  ref.set(ID_base_name, name);
+  ref.set(
+    ID_scope,
+    std::string(current.module_source->header->name.valueText()) + "." +
+      scoped);
+  if(assertion)
+  {
+    if(!declaration)
+      return {};
+    if(
+      declaration->kind == SymbolKind::Property ||
+      declaration->kind == SymbolKind::Sequence)
+      ref.set(ID_scope, id2string(ref.get(ID_scope)) + ".");
+    auto *param = declaration->as_if<ParameterSymbol>();
+    if(!param || !param->isFromGenvar())
+    {
+      auto it = identifiers.find(declaration);
+      if(it == identifiers.end())
+        return {};
+      ref.set(ID_preresolved, it->second);
+    }
+  }
+  return ref;
+}
+
 std::optional<exprt>
 loweringt::written_constant(const syntax::ExpressionSyntax &expr) const
 {
@@ -197,54 +256,13 @@ loweringt::written_constant(const syntax::ExpressionSyntax &expr) const
     }
     return {};
   }
-  const auto identifier = [&](
-                            const syntax::ExpressionSyntax &id,
-                            bool function) -> std::optional<exprt>
-  {
-    if(!current.module_source)
-      return {};
-    const std::string name{id.getFirstToken().valueText()};
-    // A written bound names the declaring lexical scope. In particular
-    // a genvar is declared in the loop header, outside its named body.
-    const Symbol *declaration = nullptr;
-    for(const auto *scope = current.scope; scope;
-        scope = scope->asSymbol().getParentScope())
-    {
-      declaration = scope->find(name);
-      if(declaration || scope->asSymbol().kind == SymbolKind::InstanceBody)
-        break;
-    }
-    if(
-      function && (!declaration || declaration->kind != SymbolKind::Subroutine))
-      return {};
-    std::string scoped = function ? name + "." : name;
-    for(const auto *site = declaration ? declaration->getSyntax() : nullptr;
-        site && site != current.module_source;
-        site = site->parent.get())
-    {
-      if(const auto *block = site->as_if<syntax::GenerateBlockSyntax>();
-         block && block->beginName)
-        scoped = std::string(block->beginName->name.valueText()) + "." + scoped;
-      if(const auto *sub = site->as_if<syntax::FunctionDeclarationSyntax>();
-         sub && !function)
-        scoped = std::string(sub->prototype->name->getLastToken().valueText()) +
-                 "." + scoped;
-    }
-    exprt ref{ID_verilog_identifier};
-    ref.set(ID_base_name, name);
-    ref.set(
-      ID_scope,
-      std::string(current.module_source->header->name.valueText()) + "." +
-        scoped);
-    return ref;
-  };
   if(expr.kind == K::IdentifierName)
-    return identifier(expr, false);
+    return written_identifier(expr, false);
   if(const auto *invoke = expr.as_if<syntax::InvocationExpressionSyntax>())
   {
     if(!invoke->arguments || invoke->left->kind != K::IdentifierName)
       return {};
-    auto callee = identifier(*invoke->left, true);
+    auto callee = written_identifier(*invoke->left, true);
     if(!callee)
       return {};
     verilog_function_callt result;

@@ -287,6 +287,267 @@ TEST_CASE(
   }
 }
 
+TEST_CASE(
+  "Named assertion hazards cannot request a native retry",
+  "[ebmc][verilog]")
+{
+  const std::string where =
+    GENERATE("unused", "child", "unit", "package", "forward", "unselected");
+  const bool child = where == "child";
+  const bool package = where == "package";
+  const bool forward = where == "forward";
+  const bool decoy = where == "unselected";
+  const std::string ports = "property named(bit x); x; endproperty\n";
+  temporary_filet fixture{"named-port", ".sv"};
+  const auto path = fixture();
+  std::ofstream(path)
+    << (where == "unit" ? ports : "")
+    << (package ? "package unused; " + ports + "endpackage\n" : "")
+    << (child || decoy ? "module leaf; " + ports + "endmodule\n" : "")
+    << "module main(input wire clk,d);\n"
+    << (decoy || package || forward ? ""
+                                    : "logic q; always_latch if (d) q <= d;\n")
+    << (where == "unused" ? ports
+        : child           ? "leaf u();\n"
+                          : "")
+    << (forward ? "p: assert property (@(posedge clk) later);\nproperty later; "
+                  "d; endproperty\n"
+                : "p: assert property (@(posedge clk) d);\n")
+    << "endmodule\n";
+  for(const auto *mode : {"slang-strict", "slang"})
+  {
+    CAPTURE(where, mode);
+    const char *argv[] = {
+      "ebmc", "--top", "main", "--frontend", mode, path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):"));
+    null_message_handlert messages;
+    try
+    {
+      const auto result = slang_elaborate(cmdline, messages);
+      REQUIRE(decoy);
+      CHECK(result.has_value());
+    }
+    catch(const ebmc_errort &error)
+    {
+      REQUIRE_FALSE(decoy);
+      CHECK(error.exit_code() == 2);
+      CAPTURE(error.what());
+      CHECK(
+        error.what().find(
+          forward ? "recursive or forward named assertion"
+                  : "named assertion formal ports") != std::string::npos);
+    }
+  }
+}
+
+TEST_CASE(
+  "An incomplete generate hierarchy is screened before retry",
+  "[ebmc][verilog]")
+{
+  const std::string which =
+    GENERATE("loop", "child", "bind", "plain", "decoy", "package");
+  const std::string decl = "property named(bit x); x; endproperty\n";
+  const bool retry = which == "plain" || which == "decoy";
+  temporary_filet file{"assertion-limit", ".sv"};
+  const auto path = file();
+  std::ofstream source(path);
+  if(which == "package")
+    source << "package unused; " << decl << "endpackage\n";
+  source << "module main(input wire clk);\n"
+         << "for(genvar i=0;i<131073;++i) begin : g\n";
+  if(which == "loop" || which == "child")
+    source << "if(i==131072) begin : last\n"
+           << (which == "loop" ? decl : "leaf u();\n") << "end\n";
+  source << "end\nendmodule\n";
+  if(which == "bind")
+    source << "bind main leaf u();\n";
+  if(which != "plain")
+    source << "module leaf; " << decl << "endmodule\n";
+  source.close();
+  CAPTURE(which);
+  const char *argv[] = {
+    "ebmc", "--top", "main", "--frontend", "slang", path.c_str()};
+  cmdlinet cmdline;
+  REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):"));
+  std::ostringstream output;
+  stream_message_handlert messages{output};
+  try
+  {
+    auto result = slang_elaborate(cmdline, messages);
+    REQUIRE(retry);
+    CHECK_FALSE(result.has_value());
+    CHECK(output.str().find("MaxGenerateStepsExceeded") != std::string::npos);
+    CHECK(messages.get_message_count(messaget::M_WARNING) == 1);
+  }
+  catch(const ebmc_errort &error)
+  {
+    CAPTURE(error.what());
+    REQUIRE_FALSE(retry);
+    CHECK(error.exit_code() == 2);
+    CHECK(
+      error.what().find("named assertion in incomplete hierarchy") !=
+      std::string::npos);
+  }
+}
+
+TEST_CASE("A named helper cannot capture the caller's scope", "[ebmc][verilog]")
+{
+  temporary_filet file{"named-scope", ".sv"};
+  const auto path = file();
+  std::ofstream(path) << R"(
+module main(input wire clk, a);
+  property helper; a; endproperty
+  property through; helper(); endproperty
+  if (1) begin : inner
+    property helper; !a; endproperty
+    guard: assume property (@(posedge clk) through);
+    keep: assert property (@(posedge clk) helper);
+  end
+endmodule
+)";
+  for(const auto *mode : {"slang-strict", "slang"})
+  {
+    CAPTURE(mode);
+    const char *argv[] = {"ebmc", "--frontend", mode, path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    null_message_handlert messages;
+    const std::string reason = "named assertion scope or arguments";
+    try
+    {
+      const auto model = slang_elaborate(cmdline, messages);
+      REQUIRE(cmdline.get_value("frontend") == "slang");
+      REQUIRE(model.has_value());
+      const auto &symbols = model->symbol_table;
+      const auto &g = symbols.lookup_ref("Verilog::$root.main.inner.guard");
+      CHECK(g.type.get_bool("#slang_assumption"));
+      CHECK(g.type.get("#slang_unsupported") == reason);
+      CHECK(symbols.lookup_ref("Verilog::$root.main.inner.keep")
+              .type.get("#slang_unsupported")
+              .empty());
+    }
+    catch(const ebmc_errort &error)
+    {
+      CAPTURE(error.what());
+      CHECK(cmdline.get_value("frontend") == "slang-strict");
+      CHECK(error.exit_code() == 2);
+      CHECK(error.what().find(reason) != std::string::npos);
+    }
+  }
+}
+
+TEST_CASE("Named calls honor scope and expansion limits", "[ebmc][verilog]")
+{
+  const std::string which =
+    GENERATE("doubling", "procedural", "expanded-window");
+  const bool doubling = which == "doubling";
+  const bool procedural = which == "procedural";
+  temporary_filet fixture{"named-calls", ".sv"};
+  const auto path = fixture();
+  std::ofstream source(path);
+  source << "module main(input wire clk,a,b);\n";
+  if(doubling)
+  {
+    source << "sequence s0; a; endsequence\n";
+    for(unsigned i = 1; i <= 12; i++)
+      source << "sequence s" << i << "; s" << i - 1 << " ##1 s" << i - 1
+             << "; endsequence\n";
+    source << "guard: assume property (@(posedge clk) s12 |-> b);\n";
+  }
+  else if(procedural)
+    source << "property p; a; endproperty\n"
+           << "always @(posedge clk) begin : block_a\n"
+           << "guard: assume property (p); end\n";
+  else
+    source
+      << "sequence window; a ##4096 b; endsequence\n"
+      << "guard: assume property (@(posedge clk) (a within window) |-> b);\n";
+  source << "keep: assert property (@(posedge clk) a || !a); endmodule\n";
+  source.close();
+  const std::string reason =
+    doubling     ? "named assertion expansion exceeds 4096 calls"
+    : procedural ? "procedural named assertion"
+                 : "repetition expansion exceeds 4096 terms";
+  const auto id = procedural ? "Verilog::$root.main.block_a.guard"
+                             : "Verilog::$root.main.guard";
+  for(const auto *mode : {"slang-strict", "slang"})
+  {
+    CAPTURE(which, mode);
+    const char *argv[] = {"ebmc", "--frontend", mode, path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    null_message_handlert messages;
+    try
+    {
+      const auto model = slang_elaborate(cmdline, messages);
+      REQUIRE(cmdline.get_value("frontend") == "slang");
+      REQUIRE(model.has_value());
+      const auto &type = model->symbol_table.lookup_ref(id).type;
+      CHECK(type.get("#slang_unsupported") == reason);
+      CHECK(type.get_bool("#slang_assumption"));
+    }
+    catch(const ebmc_errort &error)
+    {
+      CAPTURE(error.what());
+      CHECK(cmdline.get_value("frontend") == "slang-strict");
+      CHECK(error.exit_code() == 2);
+      CHECK(error.what().find(reason) != std::string::npos);
+    }
+  }
+}
+
+TEST_CASE(
+  "Native retry screens unelaborated assertion dependencies",
+  "[ebmc][verilog]")
+{
+  const std::string which = GENERATE("unit", "inactive", "package", "safe");
+  temporary_filet file{"named-retry", ".sv"};
+  const auto path = file();
+  std::ofstream source(path);
+  if(which == "package")
+    source
+      << "package unused; property check_port(x); x; endproperty endpackage\n";
+  if(which == "unit")
+    source << "property helper; 1'b1; endproperty\n"
+           << "property through; helper(); endproperty\n";
+  source << "module main(input wire clk,d);\n"
+         << "logic q; always_latch if(d) q <= d;\n";
+  if(which == "unit")
+    source << "p: assert property (@(posedge clk) through);\n"
+           << "property helper; d; endproperty\n";
+  if(which == "inactive")
+    source << "case (4'hf) 4'shf: begin : selected end\n"
+           << "default: begin : other leaf u(); end endcase\n";
+  source
+    << "endmodule\nmodule leaf; property helper(x);x;endproperty endmodule\n";
+  source.close();
+  const char *argv[] = {
+    "ebmc", "--top", "main", "--frontend", "slang", path.c_str()};
+  cmdlinet cmdline;
+  REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):"));
+  std::ostringstream output;
+  stream_message_handlert messages{output};
+  CAPTURE(which);
+  try
+  {
+    const auto result = slang_elaborate(cmdline, messages);
+    REQUIRE(which == "safe");
+    CHECK_FALSE(result.has_value());
+    CHECK(output.str().find("using --frontend ebmc") != std::string::npos);
+  }
+  catch(const ebmc_errort &error)
+  {
+    CAPTURE(error.what());
+    REQUIRE(which != "safe");
+    CHECK(error.exit_code() == 2);
+    CHECK(
+      error.what().find(
+        which == "unit" ? "compilation-unit assertion on retry"
+                        : "named assertion formal ports") != std::string::npos);
+  }
+}
+
 static void
 require_lowering_gap(const std::string &source, const std::string &reason)
 {

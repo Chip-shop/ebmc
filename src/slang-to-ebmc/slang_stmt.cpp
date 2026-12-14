@@ -753,6 +753,9 @@ void loweringt::check_sequence(const exprt &property, SourceLocation at) const
   };
   const auto visit = [&](auto &&self, const exprt &e) -> sizet
   {
+    if(e.id() == ID_sva_sequence_property_instance)
+      return self(
+        self, to_sva_sequence_property_instance_expr(e).declaration().cond());
     if(e.id() == ID_sva_boolean)
       return {1, 1, false, 1};
     if(
@@ -861,6 +864,12 @@ exprt loweringt::assertion_expr(
   };
   if(const auto *simple = a.as_if<SimpleAssertionExpr>())
   {
+    if(const auto *call = simple->expr.as_if<AssertionInstanceExpression>())
+    {
+      if(simple->repetition)
+        gap(at, "repeated named sequence");
+      return named_call(*call, kind, sequence);
+    }
     auto value = boolean(expression(simple->expr));
     if(!simple->repetition)
     {
@@ -1070,18 +1079,38 @@ exprt loweringt::property_condition(
       gap(at, "property " + std::string(toString(kind)));
     check_domain = true;
   }
-  else
-    simple->expr.visit(makeVisitor(
-      [&](auto &visitor, const CallExpression &call)
+  // Count the elaborated call tree before copying any declaration bodies.
+  std::size_t instances = 0;
+  auto check_calls = makeVisitor(
+    [&](auto &visitor, const AssertionInstanceExpression &call)
+    {
+      if(!module_level)
+        gap(at, "procedural named assertion");
+      if(++instances > 4096)
+        gap(at, "named assertion expansion exceeds 4096 calls");
+      if(negation || kind == AssertionKind::CoverProperty)
+        gap(at, "named cover or dual");
+      check_domain = true;
+      if(const auto *timed = call.body.as_if<ClockingAssertionExpr>())
       {
-        if(call.isSystemCall())
-        {
-          if(negation || kind == AssertionKind::CoverProperty)
-            gap(at, "sampled cover or dual");
-          check_domain = true;
-        }
-        visitor.visitDefault(call);
-      }));
+        const auto *signal = assertion_clock(timed->clocking);
+        if(clock && clock != signal)
+          gap(at, "conflicting named assertion clock");
+        clock = signal;
+      }
+      visitor.visitDefault(call);
+    },
+    [&](auto &visitor, const CallExpression &call)
+    {
+      if(call.isSystemCall())
+      {
+        if(negation || kind == AssertionKind::CoverProperty)
+          gap(at, "sampled cover or dual");
+        check_domain = true;
+      }
+      visitor.visitDefault(call);
+    });
+  body.visit(check_calls);
   if(check_domain)
   {
     auto domain = process_clocks.find(current.module);
