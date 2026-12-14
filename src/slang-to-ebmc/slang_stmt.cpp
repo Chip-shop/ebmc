@@ -1,6 +1,7 @@
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <verilog/aval_bval_encoding.h>
+#include <verilog/sva_expr.h>
 
 #include "slang_lowering.h"
 
@@ -12,7 +13,9 @@ symbolt loweringt::new_property(
   SourceLocation at)
 {
   const auto *base =
-    kind == AssertionKind::Assume || kind == AssertionKind::Restrict ? "assume"
+    // Native has no kind prefix for an unlabeled restrict property.
+    kind == AssertionKind::Restrict ? ""
+    : kind == AssertionKind::Assume ? "assume"
     : kind == AssertionKind::CoverProperty ||
         kind == AssertionKind::CoverSequence
       ? "cover"
@@ -36,24 +39,6 @@ void loweringt::unsupported_property(
   if(kind == AssertionKind::Assume || kind == AssertionKind::Restrict)
     symbol.type.set("#slang_assumption", true);
   property_gaps.push_back(std::move(gap));
-}
-
-bool loweringt::has_action(const Statement *s) const
-{
-  return s && s->kind != StatementKind::Empty;
-}
-
-verilog_statementt
-loweringt::immediate(const ImmediateAssertionStatement &a, std::string label)
-{
-  const auto at = a.sourceRange.start();
-  if(has_action(a.ifTrue) || has_action(a.ifFalse))
-    gap(at, "assertion action");
-  auto symbol = new_property(a.assertionKind, std::move(label), at);
-  unsupported_property(
-    symbol, a.assertionKind, {symbol.location, "immediate assertion"});
-  add(std::move(symbol));
-  return verilog_statementt{ID_skip};
 }
 
 void loweringt::index_blocks()
@@ -243,21 +228,41 @@ verilog_statementt loweringt::for_loop(const ForLoopStatement &loop)
   return result;
 }
 
-verilog_statementt loweringt::statement(const Statement &s)
+// A trailing else can bind to the last unbraced assertion in a chain of
+// if statements. The native parser and slang need not choose the same owner.
+static bool open_assertion(const Statement &s)
+{
+  if(const auto *block = s.as_if<BlockStatement>())
+    return (!block->syntax ||
+            !block->syntax->as_if<syntax::BlockStatementSyntax>()) &&
+           open_assertion(block->body);
+  if(const auto *cond = s.as_if<ConditionalStatement>())
+    return open_assertion(cond->ifFalse ? *cond->ifFalse : cond->ifTrue);
+  if(const auto *loop = s.as_if<ForLoopStatement>())
+    return open_assertion(loop->body);
+  return s.as_if<ImmediateAssertionStatement>() ||
+         s.as_if<ConcurrentAssertionStatement>();
+}
+
+verilog_statementt
+loweringt::statement(const Statement &s, bool interface_scope)
 {
   const auto at = s.sourceRange.start();
   verilog_statementt result;
   if(const auto *b = s.as_if<BlockStatement>())
   {
-    if(const auto *a = b->body.as_if<ImmediateAssertionStatement>())
-      return immediate(
-        *a, b->blockSymbol ? std::string(b->blockSymbol->name) : "");
     if(b->blockKind != StatementBlockKind::Sequential)
       gap(at, "parallel block");
     const auto *syntax =
       b->syntax ? b->syntax->as_if<syntax::BlockStatementSyntax>() : nullptr;
     if(!syntax)
     {
+      // A label on a check creates a synthetic block in slang. A real
+      // begin/end enclosing just one check still introduces a scope.
+      if(
+        b->blockSymbol && (b->body.as_if<ImmediateAssertionStatement>() ||
+                           b->body.as_if<ConcurrentAssertionStatement>()))
+        return assertion(b->body, std::string(b->blockSymbol->name), false);
       // Slang binds a for declaration as a synthetic block containing
       // variable initializers followed by the loop. Native owns them in op0.
       if(b->syntax && b->syntax->kind == syntax::SyntaxKind::ForLoopStatement)
@@ -280,12 +285,18 @@ verilog_statementt loweringt::statement(const Statement &s)
       }
       if(b->blockSymbol)
         gap(at, "implicit named block");
-      return statement(b->body);
+      return statement(b->body, interface_scope);
     }
     result.id(ID_block);
     if(syntax->blockName)
+    {
       result.set(
         ID_base_name, std::string(syntax->blockName->name.valueText()));
+      // Native interface_statement visits event guards and sequential
+      // blocks. An if, case or loop still scopes names but stops this walk.
+      if(interface_scope)
+        add(named_symbol(result.get(ID_base_name), typet{ID_named_block}, at));
+    }
     else if(const auto id = block_ids.find(syntax); id != block_ids.end())
       result.set(ID_block_id, id->second);
     else
@@ -299,10 +310,10 @@ verilog_statementt loweringt::statement(const Statement &s)
     if(const auto *list = b->body.as_if<StatementList>())
     {
       for(const auto *stmt : list->list)
-        result.operands().push_back(statement(*stmt));
+        result.operands().push_back(statement(*stmt, interface_scope));
     }
     else if(!syntax->items.empty())
-      result.operands().push_back(statement(b->body));
+      result.operands().push_back(statement(b->body, interface_scope));
 
     current.prefix.resize(prefix);
     current.lexical_prefix.resize(lexical);
@@ -313,13 +324,15 @@ verilog_statementt loweringt::statement(const Statement &s)
     return for_loop(*loop);
   if(const auto *var = s.as_if<VariableDeclStatement>())
     return local_variable(var->symbol, false);
-  if(const auto *a = s.as_if<ImmediateAssertionStatement>())
-    return immediate(*a, "");
+  if(
+    s.as_if<ImmediateAssertionStatement>() ||
+    s.as_if<ConcurrentAssertionStatement>())
+    return assertion(s, "", false);
   if(const auto *stmts = s.as_if<StatementList>())
   {
     result.id(ID_block);
     for(const auto *stmt : stmts->list)
-      result.operands().push_back(statement(*stmt));
+      result.operands().push_back(statement(*stmt, interface_scope));
   }
   else if(const auto *cond = s.as_if<ConditionalStatement>())
   {
@@ -327,6 +340,8 @@ verilog_statementt loweringt::statement(const Statement &s)
       cond->check != UniquePriorityCheck::None ||
       cond->conditions.size() != 1 || cond->conditions.front().pattern)
       gap(at, "qualified or pattern if statement");
+    if(cond->ifFalse && open_assertion(cond->ifTrue))
+      gap(at, "ambiguous assertion else");
     const auto &test = *cond->conditions.front().expr;
     const auto constant = integer_constant(test);
     const auto branch = [&](const Statement &body, bool selected)
@@ -515,55 +530,166 @@ exprt loweringt::legacy_event(const TimingControl &timing) const
   return node(ID_verilog_event, bool_typet{}, std::move(terms));
 }
 
-void loweringt::property(
+exprt loweringt::property_condition(
   const ConcurrentAssertionStatement &a,
-  std::string label)
+  bool module_level)
 {
   const auto at = a.sourceRange.start();
-  auto symbol = new_property(a.assertionKind, label, at);
+  if(compilation.getDefaultDisable(*current.scope))
+    gap(at, "default disable iff");
+  if(compilation.getDefaultClocking(*current.scope))
+    gap(at, "default clocking");
+  const auto *timing = a.propertySpec.as_if<ClockingAssertionExpr>();
+  const auto &body = timing ? timing->expr : a.propertySpec;
+  const auto kind = a.assertionKind;
+  const bool flat = module_level && timing && current.scope == flat_scope;
+  // A procedural guard becomes an implication in the RTL builder. A
+  // disabled check would therefore satisfy a cover without a match.
+  if(
+    kind == AssertionKind::CoverSequence ||
+    (kind == AssertionKind::CoverProperty && !flat))
+    gap(at, "property " + std::string(toString(kind)));
+
+  const Symbol *clock = nullptr;
+  if(timing)
+  {
+    if(!module_level)
+      gap(at, "procedural clocking event");
+    clock = posedge(timing->clocking).expr.getSymbolReference();
+  }
+  const auto *simple = body.as_if<SimpleAssertionExpr>();
+  // Support just the Boolean dual of a cover, not general sequence strength.
+  const auto *negation = body.as_if<UnaryAssertionExpr>();
+  if(
+    flat && kind == AssertionKind::Assert && negation &&
+    negation->op == UnaryAssertionOperator::Not && !negation->range)
+  {
+    const auto *strong = negation->expr.as_if<StrongWeakAssertionExpr>();
+    if(strong && strong->strength == StrongWeakAssertionExpr::Strong)
+      simple = strong->expr.as_if<SimpleAssertionExpr>();
+  }
+  if(!simple || simple->repetition)
+    gap(at, "property " + std::string(toString(kind)));
+  auto result = boolean(expression(simple->expr));
+  if(negation)
+    result = sva_not_exprt{sva_strong_exprt{
+      ID_sva_strong,
+      sva_boolean_exprt{std::move(result), verilog_sva_sequence_typet{}}}};
+  if(clock)
+    current.clock = clock;
+  return result;
+}
+
+verilog_statementt loweringt::assertion(
+  const Statement &s,
+  const std::string &label,
+  bool module_level)
+{
+  const auto *immediate = s.as_if<ImmediateAssertionStatement>();
+  const auto *concurrent = s.as_if<ConcurrentAssertionStatement>();
+  const auto at = s.sourceRange.start();
+  if(!immediate && !concurrent)
+    gap(at, "assertion statement");
+  const auto kind =
+    immediate ? immediate->assertionKind : concurrent->assertionKind;
+  const auto *pass = immediate ? immediate->ifTrue : concurrent->ifTrue;
+  const auto *fail = immediate ? immediate->ifFalse : concurrent->ifFalse;
+  // Reject actions before any property-local recovery. They may write RTL
+  // or contain another assertion, even when the outer check is unsupported.
+  if((pass && pass->kind != StatementKind::Empty) || fail)
+    gap(at, "assertion action");
+  if(current.subroutine || current.loop_depth || kind == AssertionKind::Expect)
+    gap(at, "assertion in an unsupported procedural context");
+  if(immediate && immediate->isDeferred && !immediate->isFinal)
+    gap(at, "deferred #0 assertion");
+  if(immediate)
+    immediate->cond.visit(makeVisitor(
+      // The expression visitor sees arguments, not the called body.
+      // Skipping a check must never discard a hidden write.
+      [&](auto &, const CallExpression &)
+      { gap(at, "call in immediate assertion"); },
+      [&](auto &, const AssignmentExpression &)
+      { gap(at, "assignment in immediate assertion"); },
+      [&](auto &visitor, const UnaryExpression &op)
+      {
+        using U = UnaryOperator;
+        if(
+          op.op == U::Preincrement || op.op == U::Postincrement ||
+          op.op == U::Predecrement || op.op == U::Postdecrement)
+          gap(at, "side effect in immediate assertion");
+        visitor.visitDefault(op);
+      }));
+
+  auto symbol = new_property(kind, label, at);
+  exprt condition;
   try
   {
-    if(compilation.getDefaultDisable(*current.scope))
-      gap(at, "default disable iff");
-    const auto *timing = a.propertySpec.as_if<ClockingAssertionExpr>();
-    const auto *body =
-      timing ? timing->expr.as_if<SimpleAssertionExpr>() : nullptr;
-    if(a.assertionKind != AssertionKind::Assert || !body || body->repetition)
-      gap(at, "property " + std::string(toString(a.assertionKind)));
-    const auto &event = posedge(timing->clocking);
-    auto item = verilog_assert_assume_cover_module_itemt{
-      ID_verilog_assert_property,
-      boolean(expression(body->expr)),
-      verilog_statementt{ID_verilog_action_then}};
-    item.action().operands().push_back(verilog_statementt{ID_skip});
-    item.identifier(symbol.name);
-    if(!label.empty())
-      item.set(ID_base_name, label);
-    item.add_source_location() = symbol.location;
-    current.items.module_items().push_back(std::move(item));
-    current.clock = event.expr.getSymbolReference();
+    if(immediate)
+    {
+      if(kind != AssertionKind::Assert && kind != AssertionKind::Assume)
+        gap(at, "immediate cover");
+      condition = boolean(expression(immediate->cond));
+    }
+    else
+    {
+      if(kind == AssertionKind::CoverProperty && label.empty())
+        gap(at, "unlabeled cover property");
+      condition = property_condition(*concurrent, module_level);
+    }
   }
   catch(const lowering_gapt &e)
   {
-    unsupported_property(symbol, a.assertionKind, e);
+    unsupported_property(symbol, kind, e);
+    add(std::move(symbol));
+    return verilog_statementt{ID_skip};
   }
+  const auto id =
+    kind == AssertionKind::Restrict        ? ID_verilog_restrict_property
+    : kind == AssertionKind::CoverProperty ? ID_verilog_cover_property
+    : kind == AssertionKind::Assume
+      ? (immediate ? ID_verilog_immediate_assume : ID_verilog_assume_property)
+      : (immediate ? ID_verilog_immediate_assert : ID_verilog_assert_property);
+  verilog_assert_assume_cover_statementt item{id};
+  item.condition() = std::move(condition);
+  if(kind != AssertionKind::Restrict)
+    item.operands()[1] =
+      verilog_statementt{ID_verilog_action_then, {verilog_statementt{ID_skip}}};
+  item.identifier(symbol.name);
+  if(!label.empty())
+    item.base_name(label);
+  item.add_source_location() = symbol.location;
   add(std::move(symbol));
+  if(module_level || label.empty())
+    return item;
+  verilog_label_statementt wrapper;
+  wrapper.set(ID_base_name, label);
+  wrapper.statement() = std::move(item);
+  wrapper.add_source_location() = location(sources, at);
+  return wrapper;
 }
 
 void loweringt::process(const ProceduralBlockSymbol &p)
 {
   auto at = p.location;
   const auto *body = &p.getBody();
-  const auto *block = body->as_if<BlockStatement>();
-  const auto *assertion =
-    (block ? block->body : *body).as_if<ConcurrentAssertionStatement>();
-  if(p.isFromAssertion && assertion)
+  if(p.isFromAssertion)
   {
-    if(has_action(assertion->ifTrue) || has_action(assertion->ifFalse))
-      gap(at, "assertion action");
-    property(
-      *assertion,
-      block && block->blockSymbol ? std::string(block->blockSymbol->name) : "");
+    const auto *block = body->as_if<BlockStatement>();
+    const auto &check = block ? block->body : *body;
+    const auto label =
+      block && block->blockSymbol ? std::string(block->blockSymbol->name) : "";
+    auto item = assertion(check, label, true);
+    if(item.id() == ID_skip)
+      return;
+    if(check.as_if<ImmediateAssertionStatement>())
+    {
+      auto &wrapper =
+        current.items.module_items().emplace_back(ID_verilog_assertion_item);
+      wrapper.add_source_location() = location(sources, at);
+      wrapper.add_to_operands(std::move(item));
+    }
+    else
+      current.items.module_items().emplace_back().swap(item);
     return;
   }
   const bool ff = p.procedureKind == ProceduralBlockKind::AlwaysFF;
@@ -597,11 +723,11 @@ void loweringt::process(const ProceduralBlockSymbol &p)
     else
       guard = legacy_event(timed->timing);
     verilog_statementt event_guard{ID_event_guard};
-    event_guard.operands() = {std::move(guard), statement(timed->stmt)};
+    event_guard.operands() = {std::move(guard), statement(timed->stmt, true)};
     item.operands().push_back(std::move(event_guard));
   }
   else
-    item.operands().push_back(statement(*body));
+    item.operands().push_back(statement(*body, true));
   item.add_source_location() = location(sources, at);
   current.items.module_items().push_back(std::move(item));
 }

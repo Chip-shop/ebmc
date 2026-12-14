@@ -1,6 +1,6 @@
 CORE
 main.sv
---frontend slang --initial-zero --numbered-trace --aig --bound 3
+--frontend slang --initial-zero --numbered-trace --aig --bound 3 -D TEMPORAL_GUARD
 ^\[main\.guard\].*: UNSUPPORTED: property Assume$
 ^\[main\.verdict\].*: INCONCLUSIVE$
 ^EXIT=10$

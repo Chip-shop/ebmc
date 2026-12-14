@@ -1059,6 +1059,8 @@ loweringt::run(const InstanceSymbol &top, const std::vector<std::string> &files)
   index_blocks();
   std::vector<modulet> modules;
   declare_modules(top, modules);
+  if(modules.size() == 1)
+    flat_scope = &top.body;
   for(auto &[instance, type] : modules)
     lower_module(*instance, std::move(type));
   for(const auto &gap : property_gaps)

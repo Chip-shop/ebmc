@@ -52,7 +52,7 @@ TEST_CASE("Diagnostic limits cannot hide a generate error", "[ebmc][verilog]")
 }
 
 static void
-require_call_gap(const std::string &source, const std::string &reason)
+require_lowering_gap(const std::string &source, const std::string &reason)
 {
   temporary_filet fixture{"call-gap", ".sv"};
   const auto path = fixture();
@@ -77,7 +77,7 @@ require_call_gap(const std::string &source, const std::string &reason)
       try
       {
         slang_elaborate(cmdline, messages);
-        FAIL("Strict mode must reject the unsupported call");
+        FAIL("Strict mode must reject the unsupported construct");
       }
       catch(const ebmc_errort &error)
       {
@@ -88,12 +88,50 @@ require_call_gap(const std::string &source, const std::string &reason)
   }
 }
 
+TEST_CASE("Assertion actions require a whole-design retry", "[ebmc][verilog]")
+{
+  require_lowering_gap(
+    R"(
+module main(input wire clk);
+  bit q = 0;
+  function automatic bit touch();
+    q = 1;
+    return 1;
+  endfunction
+  always @(posedge clk) begin
+    cover(touch());
+    p: assert(!q);
+  end
+endmodule
+)",
+    "call in immediate assertion");
+  // Even an unsupported temporal property must not hide an RTL write.
+  require_lowering_gap(
+    R"(
+module main(input wire clk, a, b);
+  bit failed;
+  always @(posedge clk)
+    assert property (a |-> b) else failed <= 1'b1;
+endmodule
+)",
+    "assertion action");
+  require_lowering_gap(
+    R"(
+module main(input wire clk, a);
+  bit ok;
+  always @(posedge clk)
+    assert(a) ok = 1'b1;
+endmodule
+)",
+    "assertion action");
+}
+
 TEST_CASE(
   "Recursive early returns stop before RTL expansion",
   "[ebmc][verilog]")
 {
   const std::string reason = "recursive call chain with early return";
-  require_call_gap(
+  require_lowering_gap(
     R"(
 module main(input wire clk);
   function automatic bit even(input int n);
@@ -109,7 +147,7 @@ module main(input wire clk);
 endmodule
 )",
     reason);
-  require_call_gap(
+  require_lowering_gap(
     R"(
 module main;
   function automatic int f(input int n);
@@ -119,7 +157,7 @@ module main;
 endmodule
 )",
     reason);
-  require_call_gap(
+  require_lowering_gap(
     R"(
 module main;
   function automatic int f(input int n);
@@ -136,7 +174,7 @@ TEST_CASE(
   "Subroutine outputs are defined before use and copy-out",
   "[ebmc][verilog]")
 {
-  require_call_gap(
+  require_lowering_gap(
     R"(
 module main(input int a);
   function automatic int f(input int v, output int q);
@@ -148,7 +186,7 @@ module main(input int a);
 endmodule
 )",
     "read before local assignment");
-  require_call_gap(
+  require_lowering_gap(
     R"(
 module main(input bit c);
   task t(input bit flag, output int q);
@@ -160,7 +198,7 @@ module main(input bit c);
 endmodule
 )",
     "unassigned output argument");
-  require_call_gap(
+  require_lowering_gap(
     R"(
 module main(input bit c);
   function automatic int f(input bit flag);
