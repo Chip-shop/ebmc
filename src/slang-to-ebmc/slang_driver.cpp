@@ -137,6 +137,8 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
     }
     if(limit)
     {
+      check_assertion_bindings(
+        *compilation, driver.sourceManager, assertion_checkt::incomplete);
       // Report independent warnings once. Do not issue the resource errors
       // themselves, which would also suppress later diagnostics.
       for(const auto &d : collected)
@@ -170,6 +172,8 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
   if(!diagnostics.empty())
     message.warning() << diagnostics << messaget::eom;
 
+  check_assertion_bindings(
+    *compilation, driver.sourceManager, assertion_checkt::elaborated);
   try
   {
     const auto tops = compilation->getRoot().topInstances;
@@ -199,6 +203,8 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
     if(strict)
       throw ebmc_errort{}.with_exit_code(2).with_location(e.location)
         << "slang frontend: " << e.construct << " not supported";
+    check_assertion_bindings(
+      *compilation, driver.sourceManager, assertion_checkt::retry);
     auto &warning = message.warning();
     warning.source_location = e.location;
     warning << "slang frontend: " << e.construct << " at "

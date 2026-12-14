@@ -30,6 +30,16 @@ struct lowering_gapt
 };
 
 source_locationt location(const SourceManager &sources, SourceLocation loc);
+enum class assertion_checkt
+{
+  elaborated,
+  incomplete,
+  retry
+};
+void check_assertion_bindings(
+  Compilation &compilation,
+  const SourceManager &sources,
+  assertion_checkt mode);
 exprt node(irep_idt id, typet type, exprt::operandst operands);
 exprt boolean(exprt value);
 
@@ -88,6 +98,13 @@ class loweringt
   } current;
 
   std::vector<lowering_gapt> property_gaps;
+  std::map<const Symbol *, lowering_gapt> invalid_declarations;
+  void named_declaration(const Symbol &symbol);
+  exprt declaration_body(const syntax::SyntaxNode &node) const;
+  exprt named_call(
+    const AssertionInstanceExpression &call,
+    AssertionKind kind,
+    bool sequence) const;
 
   [[noreturn]] void gap(SourceLocation at, std::string what) const;
 
@@ -167,6 +184,10 @@ class loweringt
   exprt legacy_event(const TimingControl &timing) const;
   void process(const ProceduralBlockSymbol &p);
 
+  std::optional<exprt> written_identifier(
+    const syntax::ExpressionSyntax &,
+    bool function,
+    bool assertion = false) const;
   std::optional<exprt>
   written_constant(const syntax::ExpressionSyntax &expr) const;
   std::optional<typet> declaration_type(

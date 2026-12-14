@@ -1050,6 +1050,10 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     }
     switch(s.kind)
     {
+    case SymbolKind::Property:
+    case SymbolKind::Sequence:
+      named_declaration(s);
+      break;
     case SymbolKind::ClockingBlock:
     {
       const auto &block = s.as<ClockingBlockSymbol>();
