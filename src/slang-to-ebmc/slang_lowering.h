@@ -203,6 +203,8 @@ class loweringt
   const Symbol *clocking_block(const ClockingBlockSymbol &, bool implicit);
   const Symbol *assertion_clock(const TimingControl &timing);
   exprt disable_condition(const Expression &) const;
+  std::vector<CaseAssertionExpr::ItemGroup>
+  ordered_case(const CaseAssertionExpr &, SourceLocation) const;
   std::optional<exprt>
   temporal_property(const AssertionExpr &, AssertionKind, SourceLocation) const;
   exprt event_term(const TimingControl &timing) const;

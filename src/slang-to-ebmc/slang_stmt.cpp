@@ -1107,6 +1107,16 @@ exprt loweringt::property_condition(
   // Count the elaborated call tree before copying any declaration bodies.
   std::size_t instances = 0;
   auto check_calls = makeVisitor(
+    [&](auto &visitor, const CaseAssertionExpr &cases)
+    {
+      cases.expr.visit(visitor);
+      for(const auto &arm : ordered_case(cases, at))
+      {
+        for(const auto *label : arm.expressions)
+          label->visit(visitor);
+        arm.body->visit(visitor);
+      }
+    },
     [&](auto &visitor, const AssertionInstanceExpression &call)
     {
       if(!module_level)

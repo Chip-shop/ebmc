@@ -413,6 +413,41 @@ TEST_CASE(
   }
 }
 
+TEST_CASE("Property cases number calls in source order", "[ebmc][verilog]")
+{
+  temporary_filet file{"case-order", ".sv"};
+  const auto path = file();
+  std::ofstream(path) << R"(
+module main(input bit clk,sel,key,d);
+  property capA; bit x; (1,x=d) |=> x; endproperty
+  property capB; bit y; (1,y=!d) |=> y; endproperty
+  property plain; d; endproperty
+  p: assert property (@(posedge clk) case(sel) default: capA; key: capB; endcase);
+  q: assert property (@(posedge clk) case(sel) default: plain; key: capB; endcase);
+endmodule
+)";
+  const char *argv[] = {"ebmc", "--frontend", "slang-strict", path.c_str()};
+  cmdlinet cmdline;
+  REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+  null_message_handlert messages;
+  const auto model = slang_elaborate(cmdline, messages);
+  REQUIRE(model.has_value());
+  std::vector<std::string> ids;
+  const auto visit = [&](auto &&self, const exprt &e) -> void
+  {
+    if(e.id() == ID_sva_local)
+      ids.push_back(id2string(e.get(ID_identifier)));
+    for(const auto &op : e.operands())
+      self(self, op);
+  };
+  visit(visit, model->symbol_table.lookup_ref("Verilog::main").value);
+  const std::string a = "Verilog::$root.main.capA.x::1";
+  const std::string b = "Verilog::$root.main.capB.y::";
+  const std::vector<std::string> expected = {
+    a, a, b + "2", b + "2", b + "4", b + "4"};
+  CHECK(ids == expected);
+}
+
 TEST_CASE("Unsafe delay bounds never reach synthesis", "[ebmc][verilog]")
 {
   const std::string bound =

@@ -403,6 +403,38 @@ bool temporal_retryt::unsafe(
          (neg && implication && timed) || (expands && timed);
 }
 
+// Slang stores the default separately and visits it last. Both the
+// instance-numbering pass and lowering need the original arm order.
+std::vector<CaseAssertionExpr::ItemGroup>
+loweringt::ordered_case(const CaseAssertionExpr &cases, SourceLocation at) const
+{
+  const auto *written = written_operator<CasePropertyExprSyntax>(cases);
+  if(!written)
+    gap(at, "property case syntax");
+  std::vector<CaseAssertionExpr::ItemGroup> result;
+  auto group = cases.items.begin();
+  auto *fallback = cases.defaultCase;
+  for(const auto *item : written->items)
+  {
+    if(item->as_if<syntax::DefaultPropertyCaseItemSyntax>())
+    {
+      if(!fallback)
+        gap(at, "property case default");
+      result.push_back({{}, fallback});
+      fallback = nullptr;
+    }
+    else
+    {
+      if(group == cases.items.end() || group->expressions.empty())
+        gap(at, "property case items");
+      result.push_back(*group++);
+    }
+  }
+  if(group != cases.items.end() || fallback)
+    gap(at, "property case count");
+  return result;
+}
+
 std::optional<exprt> loweringt::temporal_property(
   const AssertionExpr &a,
   AssertionKind kind,
@@ -488,9 +520,6 @@ std::optional<exprt> loweringt::temporal_property(
        cond->elseExpr ? property(*cond->elseExpr) : nil_exprt{}});
   if(auto *cases = a.as_if<CaseAssertionExpr>())
   {
-    const auto *written = written_operator<CasePropertyExprSyntax>(*cases);
-    if(!written)
-      gap(at, "property case syntax");
     const auto value = [&](const Expression &e)
     {
       auto v = expression(e);
@@ -502,39 +531,21 @@ std::optional<exprt> loweringt::temporal_property(
     };
     auto selector = value(cases->expr);
     exprt items;
-    std::size_t i = 0;
-    bool seen_default = false;
-    for(auto *source : written->items)
+    for(const auto &arm : ordered_case(*cases, at))
     {
       exprt item{ID_case_item};
-      if(source->as_if<syntax::DefaultPropertyCaseItemSyntax>())
+      exprt patterns{
+        arm.expressions.empty() ? ID_default : irep_idt{"patterns"}};
+      for(const auto *label : arm.expressions)
       {
-        if(seen_default || !cases->defaultCase)
-          gap(at, "property case default");
-        item.add_to_operands(exprt{ID_default}, property(*cases->defaultCase));
-        seen_default = true;
+        auto pattern = value(*label);
+        if(pattern.type() != selector.type())
+          gap(at, "property case label conversion");
+        patterns.add_to_operands(std::move(pattern));
       }
-      else
-      {
-        if(i == cases->items.size())
-          gap(at, "property case items");
-        const auto &group = cases->items[i++];
-        exprt patterns{"patterns"};
-        for(auto *e : group.expressions)
-        {
-          auto pattern = value(*e);
-          if(pattern.type() != selector.type())
-            gap(at, "property case label conversion");
-          patterns.add_to_operands(std::move(pattern));
-        }
-        item.add_to_operands(std::move(patterns), property(*group.body));
-      }
+      item.add_to_operands(std::move(patterns), property(*arm.body));
       items.add_to_operands(std::move(item));
     }
-    if(
-      i != cases->items.size() ||
-      seen_default != (cases->defaultCase != nullptr))
-      gap(at, "property case count");
     return sva_case_exprt{std::move(selector), std::move(items)};
   }
   if(auto *abort = a.as_if<AbortAssertionExpr>())
