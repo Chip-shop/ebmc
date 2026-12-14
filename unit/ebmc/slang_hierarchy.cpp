@@ -225,6 +225,68 @@ TEST_CASE("Unsafe delay bounds never reach synthesis", "[ebmc][verilog]")
   }
 }
 
+TEST_CASE(
+  "Bounded sequence expansion is checked before synthesis",
+  "[ebmc][verilog]")
+{
+  // Inspect the elaboration result only. Expanding these operands in RTL
+  // would defeat the purpose of the check.
+  const std::string text = GENERATE(
+    "a[*4096]",
+    "a[*4097]",
+    "a[*1:90]",
+    "a[*1:91]",
+    "(a[*64])[*64]",
+    "(a[*64])[*65]",
+    "(a or b)[*12]",
+    "(a or b)[*13]",
+    "(a or b)[*7] ##1 (a or b)[*6]",
+    "(a within (b ##2 c))[*7]",
+    "(a within (b ##2 c))[*8]",
+    "a within (b ##4095 c)",
+    "a within (b ##4096 c)",
+    "a ##1 (a[*0:1])[*2]",
+    "a[->4097]",
+    "a[=4097]");
+  const bool accepted = text == "a[*4096]" || text == "a[*1:90]" ||
+                        text == "(a[*64])[*64]" || text == "(a or b)[*12]" ||
+                        text == "(a within (b ##2 c))[*7]" ||
+                        text == "a within (b ##4095 c)";
+  temporary_filet file{"sequence-cost", ".sv"};
+  const auto path = file();
+  std::ofstream(path) << "module main(input wire clk, a, b, c);\n"
+                      << "p: assert property (@(posedge clk) " << text << ");\n"
+                      << "endmodule\n";
+  for(const auto *mode : {"slang-strict", "slang"})
+  {
+    CAPTURE(text, mode);
+    const char *argv[] = {"ebmc", "--frontend", mode, path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    null_message_handlert messages;
+    const bool reject =
+      !accepted && cmdline.get_value("frontend") == "slang-strict";
+    const std::string reason = text == "a ##1 (a[*0:1])[*2]"
+                                 ? "repeated sequence with empty match"
+                                 : "repetition expansion exceeds 4096 terms";
+    try
+    {
+      const auto model = slang_elaborate(cmdline, messages);
+      REQUIRE_FALSE(reject);
+      REQUIRE(model.has_value());
+      const auto &type =
+        model->symbol_table.lookup_ref("Verilog::$root.main.p").type;
+      CHECK(type.get("#slang_unsupported") == (accepted ? "" : reason));
+    }
+    catch(const ebmc_errort &error)
+    {
+      REQUIRE(reject);
+      CHECK(error.exit_code() == 2);
+      CHECK(error.what().find(reason) != std::string::npos);
+    }
+  }
+}
+
 static void
 require_lowering_gap(const std::string &source, const std::string &reason)
 {

@@ -139,6 +139,12 @@ class loweringt
   void
   unsupported_property(symbolt &symbol, AssertionKind kind, lowering_gapt gap);
   constant_exprt delay_bound(const syntax::ExpressionSyntax &, uint32_t) const;
+  exprt repeat_sequence(
+    const SequenceRepetition &,
+    const syntax::SyntaxNode *,
+    exprt,
+    SourceLocation) const;
+  void check_sequence(const exprt &, SourceLocation) const;
   exprt
   assertion_expr(const AssertionExpr &, AssertionKind, bool sequence) const;
   exprt

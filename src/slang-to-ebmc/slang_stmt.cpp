@@ -1,4 +1,5 @@
 #include <util/arith_tools.h>
+#include <util/mathematical_types.h>
 
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
@@ -675,19 +676,234 @@ constant_exprt loweringt::delay_bound(
   return to_constant_expr(value);
 }
 
+// Slang normalizes [*n] and [*n:n] to the same range. Keep the original
+// selector so the typed module still distinguishes the two spellings.
+exprt loweringt::repeat_sequence(
+  const SequenceRepetition &rep,
+  const syntax::SyntaxNode *node,
+  exprt operand,
+  SourceLocation at) const
+{
+  const syntax::SequenceRepetitionSyntax *written = nullptr;
+  for(; node && !written; node = node->parent)
+  {
+    if(const auto *s = node->as_if<syntax::SimpleSequenceExprSyntax>())
+      written = s->repetition;
+    else if(
+      const auto *p = node->as_if<syntax::ParenthesizedSequenceExprSyntax>())
+      written = p->repetition;
+  }
+  const auto &range = rep.range;
+  if(!range.max || !written || !written->selector || *range.max < range.min)
+    gap(at, "unbounded or invalid repetition");
+
+  // The native star keeps the written bounds. It does not fold arbitrary
+  // expressions before expanding them into copies of the operand.
+  auto count = [&](const syntax::ExpressionSyntax &expr, uint32_t n)
+  {
+    if(expr.kind != syntax::SyntaxKind::IntegerLiteralExpression)
+      gap(at, "nonliteral repetition count");
+    return delay_bound(expr, n);
+  };
+  if(rep.kind != SequenceRepetition::Consecutive)
+  {
+    if(
+      !written->selector->as_if<syntax::BitSelectSyntax>() || !range.min ||
+      range.min != *range.max || operand.type().id() != ID_bool)
+      gap(at, "nonconsecutive repetition count or operand");
+    auto n = from_integer(range.min, integer_typet{});
+    if(rep.kind == SequenceRepetition::GoTo)
+      return sva_sequence_goto_repetition_exprt{
+        std::move(operand), std::move(n)};
+    return sva_sequence_non_consecutive_repetition_exprt{
+      std::move(operand), std::move(n)};
+  }
+  if(const auto *single = written->selector->as_if<syntax::BitSelectSyntax>())
+    return sva_sequence_repetition_star_exprt{
+      std::move(operand), count(*single->expr, range.min)};
+  const auto *bounds = written->selector->as_if<syntax::RangeSelectSyntax>();
+  if(!bounds || *range.max == 0)
+    gap(at, "invalid or all-empty repetition range");
+  return sva_sequence_repetition_star_exprt{
+    std::move(operand),
+    count(*bounds->left, range.min),
+    count(*bounds->right, *range.max)};
+}
+
+// The shared rewriter cannot safely handle empty matches in these
+// contexts. Bound both copied operands and the number of ways the
+// sequence matcher can combine alternatives before handing it the tree.
+void loweringt::check_sequence(const exprt &property, SourceLocation at) const
+{
+  constexpr std::size_t limit = 4096;
+  const auto excessive = [&]()
+  { gap(at, "repetition expansion exceeds 4096 terms"); };
+  const auto product = [&](std::size_t a, std::size_t b)
+  {
+    if(b && a > limit / b)
+      excessive();
+    return a * b;
+  };
+  struct sizet
+  {
+    std::size_t terms = 0;
+    std::size_t matches = 1;
+    bool has_empty = false;
+    std::size_t span = 0;
+  };
+  const auto visit = [&](auto &&self, const exprt &e) -> sizet
+  {
+    if(e.id() == ID_sva_boolean)
+      return {1, 1, false, 1};
+    if(
+      e.id() == ID_sva_sequence_goto_repetition ||
+      e.id() == ID_sva_sequence_non_consecutive_repetition)
+    {
+      const auto count = numeric_cast_v<std::size_t>(
+        to_sva_sequence_repetition_expr(e).repetitions());
+      if(count > limit)
+        excessive();
+      // Iteration may inspect every remaining tick. Do not multiply
+      // these histories by another set of possible match points.
+      return {count, limit, false, limit};
+    }
+    if(e.id() == ID_sva_sequence_repetition_star)
+    {
+      const auto &rep = to_sva_sequence_repetition_star_expr(e);
+      const auto lo = numeric_cast_v<std::size_t>(
+        rep.is_range() ? rep.from() : rep.repetitions());
+      const auto hi =
+        rep.is_range() ? numeric_cast_v<std::size_t>(rep.to()) : lo;
+      if(hi > limit)
+        excessive();
+      const auto child = self(self, rep.op());
+      if(child.has_empty)
+        gap(at, "repeated sequence with empty match");
+      // Sum n copies and m^n match paths for each allowed length n.
+      sizet result{0, 0, lo == 0, std::min(limit + 1, hi * child.span)};
+      std::size_t paths = 1;
+      for(std::size_t n = 0; n <= hi; ++n)
+      {
+        if(n)
+          paths = product(paths, child.matches);
+        if(n >= lo)
+        {
+          result.terms += n ? product(n, child.terms) : 1;
+          result.matches += paths;
+          if(result.terms > limit || result.matches > limit)
+            excessive();
+        }
+      }
+      return result;
+    }
+    sizet result;
+    const bool choice = e.id() == ID_sva_or;
+    if(choice)
+      result.matches = 0;
+    for(const auto &op : e.operands())
+      if(
+        op.type().id() == ID_verilog_sva_sequence ||
+        op.type().id() == ID_verilog_sva_property)
+      {
+        const auto child = self(self, op);
+        result.has_empty |= child.has_empty;
+        result.terms += child.terms;
+        result.span = e.id() == ID_sva_cycle_delay
+                        ? result.span + child.span
+                        : std::max(result.span, child.span);
+        result.matches = choice ? result.matches + child.matches
+                                : product(result.matches, child.matches);
+        if(result.terms > limit || result.matches > limit)
+          excessive();
+      }
+    if(e.id() == ID_sva_cycle_delay)
+    {
+      const auto &delay = to_sva_cycle_delay_expr(e);
+      const auto lo = numeric_cast_v<std::size_t>(delay.from());
+      auto hi = lo;
+      if(delay.is_range())
+      {
+        if(result.has_empty)
+          gap(at, "empty sequence in ranged delay");
+        hi = numeric_cast_v<std::size_t>(delay.to());
+        result.matches = product(result.matches, hi - lo + 1);
+      }
+      result.span += hi;
+      if(delay.lhs().is_not_nil() && result.span)
+        --result.span;
+      result.span = std::min(result.span, limit + 1);
+    }
+    if(e.id() == ID_sva_sequence_within)
+    {
+      // Each endpoint of the containing sequence permits a fresh start
+      // of the inner sequence at every tick through that endpoint.
+      result.matches =
+        product(result.matches, std::max<std::size_t>(1, result.span));
+    }
+    if(e.id() == ID_sva_sequence_first_match && result.has_empty)
+      gap(at, "empty sequence in first_match");
+    return result;
+  };
+  visit(visit, property);
+}
+
 exprt loweringt::assertion_expr(
   const AssertionExpr &a,
   AssertionKind kind,
   bool sequence) const
 {
   const auto at = a.syntax ? a.syntax->sourceRange().start() : SourceLocation{};
-  if(const auto *simple = a.as_if<SimpleAssertionExpr>();
-     simple && !simple->repetition)
+  const auto finish = [&](exprt value) -> exprt
+  {
+    if(sequence)
+      return value;
+    return sva_sequence_property_exprt{std::move(value)};
+  };
+  if(const auto *simple = a.as_if<SimpleAssertionExpr>())
   {
     auto value = boolean(expression(simple->expr));
-    if(sequence)
+    if(!simple->repetition)
+    {
+      if(!sequence)
+        return value;
       return sva_boolean_exprt{std::move(value), verilog_sva_sequence_typet{}};
-    return value;
+    }
+    if(simple->repetition->kind == SequenceRepetition::Consecutive)
+      value = sva_boolean_exprt{std::move(value), verilog_sva_sequence_typet{}};
+    return finish(repeat_sequence(
+      *simple->repetition,
+      simple->expr.unwrapImplicitConversions().syntax,
+      std::move(value),
+      at));
+  }
+  if(const auto *group = a.as_if<SequenceWithMatchExpr>())
+  {
+    if(
+      !group->matchItems.empty() || !group->repetition ||
+      group->repetition->kind != SequenceRepetition::Consecutive ||
+      !group->expr.syntax)
+      gap(at, "sequence match items or repetition");
+    return finish(repeat_sequence(
+      *group->repetition,
+      group->expr.syntax->parent,
+      assertion_expr(group->expr, kind, true),
+      at));
+  }
+  if(const auto *first = a.as_if<FirstMatchAssertionExpr>())
+  {
+    if(!first->matchItems.empty())
+      gap(at, "first_match actions");
+    return finish(node(
+      ID_sva_sequence_first_match,
+      verilog_sva_sequence_typet{},
+      {assertion_expr(first->seq, kind, true), nil_exprt{}}));
+  }
+  if(const auto *sw = a.as_if<StrongWeakAssertionExpr>(); sw && !sequence)
+  {
+    auto s = assertion_expr(sw->expr, kind, true);
+    if(sw->strength == StrongWeakAssertionExpr::Strong)
+      return sva_strong_exprt{ID_sva_strong, std::move(s)};
+    return sva_weak_exprt{ID_sva_weak, std::move(s)};
   }
 
   if(const auto *concat = a.as_if<SequenceConcatExpr>())
@@ -728,14 +944,34 @@ exprt loweringt::assertion_expr(
     }
     if(lhs.id() != ID_sva_cycle_delay)
       gap(at, "missing delayed sequence");
-    if(sequence)
-      return lhs;
-    return sva_sequence_property_exprt{std::move(lhs)};
+    return finish(std::move(lhs));
   }
 
-  if(const auto *binary = a.as_if<BinaryAssertionExpr>(); binary && !sequence)
+  if(const auto *binary = a.as_if<BinaryAssertionExpr>())
   {
     using B = BinaryAssertionOperator;
+    if(
+      binary->op == B::And || binary->op == B::Or ||
+      binary->op == B::Intersect || binary->op == B::Within ||
+      binary->op == B::Throughout)
+    {
+      // Property-level and/or are not sequence composition. Require a
+      // sequence on each side, except for the Boolean guard of throughout.
+      const bool throughout = binary->op == B::Throughout;
+      auto lhs = assertion_expr(binary->left, kind, !throughout);
+      if(throughout && lhs.type().id() != ID_bool)
+        gap(at, "non-Boolean throughout guard");
+      auto rhs = assertion_expr(binary->right, kind, true);
+      const auto id = binary->op == B::And         ? ID_sva_and
+                      : binary->op == B::Or        ? ID_sva_or
+                      : binary->op == B::Intersect ? ID_sva_sequence_intersect
+                      : binary->op == B::Within    ? ID_sva_sequence_within
+                                                   : ID_sva_sequence_throughout;
+      return finish(node(
+        id, verilog_sva_sequence_typet{}, {std::move(lhs), std::move(rhs)}));
+    }
+    if(sequence)
+      gap(at, "sequence operand required");
     // The shared followed-by evaluator can refute a still-pending alternative.
     if(
       binary->op == B::OverlappedFollowedBy ||
@@ -865,6 +1101,7 @@ exprt loweringt::property_condition(
     result = sva_not_exprt{sva_strong_exprt{
       ID_sva_strong,
       sva_boolean_exprt{std::move(result), verilog_sva_sequence_typet{}}}};
+  check_sequence(result, at);
   if(clock && !current.process_clock)
     current.clock = clock;
   return result;
