@@ -1,6 +1,6 @@
 CORE
 main.sv
---frontend slang --initial-zero --numbered-trace --bdd -D REPEATED_GUARD
+--frontend slang --initial-zero --numbered-trace --bdd -D NEGATED_GUARD
 ^\[main\.guard\].*: UNSUPPORTED: property Assume$
 ^\[main\.verdict\].*: INCONCLUSIVE$
 ^EXIT=10$
