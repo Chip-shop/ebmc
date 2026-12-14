@@ -56,6 +56,7 @@ class loweringt
   const irep_idt root = verilog_module_symbol(verilog_root_module_name());
   std::map<const Symbol *, irep_idt> identifiers;
   std::map<irep_idt, irept> declaration_attributes;
+  std::map<SourceLocation, const syntax::DelayedSequenceElementSyntax *> delays;
   std::map<const syntax::SyntaxNode *, irep_idt> block_ids;
   std::set<const syntax::SyntaxNode *> redeclarations;
   std::map<const SubroutineSymbol *, bool> reaches_recursion;
@@ -137,6 +138,9 @@ class loweringt
   new_property(AssertionKind kind, std::string label, SourceLocation at);
   void
   unsupported_property(symbolt &symbol, AssertionKind kind, lowering_gapt gap);
+  constant_exprt delay_bound(const syntax::ExpressionSyntax &, uint32_t) const;
+  exprt
+  assertion_expr(const AssertionExpr &, AssertionKind, bool sequence) const;
   exprt
   property_condition(const ConcurrentAssertionStatement &, bool module_level);
   verilog_statementt

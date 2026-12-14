@@ -1,7 +1,10 @@
+#include <util/arith_tools.h>
+
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/util/ScopeGuard.h>
 #include <verilog/aval_bval_encoding.h>
+#include <verilog/convert_literals.h>
 #include <verilog/sva_expr.h>
 
 #include "slang_lowering.h"
@@ -58,6 +61,13 @@ void loweringt::index_blocks()
   const auto visit = [&](auto &&self, const syntax::SyntaxNode &node) -> void
   {
     using syntax::SyntaxKind;
+    if(const auto *element = node.as_if<syntax::DelayedSequenceElementSyntax>())
+    {
+      if(element->delayVal)
+        delays.emplace(element->delayVal->sourceRange().start(), element);
+      else if(element->range)
+        delays.emplace(element->range->sourceRange().start(), element);
+    }
     if(node.kind == SyntaxKind::BindDirective)
       gap(node.sourceRange().start(), "bind directive");
     if(
@@ -602,6 +612,150 @@ exprt loweringt::disable_condition(const Expression &e)
   return boolean(expression(e));
 }
 
+// Slang keeps evaluated bounds, but ##n and ##[n:n] have different native
+// records. Recover the written constant's type and spelling independently.
+constant_exprt loweringt::delay_bound(
+  const syntax::ExpressionSyntax &syntax,
+  uint32_t ticks) const
+{
+  using K = syntax::SyntaxKind;
+  const auto at = syntax.sourceRange().start();
+  if(const auto *parens = syntax.as_if<syntax::ParenthesizedExpressionSyntax>())
+    return delay_bound(*parens->expression, ticks);
+  exprt value;
+  if(syntax.kind == K::IntegerLiteralExpression)
+  {
+    const std::string text{syntax.getFirstToken().rawText()};
+    value = convert_integral_literal(text);
+    value.set("#verilog_value", text);
+  }
+  else if(syntax.kind == K::IdentifierName)
+  {
+    const auto *param = current.scope->find(syntax.getFirstToken().valueText());
+    auto it = identifiers.find(param);
+    if(
+      !param || param->kind != SymbolKind::Parameter || it == identifiers.end())
+      gap(at, "delay parameter");
+    value = symbols.lookup_ref(it->second).value;
+  }
+  else if(
+    syntax.kind == K::AddExpression || syntax.kind == K::SubtractExpression ||
+    syntax.kind == K::MultiplyExpression)
+  {
+    // Use the elaborated result for arithmetic on signed integer constants.
+    // Propagate the left operand's integer annotation as native folding does.
+    const auto &bin = syntax.as<syntax::BinaryExpressionSyntax>();
+    auto operand_type = [&](const syntax::ExpressionSyntax &operand) -> typet
+    {
+      if(operand.kind == K::IntegerLiteralExpression)
+        return convert_integral_literal(
+                 std::string(operand.getFirstToken().rawText()))
+          .type();
+      if(operand.kind == K::IdentifierName)
+      {
+        auto it = identifiers.find(
+          current.scope->find(operand.getFirstToken().valueText()));
+        if(it != identifiers.end() && symbols.lookup_ref(it->second).is_macro)
+          return symbols.lookup_ref(it->second).type;
+      }
+      gap(at, "delay arithmetic operand");
+    };
+    const auto type = operand_type(*bin.left);
+    if(
+      type.id() != ID_signedbv || to_signedbv_type(type).get_width() != 32 ||
+      operand_type(*bin.right) != type)
+      gap(at, "delay arithmetic type");
+    value = from_integer(ticks, type);
+  }
+  else
+    gap(at, "delay expression");
+  if(!value.is_constant() || numeric_cast<mp_integer>(value) != ticks)
+    gap(at, "delay constant conversion");
+  value.add_source_location() = location(sources, at);
+  return to_constant_expr(value);
+}
+
+exprt loweringt::assertion_expr(
+  const AssertionExpr &a,
+  AssertionKind kind,
+  bool sequence) const
+{
+  const auto at = a.syntax ? a.syntax->sourceRange().start() : SourceLocation{};
+  if(const auto *simple = a.as_if<SimpleAssertionExpr>();
+     simple && !simple->repetition)
+  {
+    auto value = boolean(expression(simple->expr));
+    if(sequence)
+      return sva_boolean_exprt{std::move(value), verilog_sva_sequence_typet{}};
+    return value;
+  }
+
+  if(const auto *concat = a.as_if<SequenceConcatExpr>())
+  {
+    exprt lhs = nil_exprt{};
+    for(const auto &element : concat->elements)
+    {
+      auto rhs = assertion_expr(*element.sequence, kind, true);
+      const auto start = element.delayRange.start();
+      if(!start)
+      {
+        if(lhs.is_not_nil())
+          gap(at, "missing sequence delay");
+        lhs = std::move(rhs);
+        continue;
+      }
+
+      const auto &range = element.delay;
+      auto it = delays.find(start);
+      if(!range.max || *range.max < range.min || it == delays.end())
+        gap(start, "unbounded or invalid sequence delay");
+      const auto &written = *it->second;
+      if(written.delayVal)
+        lhs = sva_cycle_delay_exprt{
+          std::move(lhs),
+          delay_bound(*written.delayVal, range.min),
+          std::move(rhs)};
+      else if(
+        const auto *bounds = written.range->as_if<syntax::RangeSelectSyntax>())
+        lhs = sva_cycle_delay_exprt{
+          std::move(lhs),
+          delay_bound(*bounds->left, range.min),
+          delay_bound(*bounds->right, *range.max),
+          std::move(rhs)};
+      else
+        gap(start, "cycle delay selector");
+      lhs.add_source_location() = location(sources, start);
+    }
+    if(lhs.id() != ID_sva_cycle_delay)
+      gap(at, "missing delayed sequence");
+    if(sequence)
+      return lhs;
+    return sva_sequence_property_exprt{std::move(lhs)};
+  }
+
+  if(const auto *binary = a.as_if<BinaryAssertionExpr>(); binary && !sequence)
+  {
+    using B = BinaryAssertionOperator;
+    // The shared followed-by evaluator can refute a still-pending alternative.
+    if(
+      binary->op == B::OverlappedFollowedBy ||
+      binary->op == B::NonOverlappedFollowedBy)
+      gap(at, "followed-by");
+    if(
+      binary->op == B::OverlappedImplication ||
+      binary->op == B::NonOverlappedImplication)
+    {
+      auto lhs = assertion_expr(binary->left, kind, true);
+      auto rhs = assertion_expr(binary->right, kind, false);
+      if(binary->op == B::OverlappedImplication)
+        return sva_overlapped_implication_exprt{std::move(lhs), std::move(rhs)};
+      return sva_non_overlapped_implication_exprt{
+        std::move(lhs), std::move(rhs)};
+    }
+  }
+  gap(at, "property " + std::string(toString(kind)));
+}
+
 exprt loweringt::property_condition(
   const ConcurrentAssertionStatement &a,
   bool module_level)
@@ -674,18 +828,24 @@ exprt loweringt::property_condition(
       simple = strong->expr.as_if<SimpleAssertionExpr>();
   }
   if(!simple || simple->repetition)
-    gap(at, "property " + std::string(toString(kind)));
-  simple->expr.visit(makeVisitor(
-    [&](auto &visitor, const CallExpression &call)
-    {
-      if(call.isSystemCall())
+  {
+    if(
+      negation || kind == AssertionKind::CoverProperty || !clock || !flat_scope)
+      gap(at, "property " + std::string(toString(kind)));
+    check_domain = true;
+  }
+  else
+    simple->expr.visit(makeVisitor(
+      [&](auto &visitor, const CallExpression &call)
       {
-        if(negation || kind == AssertionKind::CoverProperty)
-          gap(at, "sampled cover or dual");
-        check_domain = true;
-      }
-      visitor.visitDefault(call);
-    }));
+        if(call.isSystemCall())
+        {
+          if(negation || kind == AssertionKind::CoverProperty)
+            gap(at, "sampled cover or dual");
+          check_domain = true;
+        }
+        visitor.visitDefault(call);
+      }));
   if(check_domain)
   {
     auto domain = process_clocks.find(current.module);
@@ -696,7 +856,8 @@ exprt loweringt::property_condition(
   }
   current.sampling = clock != nullptr;
   const ScopeGuard restore([&] { current.sampling = false; });
-  auto result = boolean(expression(simple->expr));
+  auto result = negation ? boolean(expression(simple->expr))
+                         : assertion_expr(body, kind, false);
   if(disable)
     result = sva_disable_iff_exprt{
       disable_condition(disable->condition), std::move(result)};
