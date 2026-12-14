@@ -37,6 +37,15 @@ enum class assertion_checkt
   incomplete,
   retry
 };
+const char *temporal_hazard(const AssertionExpr &, bool disabled, bool cover);
+struct temporal_retryt
+{
+  std::set<const syntax::SyntaxNode *> checked;
+  void bind(Compilation &, const SourceManager &);
+  bool
+  unsafe(const syntax::SyntaxNode &, const std::set<std::string_view> &) const;
+};
+
 void check_assertion_bindings(
   Compilation &compilation,
   const SourceManager &sources,
@@ -193,7 +202,11 @@ class loweringt
   static const Symbol *process_edge(const TimingControl &timing);
   const Symbol *clocking_block(const ClockingBlockSymbol &, bool implicit);
   const Symbol *assertion_clock(const TimingControl &timing);
-  exprt disable_condition(const Expression &);
+  exprt disable_condition(const Expression &) const;
+  std::vector<CaseAssertionExpr::ItemGroup>
+  ordered_case(const CaseAssertionExpr &, SourceLocation) const;
+  std::optional<exprt>
+  temporal_property(const AssertionExpr &, AssertionKind, SourceLocation) const;
   exprt event_term(const TimingControl &timing) const;
   exprt legacy_event(const TimingControl &timing) const;
   void process(const ProceduralBlockSymbol &p);

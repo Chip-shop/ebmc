@@ -1,7 +1,7 @@
 CORE
 main.sv
---frontend slang --initial-zero --numbered-trace --bound 3 -D NEGATED_GUARD
-^\[main\.guard\].*: UNSUPPORTED: property Assume$
+--frontend slang --initial-zero --numbered-trace --bound 3 -D ONEHOT_GUARD
+^\[main\.guard\].*: UNSUPPORTED: system or method call$
 ^\[main\.verdict\].*: INCONCLUSIVE$
 ^EXIT=10$
 ^SIGNAL=0$

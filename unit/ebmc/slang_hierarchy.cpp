@@ -192,6 +192,262 @@ TEST_CASE("Unsupported timing stays local to the property", "[ebmc][verilog]")
   }
 }
 
+TEST_CASE(
+  "Temporal hazards stay local or block a native retry",
+  "[ebmc][verilog]")
+{
+  // These are frontend-only checks. Never run a native evaluator on them.
+  const std::string text = GENERATE(
+    "nexttime[1+2] a",
+    "s_nexttime[4097] b",
+    "always[0:19] always[0:19] a",
+    "always[0:89] (case (a) b: d; endcase)",
+    "always[0:1] strong(a[*3000])",
+    "not (a ##1 b |-> d)",
+    "(a ##1 b |-> d) implies a",
+    "b iff (a ##1 b |-> d)",
+    "not (if(a) a ##1 b |=> d else b)",
+    "accept_on (stop) (if (a) nexttime b else nexttime[4] d)",
+    "sync_accept_on (stop) eventually[1:2] b",
+    "reject_on (stop) ((nexttime a) implies nexttime[4] b)",
+    "sync_reject_on (stop) (a ##[1:3] b)",
+    "disable iff (stop) (if(a) nexttime b else nexttime[4] d)",
+    "inherited",
+    "named",
+    "cover");
+  const bool inherited = text == "inherited";
+  const bool cover = text == "cover";
+  const bool named = text == "named";
+  const std::string body = inherited ? "if(a) nexttime b else nexttime[4] d"
+                           : named   ? "accept_on (stop) delayed"
+                           : cover   ? "a ##1 b |-> d"
+                                     : text;
+  const std::string reason =
+    text.find("nexttime[1+2]") == 0 || text == "s_nexttime[4097] b"
+      ? "unsafe temporal bound"
+    : text.find("always[") == 0 ? "temporal expansion"
+    : text.find("disable iff") == 0 || inherited
+      ? "variable completion under disable iff"
+    : body.find("_on") != std::string::npos
+      ? "variable completion under assertion abort"
+      : "negated timed implication";
+  for(const auto *mode : {"slang-strict", "slang", "retry"})
+  {
+    const std::string test = mode;
+    const bool retry = test == "retry";
+    temporary_filet file{"temporal-guard", ".sv"};
+    const auto path = file();
+    std::ofstream source(path);
+    if(retry)
+      source << "typedef bit unused_t;\n";
+    source << "module main(input bit clk, a, b, d, stop);\n";
+    if(inherited)
+      source << "default disable iff (stop);\n";
+    if(named)
+      source << "property delayed; if(a) nexttime b else nexttime[4] d; "
+                "endproperty\n";
+    source << "guard: " << (cover ? "cover" : "assume")
+           << " property (@(posedge clk) " << body << ");\n"
+           << "keep: assert property (@(posedge clk) a || !a); endmodule\n";
+    source.close();
+    const char *argv[] = {
+      "ebmc", "--frontend", retry ? "slang" : mode, path.c_str()};
+    cmdlinet cmdline;
+    CAPTURE(text, mode);
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    null_message_handlert messages;
+    try
+    {
+      auto model = slang_elaborate(cmdline, messages);
+      REQUIRE(test == "slang");
+      REQUIRE(model.has_value());
+      const auto &symbols = model->symbol_table;
+      const auto &guard = symbols.lookup_ref("Verilog::$root.main.guard").type;
+      CHECK(guard.get_bool("#slang_assumption") == !cover);
+      CHECK(
+        id2string(guard.get("#slang_unsupported"))
+          .find(cover ? "property CoverProperty" : reason) !=
+        std::string::npos);
+      CHECK(symbols.lookup_ref("Verilog::$root.main.keep")
+              .type.get("#slang_unsupported")
+              .empty());
+    }
+    catch(const ebmc_errort &error)
+    {
+      CAPTURE(error.what());
+      REQUIRE(test != "slang");
+      CHECK(error.exit_code() == 2);
+      CHECK(
+        error.what().find(
+          named && !retry   ? "named assertion body"
+          : cover && !retry ? "property CoverProperty"
+                            : reason) != std::string::npos);
+    }
+  }
+}
+
+TEST_CASE("Unrelated properties do not prevent safe retries", "[ebmc][verilog]")
+{
+  const std::string text = GENERATE(
+    "accept_on (stop) a); assert property (@(posedge clk) if(a) b else d",
+    "not d); assert property (@(posedge clk) a ##1 b |-> d",
+    "not (not (a ##1 b |-> d))",
+    "not ((a ##1 b |-> d) implies a)");
+  temporary_filet file{"separate-properties", ".sv"};
+  const auto path = file();
+  std::ofstream(path)
+    << "typedef bit unused_t; module main(input bit clk, a,b,d,stop);\n"
+    << "assert property (@(posedge clk) " << text << "); endmodule\n";
+  CAPTURE(text);
+  const char *argv[] = {"ebmc", "--frontend", "slang", path.c_str()};
+  cmdlinet cmdline;
+  REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+  std::ostringstream output;
+  stream_message_handlert messages{output};
+  CHECK_FALSE(slang_elaborate(cmdline, messages).has_value());
+  CHECK(output.str().find("compilation-unit typedef") != std::string::npos);
+}
+
+TEST_CASE("Property cases retain sequence guards", "[ebmc][verilog]")
+{
+  const std::string test = GENERATE(
+    "case (a) b: b[*4097]; default: d; endcase",
+    "case (a) b: b; default: d[*4097]; endcase",
+    "case (a) b: b[*3000]; default: d[*3000]; endcase",
+    "case (a) b: b; default: d[*0:1] ##[1:2] b; endcase",
+    "d |-> (not strong(a ##1 b))");
+  temporary_filet file{"case-limits", ".sv"};
+  const auto path = file();
+  std::ofstream(path) << "module main(input bit clk,a,b,d);\n"
+                      << "restrict property (@(posedge clk) " << test
+                      << "); endmodule\n";
+  const char *argv[] = {"ebmc", "--frontend", "slang", path.c_str()};
+  CAPTURE(test);
+  cmdlinet cmdline;
+  REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+  null_message_handlert messages;
+  auto model = slang_elaborate(cmdline, messages);
+  REQUIRE(model.has_value());
+  const auto &guard =
+    model->symbol_table.lookup_ref("Verilog::$root.main..1").type;
+  CHECK(guard.get_bool("#slang_assumption"));
+  CHECK(
+    guard.get("#slang_unsupported") ==
+    (test[0] == 'd' ? "nested assertion strength under negation"
+     : test.find("##") != std::string::npos
+       ? "empty sequence in ranged delay"
+       : "repetition expansion exceeds 4096 terms"));
+}
+
+TEST_CASE(
+  "Unelaborated assertions cannot expose an unsafe retry",
+  "[ebmc][verilog]")
+{
+  const std::string body = GENERATE(
+    "a ##[1:2] b #-# d",
+    "a ##[1:2] b #=# d",
+    "always[0:4096] b",
+    "nexttime[4096] b",
+    "always[0:89] (nexttime b)",
+    "always[0:89] (case (a) b: d; endcase)",
+    "(always[0:64] b) iff a",
+    "reject_on(stop) delayed()",
+    "sync_accept_on(stop) delayed",
+    "safe");
+  const bool safe = body == "safe";
+  const bool named = body.find("delayed") != std::string::npos;
+  for(bool truncated : {false, true})
+  {
+    if(named && truncated)
+      continue; // Named declarations already stop incomplete generation.
+    temporary_filet file{"unbound-temporal", ".sv"};
+    const auto path = file();
+    std::ofstream src(path);
+    if(!truncated)
+      src << "typedef bit unused_t;\n";
+    src << "module main(input bit clk, a, b, d, stop);\n";
+    if(truncated)
+      src << "for(genvar i=0;i<131073;++i) begin : g if(i==131072) begin : "
+             "last\n";
+    else
+      src << "if(0) begin : inactive\n";
+    src << "leaf u(clk,a,b,d,stop); end\n"
+        << (truncated ? "end\n" : "")
+        << "endmodule\nmodule leaf(input bit clk, a, b, d, stop);\n";
+    if(named)
+      src << "property delayed; if(a) nexttime b else nexttime[4] d; "
+             "endproperty\n";
+    if(safe)
+      src << "assert property (@(posedge clk) accept_on(stop) a);\n"
+             "assert property (@(posedge clk) if(a) b else d);\n";
+    else
+      src << "assert property (@(posedge clk) " << body << ");\n";
+    src << "endmodule\n";
+    src.close();
+    const char *argv[] = {
+      "ebmc", "--top", "main", "--frontend", "slang", path.c_str()};
+    cmdlinet cmdline;
+    CAPTURE(body, truncated);
+    REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):"));
+    std::ostringstream output;
+    stream_message_handlert messages{output};
+    try
+    {
+      auto model = slang_elaborate(cmdline, messages);
+      REQUIRE(safe);
+      CHECK_FALSE(model.has_value());
+      CHECK(
+        output.str().find(
+          truncated ? "MaxGenerateStepsExceeded"
+                    : "compilation-unit typedef") != std::string::npos);
+    }
+    catch(const ebmc_errort &error)
+    {
+      CAPTURE(error.what());
+      REQUIRE_FALSE(safe);
+      CHECK(error.exit_code() == 2);
+      CHECK(
+        error.what().find("unverified temporal property on retry") !=
+        std::string::npos);
+    }
+  }
+}
+
+TEST_CASE("Property cases number calls in source order", "[ebmc][verilog]")
+{
+  temporary_filet file{"case-order", ".sv"};
+  const auto path = file();
+  std::ofstream(path) << R"(
+module main(input bit clk,sel,key,d);
+  property capA; bit x; (1,x=d) |=> x; endproperty
+  property capB; bit y; (1,y=!d) |=> y; endproperty
+  property plain; d; endproperty
+  p: assert property (@(posedge clk) case(sel) default: capA; key: capB; endcase);
+  q: assert property (@(posedge clk) case(sel) default: plain; key: capB; endcase);
+endmodule
+)";
+  const char *argv[] = {"ebmc", "--frontend", "slang-strict", path.c_str()};
+  cmdlinet cmdline;
+  REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+  null_message_handlert messages;
+  const auto model = slang_elaborate(cmdline, messages);
+  REQUIRE(model.has_value());
+  std::vector<std::string> ids;
+  const auto visit = [&](auto &&self, const exprt &e) -> void
+  {
+    if(e.id() == ID_sva_local)
+      ids.push_back(id2string(e.get(ID_identifier)));
+    for(const auto &op : e.operands())
+      self(self, op);
+  };
+  visit(visit, model->symbol_table.lookup_ref("Verilog::main").value);
+  const std::string a = "Verilog::$root.main.capA.x::1";
+  const std::string b = "Verilog::$root.main.capB.y::";
+  const std::vector<std::string> expected = {
+    a, a, b + "2", b + "2", b + "4", b + "4"};
+  CHECK(ids == expected);
+}
+
 TEST_CASE("Unsafe delay bounds never reach synthesis", "[ebmc][verilog]")
 {
   const std::string bound =
