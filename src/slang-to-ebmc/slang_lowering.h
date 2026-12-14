@@ -46,6 +46,12 @@ class loweringt
   messaget message;
   const bool strict;
   const Scope *flat_scope = nullptr;
+  struct clock_domaint
+  {
+    const Symbol *signal = nullptr;
+    bool mixed = false;
+  };
+  std::map<irep_idt, clock_domaint> process_clocks;
   std::map<std::filesystem::path, std::string> input_paths;
   const irep_idt root = verilog_module_symbol(verilog_root_module_name());
   std::map<const Symbol *, irep_idt> identifiers;
@@ -67,6 +73,11 @@ class loweringt
     const syntax::SyntaxNode *last_declaration = nullptr;
     verilog_module_exprt items;
     const Symbol *clock = nullptr;
+    std::map<const Expression *, lowering_gapt> invalid_defaults;
+    const Symbol *process_clock = nullptr;
+    bool sampling = false;
+    bool top = false;
+    bool generate_region = false;
     const Expression *compound_lhs = nullptr;
     const SubroutineSymbol *subroutine = nullptr;
     std::set<const Symbol *> unwritten_locals;
@@ -99,6 +110,7 @@ class loweringt
     const;
   std::string spelling(const Expression &expr) const;
   exprt expression(const Expression &e, bool as_lvalue = false) const;
+  verilog_function_callt sampled_call(const CallExpression &) const;
   static bool same_layout(const typet &, const typet &);
   std::optional<irep_idt>
   aggregate_kind(const Expression &, const exprt &) const;
@@ -137,6 +149,10 @@ class loweringt
   verilog_statementt
   statement(const Statement &s, bool interface_scope = false);
   const SignalEventControl &posedge(const TimingControl &timing);
+  static const Symbol *process_edge(const TimingControl &timing);
+  const Symbol *clocking_block(const ClockingBlockSymbol &, bool implicit);
+  const Symbol *assertion_clock(const TimingControl &timing);
+  exprt disable_condition(const Expression &);
   exprt event_term(const TimingControl &timing) const;
   exprt legacy_event(const TimingControl &timing) const;
   void process(const ProceduralBlockSymbol &p);

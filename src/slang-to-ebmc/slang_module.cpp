@@ -242,7 +242,11 @@ void loweringt::declare(
         break;
       init = &conversion.operand();
     }
-    if(init && init->kind == ExpressionKind::IntegerLiteral && init->syntax)
+    // Converting an integer parameter back from its four-state type
+    // rebuilds the native constant without its token spelling.
+    if(
+      init && init->kind == ExpressionKind::IntegerLiteral && init->syntax &&
+      result.type.get(ID_C_verilog_type) != ID_integer)
       result.value.set("#verilog_value", spelling(*init));
     else if(init && init->kind == ExpressionKind::Call)
       constant_call_spelling(init->as<CallExpression>(), result.value);
@@ -446,6 +450,7 @@ void loweringt::select_module(const InstanceSymbol &instance)
   current.prefix = instance_name(instance) + ".";
   current.instance_prefix_length = current.prefix.size();
   current.module = module_name(instance);
+  current.top = instance.isTopLevel();
   current.scope = &instance.body;
   current.lexical_prefix = std::string(instance.getDefinition().name) + ".";
   const auto *source = instance.getDefinition().getSyntax();
@@ -867,6 +872,7 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     if(next)
       items.swap(outer);
     region = next;
+    current.generate_region = next != nullptr;
     current.last_declaration = nullptr;
     groups.clear();
   };
@@ -875,8 +881,61 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     for(const auto &entry : scope.membersOfType<TransparentMemberSymbol>())
       if(const auto *member = entry.wrapped.as_if<EnumValueSymbol>())
         declare_enum(member->getType().getCanonicalType().as<EnumType>());
+  // Slang binds a default disable to its scope without retaining a
+  // member. Insert the declaration at its source position exactly once.
+  auto *pending = declarations ? nullptr : compilation.getDefaultDisable(scope);
+  const auto *parent = scope.asSymbol().getParentScope();
+  if(pending && parent && compilation.getDefaultDisable(*parent) == pending)
+    pending = nullptr;
+  // Validate before the first property, even for a trailing declaration.
+  // A failed default affects only concurrent checks without an override.
+  std::optional<exprt> condition;
+  if(pending)
+  {
+    try
+    {
+      const syntax::SyntaxNode *node =
+        pending->unwrapImplicitConversions().syntax;
+      while(node && node->kind != syntax::SyntaxKind::DefaultDisableDeclaration)
+        node = node->parent;
+      if(
+        !node || !node->parent ||
+        node->parent->kind == syntax::SyntaxKind::GenerateRegion ||
+        !node->as<syntax::DefaultDisableDeclarationSyntax>().attributes.empty())
+        gap(
+          pending->sourceRange.start(),
+          "unsupported default disable declaration");
+      condition = disable_condition(*pending);
+    }
+    catch(const lowering_gapt &error)
+    {
+      if(strict)
+        throw;
+      current.invalid_defaults.emplace(pending, error);
+      pending = nullptr;
+    }
+  }
+  const auto emit_default = [&]()
+  {
+    verilog_default_disablet item;
+    item.add_source_location() =
+      location(sources, pending->sourceRange.start());
+    item.add_to_operands(std::move(*condition));
+    current.items.module_items().push_back(std::move(item));
+    current.last_declaration = nullptr;
+    pending = nullptr;
+  };
   for(const auto &s : scope.members())
   {
+    if(
+      pending && s.location &&
+      sources
+        .isBeforeInCompilationUnit(pending->sourceRange.start(), s.location)
+        .value_or(false))
+    {
+      change_region(nullptr);
+      emit_default();
+    }
     if(!declarations && scope.asSymbol().kind == SymbolKind::InstanceBody)
     {
       const auto *node = s.getSyntax();
@@ -951,6 +1010,31 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     {
       if(const auto *child = s.as_if<InstanceSymbol>())
         declarations->children.push_back(child);
+      else if(const auto *p = s.as_if<ProceduralBlockSymbol>())
+      {
+        if(
+          !p->isFromAssertion &&
+          (p->procedureKind == ProceduralBlockKind::AlwaysFF ||
+           p->procedureKind == ProceduralBlockKind::Always))
+        {
+          const auto *stmt = p->getBody().as_if<TimedStatement>();
+          if(stmt)
+          {
+            const auto *event = stmt->timing.as_if<SignalEventControl>();
+            if(
+              (event && event->edge != EdgeKind::None) ||
+              stmt->timing.kind == TimingControlKind::EventList)
+            {
+              auto &domain = process_clocks[current.module];
+              const auto *signal = process_edge(stmt->timing);
+              if(!signal || (domain.signal && domain.signal != signal))
+                domain.mixed = true;
+              else
+                domain.signal = signal;
+            }
+          }
+        }
+      }
       else if(const auto *sub = s.as_if<SubroutineSymbol>())
         declare_subroutine(*sub);
       else if(s.kind == SymbolKind::Genvar)
@@ -966,6 +1050,24 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     }
     switch(s.kind)
     {
+    case SymbolKind::ClockingBlock:
+    {
+      const auto &block = s.as<ClockingBlockSymbol>();
+      const auto *decl =
+        s.getSyntax()
+          ? s.getSyntax()->as_if<syntax::ClockingDeclarationSyntax>()
+          : nullptr;
+      // Data members may contribute RTL. An empty block only provides
+      // timing, so relaxed mode validates the event at each property use.
+      if(!decl || !decl->items.empty())
+        gap(s.location, "unsupported clocking block");
+      if(strict)
+        clocking_block(block, false);
+      auto &item =
+        current.items.module_items().emplace_back(ID_verilog_clocking);
+      item.add_source_location() = location(sources, s.location);
+      break;
+    }
     case SymbolKind::Subroutine:
       subroutine_item(s.as<SubroutineSymbol>());
       break;
@@ -1018,6 +1120,8 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     }
   }
   change_region(nullptr);
+  if(pending)
+    emit_default();
 }
 
 void loweringt::lower_module(const InstanceSymbol &instance, module_typet mt)
@@ -1026,7 +1130,6 @@ void loweringt::lower_module(const InstanceSymbol &instance, module_typet mt)
   if(current.module_source)
     nonansi_port_declarations(*current.module_source);
   members(instance.body, nullptr);
-
   const auto module = module_name(instance);
   const irep_idt name = std::string(instance.getDefinition().name);
   symbolt module_symbol{module, std::move(mt), ID_Verilog};

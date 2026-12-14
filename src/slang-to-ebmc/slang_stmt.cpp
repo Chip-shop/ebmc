@@ -1,5 +1,6 @@
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
+#include <slang/util/ScopeGuard.h>
 #include <verilog/aval_bval_encoding.h>
 #include <verilog/sva_expr.h>
 
@@ -530,19 +531,103 @@ exprt loweringt::legacy_event(const TimingControl &timing) const
   return node(ID_verilog_event, bool_typet{}, std::move(terms));
 }
 
+const Symbol *loweringt::process_edge(const TimingControl &timing)
+{
+  const auto *event = timing.as_if<SignalEventControl>();
+  if(
+    event && event->edge == EdgeKind::PosEdge && !event->iffCondition &&
+    event->expr.kind == ExpressionKind::NamedValue &&
+    event->expr.type->getBitWidth() == 1)
+    return event->expr.getSymbolReference();
+  return nullptr;
+}
+
+const Symbol *
+loweringt::clocking_block(const ClockingBlockSymbol &block, bool implicit)
+{
+  const auto *node = block.getSyntax();
+  const auto *decl =
+    node ? node->as_if<syntax::ClockingDeclarationSyntax>() : nullptr;
+  if(
+    !flat_scope || !decl || !decl->items.empty() ||
+    decl->globalOrDefault.kind == parsing::TokenKind::GlobalKeyword ||
+    !decl->parent ||
+    decl->parent->kind != syntax::SyntaxKind::ModuleDeclaration ||
+    block.getParentScope() != flat_scope)
+    gap(block.location, "unsupported clocking block");
+  if(
+    (implicit ||
+     (strict && compilation.getDefaultClocking(*flat_scope) == &block)) &&
+    decl->globalOrDefault.kind != parsing::TokenKind::DefaultKeyword)
+    gap(block.location, "default clocking reference");
+  return posedge(block.getEvent()).expr.getSymbolReference();
+}
+
+const Symbol *loweringt::assertion_clock(const TimingControl &timing)
+{
+  if(const auto *event = timing.as_if<SignalEventControl>();
+     event && event->edge == EdgeKind::None && !event->iffCondition)
+  {
+    const auto *ref = event->expr.getSymbolReference();
+    if(ref && ref->kind == SymbolKind::ClockingBlock)
+      return clocking_block(ref->as<ClockingBlockSymbol>(), false);
+  }
+  return posedge(timing).expr.getSymbolReference();
+}
+
+exprt loweringt::disable_condition(const Expression &e)
+{
+  // The RTL builder evaluates disable and the property in the same state.
+  // A register written in the NBA region can change before disable is tested.
+  e.visit(makeVisitor(
+    [&](auto &, const NamedValueExpression &ref)
+    {
+      if(ref.symbol.kind == SymbolKind::Parameter)
+        return;
+      auto it = identifiers.find(&ref.symbol);
+      if(
+        !current.top || it == identifiers.end() ||
+        !symbols.lookup_ref(it->second).is_input ||
+        symbols.lookup_ref(it->second).is_output)
+        gap(ref.sourceRange.start(), "state-dependent disable iff");
+    },
+    [&](auto &, const HierarchicalValueExpression &ref)
+    { gap(ref.sourceRange.start(), "hierarchical disable iff"); },
+    [&](auto &visitor, const CallExpression &expr)
+    {
+      if(!expr.isSystemCall())
+        gap(expr.sourceRange.start(), "call in disable iff");
+      visitor.visitDefault(expr);
+    }));
+  return boolean(expression(e));
+}
+
 exprt loweringt::property_condition(
   const ConcurrentAssertionStatement &a,
   bool module_level)
 {
   const auto at = a.sourceRange.start();
-  if(compilation.getDefaultDisable(*current.scope))
-    gap(at, "default disable iff");
-  if(compilation.getDefaultClocking(*current.scope))
-    gap(at, "default clocking");
   const auto *timing = a.propertySpec.as_if<ClockingAssertionExpr>();
-  const auto &body = timing ? timing->expr : a.propertySpec;
+  const auto &spec = timing ? timing->expr : a.propertySpec;
+  const auto *disable = spec.as_if<DisableIffAssertionExpr>();
+  const auto *fallback = compilation.getDefaultDisable(*current.scope);
+  // Per-instance clock symbols cannot prove that a child's registers
+  // advance on the event that controls a disabled property.
+  if(!flat_scope && !process_clocks.empty() && (disable || fallback))
+    gap(at, "disable iff across instance clocks");
+  if(fallback && !disable)
+  {
+    auto rejected = current.invalid_defaults.find(fallback);
+    if(rejected != current.invalid_defaults.end())
+      throw rejected->second;
+  }
+  const auto &body = disable ? disable->expr : spec;
   const auto kind = a.assertionKind;
-  const bool flat = module_level && timing && current.scope == flat_scope;
+  const auto *event =
+    timing ? timing->clocking.as_if<SignalEventControl>() : nullptr;
+  const bool named_clock = event && event->edge == EdgeKind::None;
+  const bool flat = module_level && timing && !named_clock &&
+                    current.scope == flat_scope && !disable && !fallback;
   // A procedural guard becomes an implication in the RTL builder. A
   // disabled check would therefore satisfy a cover without a match.
   if(
@@ -550,12 +635,32 @@ exprt loweringt::property_condition(
     (kind == AssertionKind::CoverProperty && !flat))
     gap(at, "property " + std::string(toString(kind)));
 
-  const Symbol *clock = nullptr;
+  bool check_domain = named_clock || disable || fallback;
+  const Symbol *clock = current.process_clock;
   if(timing)
   {
     if(!module_level)
       gap(at, "procedural clocking event");
-    clock = posedge(timing->clocking).expr.getSymbolReference();
+    clock = assertion_clock(timing->clocking);
+  }
+  else if(!clock)
+  {
+    if(const auto *block = compilation.getDefaultClocking(*current.scope))
+    {
+      clock = clocking_block(block->as<ClockingBlockSymbol>(), true);
+      check_domain = true;
+    }
+  }
+  if(
+    fallback && !disable &&
+    (current.scope->asSymbol().kind == SymbolKind::GenerateBlock ||
+     current.generate_region))
+  {
+    auto parent = current.scope->asSymbol().getParentScope();
+    if(
+      current.generate_region ||
+      (parent && compilation.getDefaultDisable(*parent) == fallback))
+      gap(at, "inherited generate disable iff");
   }
   const auto *simple = body.as_if<SimpleAssertionExpr>();
   // Support just the Boolean dual of a cover, not general sequence strength.
@@ -570,12 +675,36 @@ exprt loweringt::property_condition(
   }
   if(!simple || simple->repetition)
     gap(at, "property " + std::string(toString(kind)));
+  simple->expr.visit(makeVisitor(
+    [&](auto &visitor, const CallExpression &call)
+    {
+      if(call.isSystemCall())
+      {
+        if(negation || kind == AssertionKind::CoverProperty)
+          gap(at, "sampled cover or dual");
+        check_domain = true;
+      }
+      visitor.visitDefault(call);
+    }));
+  if(check_domain)
+  {
+    auto domain = process_clocks.find(current.module);
+    if(
+      domain != process_clocks.end() &&
+      (domain->second.mixed || (clock && domain->second.signal != clock)))
+      gap(at, "conflicting sampling event");
+  }
+  current.sampling = clock != nullptr;
+  const ScopeGuard restore([&] { current.sampling = false; });
   auto result = boolean(expression(simple->expr));
+  if(disable)
+    result = sva_disable_iff_exprt{
+      disable_condition(disable->condition), std::move(result)};
   if(negation)
     result = sva_not_exprt{sva_strong_exprt{
       ID_sva_strong,
       sva_boolean_exprt{std::move(result), verilog_sva_sequence_typet{}}}};
-  if(clock)
+  if(clock && !current.process_clock)
     current.clock = clock;
   return result;
 }
@@ -721,10 +850,16 @@ void loweringt::process(const ProceduralBlockSymbol &p)
       guard = node(ID_verilog_event, bool_typet{}, {std::move(edge)});
     }
     else
+    {
+      current.process_clock = process_edge(timed->timing);
       guard = legacy_event(timed->timing);
+    }
+    if(ff)
+      current.process_clock = current.clock;
     verilog_statementt event_guard{ID_event_guard};
     event_guard.operands() = {std::move(guard), statement(timed->stmt, true)};
     item.operands().push_back(std::move(event_guard));
+    current.process_clock = nullptr;
   }
   else
     item.operands().push_back(statement(*body, true));
