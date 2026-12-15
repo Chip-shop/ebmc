@@ -152,6 +152,29 @@ bool is_property(const AssertionExpr &a)
 }
 } // namespace
 
+const SimpleAssertionExpr *state_predicate(const AssertionExpr &body)
+{
+  auto *s = body.as_if<SimpleAssertionExpr>();
+  if(!s || s->repetition)
+    return nullptr;
+  bool pure = true;
+  s->expr.visit(makeVisitor(
+    [&](auto &, const CallExpression &) { pure = false; },
+    [&](auto &, const AssertionInstanceExpression &) { pure = false; }));
+  return pure ? s : nullptr;
+}
+
+bool declared_disable(const AssertionExpr &body)
+{
+  auto *s = body.as_if<SimpleAssertionExpr>();
+  auto *call = s ? s->expr.as_if<AssertionInstanceExpression>() : nullptr;
+  if(!call || !call->localVars.empty())
+    return false;
+  auto *clock = call->body.as_if<ClockingAssertionExpr>();
+  return (clock ? clock->expr : call->body).as_if<DisableIffAssertionExpr>() !=
+         nullptr;
+}
+
 // A negated timed implication is rewritten as followed-by. Iff uses each
 // arm in both polarities, while not and an implies antecedent invert it.
 const char *temporal_hazard(const AssertionExpr &a, bool disabled, bool cover)
@@ -291,7 +314,8 @@ void temporal_retryt::bind(
       if(
         auto *reason = temporal_hazard(
           dis ? dis->expr : body,
-          dis || (scope && compilation.getDefaultDisable(*scope)),
+          dis || (scope && compilation.getDefaultDisable(*scope) &&
+                  !declared_disable(body)),
           cover))
         throw ebmc_errort{}.with_exit_code(2).with_location(
           location(sources, s.sourceRange.start()))

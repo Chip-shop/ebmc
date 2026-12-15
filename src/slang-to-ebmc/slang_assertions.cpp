@@ -423,6 +423,7 @@ exprt loweringt::declaration_body(const syntax::SyntaxNode &n) const
     auto tok = s->operatorToken.rawText();
     auto id = tok == "!"    ? ID_not
               : tok == "~"  ? ID_bitnot
+              : tok == "-"  ? ID_unary_minus
               : tok == "++" ? ID_preincrement
               : tok == "--" ? ID_predecrement
                             : ID_nil;
@@ -457,6 +458,8 @@ exprt loweringt::declaration_body(const syntax::SyntaxNode &n) const
                     : text == "+"  ? ID_plus
                     : text == "-"  ? ID_minus
                     : text == "^"  ? ID_bitxor
+                    : text == "|"  ? ID_bitor
+                    : text == "&"  ? ID_bitand
                     : text == "<"  ? ID_lt
                     : text == ">"  ? ID_gt
                     : text == ">=" ? ID_ge
@@ -595,11 +598,18 @@ void loweringt::named_declaration(const Symbol &symbol)
     if(prop)
     {
       const auto &s = syntax->as<syntax::PropertyDeclarationSyntax>();
-      if(s.propertySpec->disable)
-        gap(symbol.location, "property declaration disable");
       assertion_declarations(symbol, s.variables, declaration);
       declaration.type() = verilog_sva_named_property_typet{};
-      declaration.cond() = declaration_body(*s.propertySpec->expr);
+      auto body = declaration_body(*s.propertySpec->expr);
+      if(auto *d = s.propertySpec->disable)
+      {
+        exprt guard{ID_sva_disable_iff};
+        guard.add_source_location() =
+          location(sources, d->sourceRange().start());
+        guard.add_to_operands(declaration_body(*d->expr), std::move(body));
+        body = std::move(guard);
+      }
+      declaration.cond() = std::move(body);
     }
     else
     {
@@ -723,9 +733,7 @@ exprt loweringt::named_call(
     gap(at, "property in sequence position");
   const auto *clock = call.body.as_if<ClockingAssertionExpr>();
   const auto &body = clock ? clock->expr : call.body;
-  if(
-    (clock || !body.as_if<SimpleAssertionExpr>()) &&
-    (!current.sampling || !flat_scope))
+  if((clock || !body.as_if<SimpleAssertionExpr>()) && !current.sampling)
     gap(at, "unverified named assertion clock");
   sva_sequence_property_instance_exprt instance{
     entry.symbol_expr(),
@@ -733,7 +741,13 @@ exprt loweringt::named_call(
     to_verilog_sequence_property_declaration_base(entry.value)};
   instance.type() = is_sequence ? typet{verilog_sva_sequence_typet{}}
                                 : typet{verilog_sva_property_typet{}};
-  instance.declaration().cond() = assertion_expr(body, kind, is_sequence);
+  // The declared disable belongs to the instance. Keep it inside the
+  // expanded body so it takes precedence over a module default.
+  if(auto *d = body.as_if<DisableIffAssertionExpr>())
+    instance.declaration().cond() = sva_disable_iff_exprt{
+      disable_condition(d->condition), assertion_expr(d->expr, kind, false)};
+  else
+    instance.declaration().cond() = assertion_expr(body, kind, is_sequence);
   exprt initializers{ID_arguments};
   for(const auto *var : call.localVars)
   {
