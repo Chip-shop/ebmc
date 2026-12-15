@@ -2,6 +2,7 @@
 
 #include <ebmc/ebmc_error.h>
 #include <slang/analysis/AnalysisManager.h>
+#include <slang/diagnostics/AnalysisDiags.h>
 #include <slang/diagnostics/DeclarationsDiags.h>
 #include <slang/diagnostics/ParserDiags.h>
 #include <slang/diagnostics/TextDiagnosticClient.h>
@@ -36,6 +37,54 @@ source_locationt location(const SourceManager &sources, SourceLocation loc)
 } // namespace slang_to_ebmc
 
 using namespace slang_to_ebmc;
+
+// On a combinational design EBMC can check an invariant in every state
+// without a sampling event. Match only the missing clock of its Boolean
+// operand, never a general temporal property or a sampled function.
+static bool clockless_invariant(const Diagnostic &d, Compilation &compilation)
+{
+  if(d.code != diag::AssertionNoClock || !d.symbol || d.ranges.size() != 1)
+    return false;
+  auto *process = d.symbol->as_if<ProceduralBlockSymbol>();
+  if(!process || !process->isFromAssertion)
+    return false;
+  const auto tops = compilation.getRoot().topInstances;
+  if(tops.size() != 1 || process->getParentScope() != &tops.front()->body)
+    return false;
+  const auto &scope = tops.front()->body;
+  if(
+    compilation.getDefaultDisable(scope) ||
+    compilation.getDefaultClocking(scope))
+    return false;
+  for(const auto &member : scope.members())
+  {
+    if(
+      member.kind == SymbolKind::Instance ||
+      member.kind == SymbolKind::InstanceArray ||
+      member.kind == SymbolKind::ClockingBlock ||
+      member.kind == SymbolKind::GenerateBlock ||
+      member.kind == SymbolKind::GenerateBlockArray)
+      return false;
+    if(auto *p = member.as_if<ProceduralBlockSymbol>())
+    {
+      auto *other = module_assertion(*p);
+      if(!other || other->propertySpec.as_if<ClockingAssertionExpr>())
+        return false;
+    }
+  }
+  auto *stmt = module_assertion(*process);
+  if(
+    !stmt || stmt->ifFalse ||
+    (stmt->ifTrue && stmt->ifTrue->kind != StatementKind::Empty) ||
+    (stmt->assertionKind != AssertionKind::Assert &&
+     stmt->assertionKind != AssertionKind::Assume))
+    return false;
+  auto *u = stmt->propertySpec.as_if<UnaryAssertionExpr>();
+  if(!u || u->op != UnaryAssertionOperator::Always || u->range)
+    return false;
+  auto *s = state_predicate(u->expr);
+  return s && s->syntax && s->syntax->sourceRange() == d.ranges.front();
+}
 
 std::optional<verilog_elaborationt>
 slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
@@ -169,8 +218,15 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
       << "slang frontend: incomplete diagnostic collection";
   if(driver.diagEngine.getNumErrors() == 0)
   {
-    auto analysis = driver.runAnalysis(*compilation);
-    driver.diagEngine.issue(analysis->getDiagnostics());
+    // Driver::runAnalysis issues diagnostics before returning them.
+    analysis::AnalysisManager analysis(
+      driver.getAnalysisOptions(), driver.threadPool);
+    compilation->freeze();
+    analysis.analyze(*compilation);
+    compilation->unfreeze();
+    for(const auto &diag : analysis.getDiagnostics())
+      if(!clockless_invariant(diag, *compilation))
+        driver.diagEngine.issue(diag);
   }
   const auto diagnostics = driver.textDiagClient->getString();
   if(driver.diagEngine.getNumErrors() != 0)

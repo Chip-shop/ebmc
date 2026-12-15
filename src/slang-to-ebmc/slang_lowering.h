@@ -39,6 +39,10 @@ enum class assertion_checkt
   incomplete,
   retry
 };
+const ConcurrentAssertionStatement *
+module_assertion(const ProceduralBlockSymbol &);
+const SimpleAssertionExpr *state_predicate(const AssertionExpr &);
+bool declared_disable(const AssertionExpr &);
 const char *temporal_hazard(const AssertionExpr &, bool disabled, bool cover);
 struct temporal_retryt
 {
@@ -75,6 +79,8 @@ class loweringt
     bool mixed = false;
   };
   std::map<irep_idt, clock_domaint> process_clocks;
+  std::map<const Symbol *, const Symbol *> input_origins;
+  std::set<const Symbol *> assertion_clocks;
   std::map<std::filesystem::path, std::string> input_paths;
   const irep_idt root = verilog_module_symbol(verilog_root_module_name());
   std::map<const Symbol *, irep_idt> identifiers;
@@ -205,7 +211,8 @@ class loweringt
   static const Symbol *process_edge(const TimingControl &timing);
   const Symbol *clocking_block(const ClockingBlockSymbol &, bool implicit);
   const Symbol *assertion_clock(const TimingControl &timing);
-  exprt disable_condition(const Expression &) const;
+  bool shared_clock(const Symbol *) const;
+  exprt disable_condition(const Expression &, bool bound_input = false) const;
   std::vector<CaseAssertionExpr::ItemGroup>
   ordered_case(const CaseAssertionExpr &, SourceLocation) const;
   std::optional<exprt>

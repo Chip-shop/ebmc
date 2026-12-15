@@ -501,6 +501,24 @@ void loweringt::declare_modules(
       !port->internalSymbol->getDeclaredType())
       gap(p->location, "port " + std::string(p->name));
     declare(port->internalSymbol->as<ValueSymbol>(), port, mt);
+    // Follow only direct scalar input connections. Derived signals and
+    // width changes cannot establish a common sampling edge.
+    const auto *input = port->internalSymbol;
+    if(
+      port->direction == ArgumentDirection::In &&
+      port->getType().getBitWidth() == 1)
+    {
+      if(instance.isTopLevel())
+        input_origins.emplace(input, input);
+      else if(const auto *binding = instance.getPortConnection(*port))
+        if(const auto *actual = binding->getExpression())
+          if(
+            const auto *ref =
+              actual->unwrapImplicitConversions().as_if<NamedValueExpression>())
+            if(auto origin = input_origins.find(&ref->symbol);
+               origin != input_origins.end())
+              input_origins.emplace(input, origin->second);
+    }
   }
   declaration_passt declarations{mt, {}};
   members(instance.body, &declarations);
@@ -1012,10 +1030,15 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
         declarations->children.push_back(child);
       else if(const auto *p = s.as_if<ProceduralBlockSymbol>())
       {
-        if(
-          !p->isFromAssertion &&
-          (p->procedureKind == ProceduralBlockKind::AlwaysFF ||
-           p->procedureKind == ProceduralBlockKind::Always))
+        if(p->isFromAssertion)
+        {
+          if(auto *a = module_assertion(*p))
+            if(auto *c = a->propertySpec.as_if<ClockingAssertionExpr>())
+              assertion_clocks.insert(process_edge(c->clocking));
+        }
+        else if(
+          p->procedureKind == ProceduralBlockKind::AlwaysFF ||
+          p->procedureKind == ProceduralBlockKind::Always)
         {
           const auto *stmt = p->getBody().as_if<TimedStatement>();
           if(stmt)

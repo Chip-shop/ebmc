@@ -10,6 +10,8 @@
 
 #include "slang_lowering.h"
 
+#include <algorithm>
+
 namespace slang_to_ebmc
 {
 symbolt loweringt::new_property(
@@ -586,7 +588,33 @@ const Symbol *loweringt::assertion_clock(const TimingControl &timing)
   return posedge(timing).expr.getSymbolReference();
 }
 
-exprt loweringt::disable_condition(const Expression &e) const
+const ConcurrentAssertionStatement *
+module_assertion(const ProceduralBlockSymbol &p)
+{
+  if(!p.isFromAssertion)
+    return nullptr;
+  const auto &body = p.getBody();
+  const auto *block = body.as_if<BlockStatement>();
+  return (block ? block->body : body).as_if<ConcurrentAssertionStatement>();
+}
+
+bool loweringt::shared_clock(const Symbol *clock) const
+{
+  auto source = input_origins.find(clock);
+  if(source == input_origins.end())
+    return false;
+  const auto matches = [&](const Symbol *signal)
+  {
+    auto edge = input_origins.find(signal);
+    return edge != input_origins.end() && edge->second == source->second;
+  };
+  for(const auto &[module, domain] : process_clocks)
+    if(domain.mixed || !matches(domain.signal))
+      return false;
+  return std::all_of(assertion_clocks.begin(), assertion_clocks.end(), matches);
+}
+
+exprt loweringt::disable_condition(const Expression &e, bool bound_input) const
 {
   // The RTL builder evaluates disable and the property in the same state.
   // A register written in the NBA region can change before disable is tested.
@@ -597,8 +625,9 @@ exprt loweringt::disable_condition(const Expression &e) const
         return;
       auto it = identifiers.find(&ref.symbol);
       if(
-        !current.top || it == identifiers.end() ||
-        !symbols.lookup_ref(it->second).is_input ||
+        (!current.top && !bound_input) ||
+        (bound_input && !input_origins.count(&ref.symbol)) ||
+        it == identifiers.end() || !symbols.lookup_ref(it->second).is_input ||
         symbols.lookup_ref(it->second).is_output)
         gap(ref.sourceRange.start(), "state-dependent disable iff");
     },
@@ -1031,11 +1060,8 @@ exprt loweringt::property_condition(
   const auto &spec = timing ? timing->expr : a.propertySpec;
   const auto *disable = spec.as_if<DisableIffAssertionExpr>();
   const auto *fallback = compilation.getDefaultDisable(*current.scope);
-  // Per-instance clock symbols cannot prove that a child's registers
-  // advance on the event that controls a disabled property.
-  if(!flat_scope && !process_clocks.empty() && (disable || fallback))
-    gap(at, "disable iff across instance clocks");
-  if(fallback && !disable)
+  const bool inherited = fallback && !disable && !declared_disable(spec);
+  if(inherited)
   {
     auto rejected = current.invalid_defaults.find(fallback);
     if(rejected != current.invalid_defaults.end())
@@ -1082,6 +1108,14 @@ exprt loweringt::property_condition(
       (parent && compilation.getDefaultDisable(*parent) == fallback))
       gap(at, "inherited generate disable iff");
   }
+  const bool bound_input = !flat_scope && module_level && disable && timing &&
+                           !fallback && state_predicate(body) &&
+                           shared_clock(clock);
+  if(
+    !flat_scope && !process_clocks.empty() && (disable || fallback) &&
+    !bound_input)
+    gap(at, "disable iff across instance clocks");
+
   const auto *simple = body.as_if<SimpleAssertionExpr>();
   // Only the established flat Boolean cover twin uses this special path.
   bool dual = false;
@@ -1100,8 +1134,30 @@ exprt loweringt::property_condition(
   }
   if(!simple || simple->repetition)
   {
-    if(kind == AssertionKind::CoverProperty || !clock || !flat_scope)
+    if(kind == AssertionKind::CoverProperty)
       gap(at, "property " + std::string(toString(kind)));
+    if(!clock || !flat_scope)
+    {
+      const auto *u = body.as_if<UnaryAssertionExpr>();
+      if(
+        !module_level || !current.top || disable || fallback ||
+        (kind != AssertionKind::Assert && kind != AssertionKind::Assume) ||
+        !u || u->op != UnaryAssertionOperator::Always || u->range)
+        gap(at, "property " + std::string(toString(kind)));
+      // The generated wrapper can also carry a same-tick implication.
+      if(!state_predicate(u->expr))
+      {
+        auto *b = u->expr.as_if<BinaryAssertionExpr>();
+        if(
+          !clock || !b ||
+          b->op != BinaryAssertionOperator::OverlappedImplication ||
+          !state_predicate(b->left) || !state_predicate(b->right))
+          gap(at, "non-Boolean invariant");
+      }
+      if(
+        clock ? !shared_clock(clock) : (!flat_scope || !process_clocks.empty()))
+        gap(at, "unverified invariant clock");
+    }
     check_domain = true;
   }
   // Count the elaborated call tree before copying any declaration bodies.
@@ -1141,12 +1197,23 @@ exprt loweringt::property_condition(
       if(dual || kind == AssertionKind::CoverProperty)
         gap(at, "named cover or dual");
       check_domain = true;
-      if(const auto *timed = call.body.as_if<ClockingAssertionExpr>())
+      const auto *timed = call.body.as_if<ClockingAssertionExpr>();
+      if(timed)
       {
         const auto *signal = assertion_clock(timed->clocking);
         if(clock && clock != signal)
           gap(at, "conflicting named assertion clock");
         clock = signal;
+      }
+      if(!flat_scope && !call.body.as_if<SimpleAssertionExpr>())
+      {
+        const auto *guard =
+          (timed ? timed->expr : call.body).as_if<DisableIffAssertionExpr>();
+        if(
+          !current.top || !simple || &simple->expr != &call || !guard ||
+          !call.localVars.empty() || !state_predicate(guard->expr) ||
+          !shared_clock(clock))
+          gap(at, "unverified named assertion clock");
       }
       visitor.visitDefault(call);
     },
@@ -1164,7 +1231,7 @@ exprt loweringt::property_condition(
   body.visit(check_calls);
   if(
     auto *reason = temporal_hazard(
-      body, disable || fallback, kind == AssertionKind::CoverProperty))
+      body, disable || inherited, kind == AssertionKind::CoverProperty))
     gap(at, reason);
   if(check_domain)
   {
@@ -1180,7 +1247,7 @@ exprt loweringt::property_condition(
                      : assertion_expr(body, kind, false);
   if(disable)
     result = sva_disable_iff_exprt{
-      disable_condition(disable->condition), std::move(result)};
+      disable_condition(disable->condition, bound_input), std::move(result)};
   if(dual)
     result = sva_not_exprt{sva_strong_exprt{
       ID_sva_strong,
