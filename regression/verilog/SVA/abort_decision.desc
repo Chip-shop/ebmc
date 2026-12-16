@@ -1,0 +1,37 @@
+CORE
+abort_decision.sv
+--bound 8
+^\[main\.if_a_start\] .*: PROVED up to bound 8$
+^\[main\.if_a_at\] .*: PROVED up to bound 8$
+^\[main\.if_a_after\] .*: REFUTED$
+^\[main\.sync_if_a_after\] .*: REFUTED$
+^\[main\.case_a_after\] .*: REFUTED$
+^\[main\.disable_if_start\] .*: PROVED up to bound 8$
+^\[main\.disable_if_at\] .*: PROVED up to bound 8$
+^\[main\.disable_if_after\] .*: REFUTED$
+^\[main\.disable_always_start\] .*: PROVED up to bound 8$
+^\[main\.disable_always_at\] .*: PROVED up to bound 8$
+^\[main\.disable_always_after\] .*: REFUTED$
+^\[main\.if_r_at\] .*: REFUTED$
+^\[main\.if_r_after\] .*: PROVED up to bound 8$
+^\[main\.sync_if_r_after\] .*: PROVED up to bound 8$
+^\[main\.range_a_at\] .*: PROVED up to bound 8$
+^\[main\.range_a_after\] .*: REFUTED$
+^\[main\.disable_range_at\] .*: PROVED up to bound 8$
+^\[main\.disable_range_after\] .*: REFUTED$
+^\[main\.range_r_at\] .*: REFUTED$
+^\[main\.range_r_after\] .*: PROVED up to bound 8$
+^\[main\.vacuous_r\] .*: PROVED up to bound 8$
+^\[main\.vacuous_r_start\] .*: REFUTED$
+^\[main\.or_a_at\] .*: PROVED up to bound 8$
+^\[main\.or_a_after\] .*: REFUTED$
+^\[main\.or_r_after\] .*: PROVED up to bound 8$
+^\[main\.nested_r_after\] .*: PROVED up to bound 8$
+^\[main\.nested_r_at\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+Each abort is checked at the frame that decides its operand: before,
+at and after that frame (1800-2017 F.5).

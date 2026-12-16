@@ -1,0 +1,12 @@
+CORE
+abort_assumption.sv
+
+^\[main\.p\] .*: UNKNOWN$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+^\[main\.p\] .*: REFUTED
+--
+The heuristic engines reset the unsupported assumption to ASSUMED before
+each engine; p is never refuted without it.

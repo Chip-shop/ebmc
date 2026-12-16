@@ -1,0 +1,10 @@
+CORE
+abort_unsupported.sv
+--bound 8 --property main.early
+^\[main\.early\] .*: UNSUPPORTED: abort operand completion is not supported$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+REFUTED
+PROVED

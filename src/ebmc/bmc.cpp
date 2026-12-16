@@ -42,7 +42,9 @@ void bmc_with_assumptions(
 
   for(auto &property : properties.properties)
   {
-    if(property.is_disabled() || property.is_failure() || property.is_assumed())
+    if(
+      property.is_disabled() || property.is_failure() ||
+      property.is_assumed() || property.is_unsupported())
     {
       continue;
     }
@@ -238,6 +240,35 @@ handles(const exprt::operandst &exprs, decision_proceduret &solver)
   return result;
 }
 
+static void mark_inexact_abort(ebmc_propertiest::propertyt &property)
+{
+  if(!property.is_unsupported())
+    property.unsupported("abort operand completion is not supported");
+}
+
+/// A refutation found without an assumption that could not be added as a
+/// constraint is inconclusive, as the assumption might have prevented it.
+static void
+drop_unconstrained_refutations(ebmc_propertiest::propertiest &properties)
+{
+  if(std::none_of(
+       properties.begin(),
+       properties.end(),
+       [](const ebmc_propertiest::propertyt &p)
+       { return p.is_assumption() && (p.is_unsupported() || p.is_failure()); }))
+  {
+    return;
+  }
+
+  for(auto &property : properties)
+    if(property.is_refuted() || (property.is_exists_path() && property.is_proved()))
+    {
+      property.inconclusive();
+      // the trace may violate the assumption
+      property.witness_trace.reset();
+    }
+}
+
 static bool have_supported_property(ebmc_propertiest &properties)
 {
   bool have_supported = false;
@@ -248,10 +279,12 @@ static bool have_supported_property(ebmc_propertiest &properties)
       continue;
 
     // Is it supported by the BMC engine?
-    if(bmc_supports_property(property.normalized_expr))
-      have_supported = true;
-    else
+    if(!bmc_supports_property(property.normalized_expr))
       property.failure("property not supported by BMC engine");
+    else if(!bmc_exact_aborts(property.normalized_expr))
+      mark_inexact_abort(property);
+    else
+      have_supported = true;
   }
 
   return have_supported;
@@ -286,6 +319,12 @@ static bool convert_properties(
     if(!bmc_supports_property(property.normalized_expr))
     {
       property.failure("property not supported by BMC engine");
+      continue;
+    }
+
+    if(!bmc_exact_aborts(property.normalized_expr))
+    {
+      mark_inexact_abort(property);
       continue;
     }
 
@@ -769,7 +808,10 @@ property_checker_resultt bmc(
       properties,
       message_handler);
     if(result.has_value())
+    {
+      drop_unconstrained_refutations(result->properties);
       return std::move(*result);
+    }
   }
 
   // convert the transition system
@@ -839,5 +881,6 @@ property_checker_resultt bmc(
       message_handler);
   }
 
+  drop_unconstrained_refutations(properties.properties);
   return property_checker_resultt{std::move(properties)};
 }

@@ -249,7 +249,11 @@ void k_inductiont::operator()()
     for(auto &property : properties.properties)
     {
       if(property.is_refuted())
+      {
         property.inconclusive();
+        // the trace may violate the assumption
+        property.witness_trace.reset();
+      }
     }
   }
 }

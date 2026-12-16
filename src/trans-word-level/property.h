@@ -23,6 +23,10 @@ exprt::operandst property(
 /// Is the given property supported by word-level unwinding?
 bool bmc_supports_property(const exprt &);
 
+/// Are the abort windows of the property exact in the word-level
+/// unwinding? Each abort operand must be timed at its decision frames.
+bool bmc_exact_aborts(const exprt &);
+
 /// Can this property require a lasso at any bound, including a longer bound
 /// than the one currently being unwound?
 bool bmc_may_use_lasso(const exprt &);

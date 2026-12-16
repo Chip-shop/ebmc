@@ -109,8 +109,8 @@ exprt normalize_property_rec(exprt expr)
   return expr;
 }
 
-// Turn "disable iff" into an OR for assertions,
-// and into an AND for cover statements.
+// Turn "disable iff" into accept_on for assertions, and into reject_on
+// for cover statements: a disabled attempt neither fails nor covers.
 void rewrite_disable_iff(exprt &expr, bool cover)
 {
   expr.visit_post(
@@ -121,8 +121,10 @@ void rewrite_disable_iff(exprt &expr, bool cover)
         auto &disable_iff = to_sva_disable_iff_expr(node);
         if(cover)
         {
-          // a sva_disable_iff b --> ¬a ∧ b
-          node = and_exprt{not_exprt{disable_iff.lhs()}, disable_iff.rhs()};
+          // The disable condition is checked at every cycle until the
+          // attempt completes, not only at its start.
+          node = sva_abort_exprt{
+            ID_sva_reject_on, disable_iff.lhs(), disable_iff.rhs()};
         }
         else // assertion
         {
@@ -142,12 +144,11 @@ void rewrite_disable_iff(exprt &expr, bool cover)
         // only used in cover sequence (disable iff ...)
         PRECONDITION(cover);
         auto &disable_iff = to_sva_sequence_disable_iff_expr(node);
-        // a sva_disable_iff b --> ¬a and b
-        node = sva_and_exprt{
-          sva_boolean_exprt{
-            not_exprt{disable_iff.lhs()}, verilog_sva_sequence_typet{}},
-          disable_iff.rhs(),
-          verilog_sva_sequence_typet{}};
+        // a sva_disable_iff b --> ¬a throughout b
+        exprt throughout = sva_sequence_throughout_exprt{
+          not_exprt{disable_iff.lhs()}, disable_iff.rhs()};
+        throughout.type() = verilog_sva_sequence_typet{};
+        node = std::move(throughout);
       }
     });
 }

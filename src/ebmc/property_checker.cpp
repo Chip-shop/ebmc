@@ -42,6 +42,16 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <iostream>
 #include <limits>
 
+/// A formula written for an external solver must not silently drop a
+/// property or an assumption whose abort cannot be encoded exactly.
+static void reject_inexact_aborts(const ebmc_propertiest &properties)
+{
+  for(const auto &property : properties.properties)
+    if(!property.is_disabled() && !bmc_exact_aborts(property.normalized_expr))
+      throw ebmc_errort() << property.name
+                          << ": abort operand completion is not supported";
+}
+
 property_checker_resultt word_level_bmc(
   const cmdlinet &cmdline,
   const transition_systemt &transition_system,
@@ -271,6 +281,11 @@ bool compile_bounded_netlist_property(
     throw ebmc_errort{} << "property depth exceeds the netlist unwinding";
   if(p.is_disabled() || p.is_failure() || p.is_unsupported())
     return false;
+  if(!bmc_exact_aborts(p.normalized_expr))
+  {
+    p.unsupported("abort operand completion is not supported");
+    return false;
+  }
   std::optional<bvt> literals;
   if(netlist_bmc_supports_property(p.normalized_expr))
   {
@@ -490,7 +505,11 @@ property_checker_resultt bit_level_bmc(
         for(auto &property : result.properties)
           if(property.is_refuted() || (!cmdline.isset("finite-prefix") &&
               property.is_exists_path() && property.is_proved()))
+          {
             property.inconclusive();
+            // the trace may violate the assumption
+            property.witness_trace.reset();
+          }
       }
 
       return result;
@@ -708,6 +727,14 @@ property_checker_resultt property_checker(
         frontend_unsupported.end(), properties.properties, current);
   }
 #endif
+
+  // whichever engine writes the formula, including the heuristic selection
+  if(
+    cmdline.isset("smt2") || cmdline.isset("outfile") ||
+    cmdline.isset("show-formula") || cmdline.isset("dimacs"))
+  {
+    reject_inexact_aborts(properties);
+  }
 
   auto result = [&]() -> property_checker_resultt
   {

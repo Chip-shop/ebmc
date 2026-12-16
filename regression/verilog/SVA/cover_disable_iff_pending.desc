@@ -1,0 +1,10 @@
+CORE
+cover_disable_iff.sv
+--bound 1 --property main.accept_pending
+^\[main\.accept_pending\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+A pending match of the negated operand does not discharge the abort window.

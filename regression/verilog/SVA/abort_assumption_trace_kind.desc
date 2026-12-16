@@ -1,0 +1,15 @@
+CORE
+abort_assumption.sv
+--k-induction --bound 4 --finite-prefix --trace --vcd out --json-result -
+^\[main\.p\] .*: INCONCLUSIVE$
+^\[main\.c\] .*: INCONCLUSIVE$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+Counterexample
+"trace"
+^Writing VCD file
+--
+A refutation or cover hit found without the unencodable assumption is
+inconclusive and reports no trace.

@@ -16,6 +16,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <verilog/sva_expr.h>
 
 #include "ltl.h"
+#include "nnf.h"
 #include "rewrite_sva_sequence.h"
 #include "sva_to_ltl.h"
 #include "temporal_expr.h"
@@ -217,6 +218,24 @@ static exprt push_accept_on(const exprt &reset, const exprt &property)
     }
   }
 
+  else if(
+    (property.id() == ID_sva_eventually ||
+     (property.id() == ID_sva_ranged_s_eventually &&
+      !to_sva_ranged_predicate_exprt(property).is_unbounded())) &&
+    !has_temporal_operator(to_sva_ranged_predicate_exprt(property).op()))
+  {
+    // [s_]eventually [l:u] b can still hold through tick u. Either it holds,
+    // or an abort occurs in [0:u].
+    const auto &range = to_sva_ranged_predicate_exprt(property);
+    auto abort_in_window = sva_ranged_predicate_exprt{
+      ID_sva_eventually,
+      natural_typet{}.zero_expr(),
+      range.is_range() ? range.to() : range.from(),
+      reset,
+      bool_typet{}};
+    return or_exprt{std::move(abort_in_window), property};
+  }
+
   throw ltl_sva_to_string_unsupportedt{property};
 }
 
@@ -228,6 +247,16 @@ ltl_sva_to_stringt::rec(const exprt &expr, modet mode)
     PRECONDITION(mode == PROPERTY);
     const auto &abort = to_sva_abort_expr(expr);
     return rec(push_accept_on(abort.condition(), abort.property()), mode);
+  }
+  else if(expr.id() == ID_sva_reject_on)
+  {
+    // reject_on (c) p ≡ not accept_on (c) not p (1800-2017 F.5)
+    PRECONDITION(mode == PROPERTY);
+    const auto &abort = to_sva_abort_expr(expr);
+    return rec(
+      not_exprt{push_accept_on(
+        abort.condition(), property_nnf(not_exprt{abort.property()}))},
+      mode);
   }
   else if(expr.id() == ID_and)
   {

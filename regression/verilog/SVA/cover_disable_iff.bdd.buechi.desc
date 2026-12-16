@@ -1,0 +1,12 @@
+CORE buechi
+cover_disable_iff.sv
+--buechi --bdd
+^\[main\.disabled_at_end\] .*: REFUTED$
+^\[main\.disabled_later\] .*: PROVED$
+^\[main\.sequence_disabled_at_end\] .*: REFUTED$
+^\[main\.sequence_disabled_later\] .*: PROVED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+--

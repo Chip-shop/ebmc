@@ -1,0 +1,17 @@
+CORE
+abort_unsupported.sv
+--bound 8
+^\[main\.delay_bad\] .*: REFUTED$
+^\[main\.delay_disabled\] .*: PROVED up to bound 8$
+^\[main\.repeat_bad\] .*: REFUTED$
+^\[main\.repeat_disabled\] .*: PROVED up to bound 8$
+^\[main\.early\] .*: UNSUPPORTED: abort operand completion is not supported$
+^\[main\.live\] .*: UNSUPPORTED: abort operand completion is not supported$
+^\[main\.plain\] .*: PROVED up to bound 8$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+A disable iff whose operand is not timed at its decision frames is
+unsupported in the same run as checked properties.
