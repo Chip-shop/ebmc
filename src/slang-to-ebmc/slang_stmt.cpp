@@ -1242,7 +1242,13 @@ exprt loweringt::property_condition(
       gap(at, "conflicting sampling event");
   }
   current.sampling = clock != nullptr;
-  const ScopeGuard restore([&] { current.sampling = false; });
+  current.sample_frames = history_frames(body);
+  const ScopeGuard restore(
+    [&]
+    {
+      current.sampling = false;
+      current.sample_frames.clear();
+    });
   auto result = dual ? boolean(expression(simple->expr))
                      : assertion_expr(body, kind, false);
   if(disable)
