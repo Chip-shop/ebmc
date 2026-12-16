@@ -682,10 +682,61 @@ TEST_CASE(
     {"b[->1:2] |-> d", "nonconsecutive repetition count or operand"},
     {"b[=1:2] ##1 d |-> a", "nonconsecutive repetition count or operand"},
     {"b[->2] |-> d", ""},
-    // an unrepresentable range endpoint fails closed; a singleton only
-    // saturates the span
+    // Based literals (generated specs write 32'sb...): only lowercase 'b, 'sb,
+    // 'd, 'sd with a written size of at least 32 and a value of at most
+    // 2^31 - 2 are known constants. Literal counts:
+    {"a[*32'sb0:$] ##32'sb1 b |-> d", ""},
+    {"b[*32'b11] |-> d", ""},
+    {"b[*32'sb1] |-> d", ""},
+    {"b[*32'd2] |-> d", ""},
+    {"b[*3_2'b1] |-> d", ""},
+    {"b[*650'd1] |-> d", ""},
+    {"b[*32'd5000] |-> d", "repetition expansion exceeds 4096 terms"},
+    {"b[*31'd1] |-> d", "nonliteral repetition count"},
+    {"b[*4'b11] |-> d", "nonliteral repetition count"},
+    {"b[*2'bx1] |-> d", "nonliteral repetition count"},
+    {"b[*4'sb1111] |-> d", "nonliteral repetition count"},
+    {"a[*1'sb0:2] ##1 b |-> d", "nonliteral repetition count"},
+    {"a[*1'sb0:$] ##1 b |-> d", "nonliteral repetition count"},
+    {"b[*'sb1] |-> d", "nonliteral repetition count"},
+    {"b[*'b1] |-> d", "nonliteral repetition count"},
+    {"b[*'shF] |-> d", "nonliteral repetition count"},
+    {"b[*'so7] |-> d", "nonliteral repetition count"},
+    {"b[*32'He] |-> d", "nonliteral repetition count"},
+    {"b[*32'hE] |-> d", "nonliteral repetition count"},
+    {"b[*32'o7] |-> d", "nonliteral repetition count"},
+    {"b[*32'B1] |-> d", "nonliteral repetition count"},
+    {"b[*32'Sb1] |-> d", "nonliteral repetition count"},
+    // ranged delays
+    {"a ##[32'd1:32'd2] b |-> d", ""},
+    {"a ##['sd2:3] b |-> d", "unbounded or invalid sequence delay"},
+    {"a ##[4'd1:4'd2] b |-> d", "unbounded or invalid sequence delay"},
+    // singleton delays (a parameter delay keeps the saturated span)
+    {"a ##32'sb10 b |-> d", ""},
+    {"a ##'sd2 b |-> d", "unbounded or invalid sequence delay"},
+    {"a ##'sb1 b |-> d", "unbounded or invalid sequence delay"},
+    {"a ##(4'd2) b |-> d", "unbounded or invalid sequence delay"},
+    {"a ##32'sh7FFFFFFF b |-> d", "unbounded or invalid sequence delay"},
+    // an unrepresentable range endpoint or literal singleton fails closed
     {"a ##[4294967296:4294971392] b |-> d", "unbounded or invalid sequence delay"},
-    {"a ##4294967296 b |-> d", ""}}));
+    {"a ##4294967296 b |-> d", "unbounded or invalid sequence delay"},
+    // every literal is capped at 2^31 - 2 (native types an unsized decimal
+    // from 2^31 as negative); a literal outside the rule fails closed
+    {"a ##2147483648 b |-> d", "unbounded or invalid sequence delay"},
+    {"a ##2147483646 b |-> d", ""},
+    {"a ##2147483647 b |-> d", "unbounded or invalid sequence delay"},
+    {"b[*32'sd2] |-> d", ""},
+    // every other literal singleton fails closed too (unbased, real)
+    {"a ##'x b |-> d", "unbounded or invalid sequence delay"},
+    {"a ##('z) b |-> d", "unbounded or invalid sequence delay"},
+    {"a ##'1 b |-> d", "unbounded or invalid sequence delay"},
+    {"a ##1.0 b |-> d", "unbounded or invalid sequence delay"},
+    // slang's number parser rejects these before any hierarchy selection;
+    // the screen's own zero-size and digit checks stay defensive
+    {"b[*0'b0] |-> d", "size of vector literal cannot be zero"},
+    {"b[*32'b_] |-> d", "numeric literals must not start with a leading underscore"},
+    {"b[*65'd1] |-> d", ""},
+    {"b[*128'd1] |-> d", ""}}));
   const bool named = body.find("delayed") != std::string::npos;
   for(bool truncated : {false, true})
   {

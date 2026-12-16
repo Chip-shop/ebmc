@@ -111,34 +111,70 @@ const char *sequence_hazard(const SyntaxNode &root, const bodiest &bodies)
       excessive();
     return c;
   };
-  const auto count = [&](const ExpressionSyntax &e) -> std::optional<unsigned>
-  {
-    if(auto n = small_tick(e))
-      return n;
-    fail(
-      e.kind == SyntaxKind::IntegerLiteralExpression
-        ? "repetition expansion exceeds 4096 terms"
-        : "nonliteral repetition count");
-    return {};
-  };
-  // A decimal delay literal up to 2^32 - 1; delays only add span and
-  // alternatives, which the budget bounds.
+  // A written count or delay with a known constant value of at most 2^31 - 2:
+  // a decimal literal, or a based one in a verified spelling (lowercase 'b,
+  // 'sb, 'd or 'sd with plain binary or decimal digits, e.g. 32'sb1) with a
+  // written size of at least 32 bits. Native keeps a literal's own type and
+  // spelling (an unsized decimal from 2^31 is negative, an unsized signed
+  // based one sign-extends its digits, 8'He reads as a real) and adds one
+  // within that type. Delays only add span and alternatives, which the budget
+  // bounds.
   const auto literal = [](const ExpressionSyntax &e) -> std::optional<std::uint64_t>
   {
-    if(e.kind != SyntaxKind::IntegerLiteralExpression)
+    std::string_view digits;
+    unsigned radix = 10, size = 0;
+    const auto *v = e.as_if<IntegerVectorExpressionSyntax>();
+    if(e.kind == SyntaxKind::IntegerLiteralExpression)
+      digits = e.getFirstToken().rawText();
+    else if(v)
+    {
+      for(char c : v->size.rawText())
+      {
+        if(c == '_')
+          continue;
+        if(c < '0' || c > '9')
+          return {};
+        size = std::min(size * 10 + unsigned(c - '0'), 33u); // only >= 32
+      }
+      const auto base = v->base.rawText();
+      if(base == "'b" || base == "'sb")
+        radix = 2;
+      else if(base == "'d" || base == "'sd")
+        radix = 10;
+      else
+        return {};
+      digits = v->value.rawText();
+    }
+    else
       return {};
     std::uint64_t value = 0;
-    for(char c : e.getFirstToken().rawText())
+    bool any = false;
+    for(char c : digits)
     {
       if(c == '_')
         continue;
-      if(c < '0' || c > '9')
+      any = true;
+      const unsigned d = c >= '0' && c <= '9' ? c - '0' : radix; // x, z, ?
+      if(d >= radix)
         return {};
-      value = value * 10 + (c - '0');
+      value = value * radix + d;
       if(value > UINT32_MAX)
-        return {}; // not representable: a range fails closed
+        return {}; // not representable: fails closed
     }
+    if(!any || value > 0x7ffffffe || (v && size < 32)) // also 0'b0
+      return {};
     return value;
+  };
+  const auto count = [&](const ExpressionSyntax &e) -> std::optional<unsigned>
+  {
+    const auto n = literal(e);
+    if(n && *n <= limit)
+      return unsigned(*n);
+    fail(
+      n || e.kind == SyntaxKind::IntegerLiteralExpression
+        ? "repetition expansion exceeds 4096 terms"
+        : "nonliteral repetition count");
+    return {};
   };
   std::function<costt(const SyntaxNode &)> seq, walk;
   // A repetition of an operand with cost c.
@@ -303,9 +339,17 @@ const char *sequence_hazard(const SyntaxNode &root, const bodiest &bodies)
         }
         else if(e->delayVal)
         {
-          // A fixed delay only adds span; an unknown or large value
-          // saturates it, which only a within can consume.
-          auto n = literal(*e->delayVal);
+          // A fixed delay only adds span; a non-literal value saturates it,
+          // which only a within can consume. A literal outside the rule
+          // above fails closed.
+          const ExpressionSyntax *written = e->delayVal;
+          while(auto *paren = written->as_if<ParenthesizedExpressionSyntax>())
+            written = paren->expression;
+          auto n = literal(*written);
+          if(
+            !n && (written->kind == SyntaxKind::IntegerVectorExpression ||
+                   written->as_if<LiteralExpressionSyntax>()))
+            fail("unbounded or invalid sequence delay");
           hi = n ? std::min<std::uint64_t>(*n, limit + 1) : limit + 1;
         }
         // As check_sequence: add, take one for the shared tick, then clamp.
