@@ -44,6 +44,7 @@ module_assertion(const ProceduralBlockSymbol &);
 const SimpleAssertionExpr *state_predicate(const AssertionExpr &);
 bool declared_disable(const AssertionExpr &);
 const char *temporal_hazard(const AssertionExpr &, bool disabled, bool cover);
+std::map<const Expression *, uint32_t> history_frames(const AssertionExpr &);
 struct temporal_retryt
 {
   std::set<const syntax::SyntaxNode *> checked;
@@ -106,6 +107,9 @@ class loweringt
     std::map<const Expression *, lowering_gapt> invalid_defaults;
     const Symbol *process_clock = nullptr;
     bool sampling = false;
+    // The earliest frame after an attempt's start at which each sampled call
+    // in the current assertion is evaluated.
+    std::map<const Expression *, uint32_t> sample_frames;
     bool top = false;
     bool generate_region = false;
     mutable const Expression *compound_lhs = nullptr;

@@ -253,10 +253,21 @@ verilog_function_callt loweringt::sampled_call(const CallExpression &call) const
     (args.size() == 2 && args[1]->kind == ExpressionKind::EmptyArgument))
     gap(at, "sampled gate or clock argument");
 
-  // Native cold samples are zero. A four-state sample can instead be X.
+  // Native cold samples are zero. A four-state sample can instead be X, so
+  // $past of a four-state operand must read a frame >= 0 in every attempt.
   const auto &input = *args[0];
-  if(!input.type->isIntegral() || input.type->isFourState())
+  if(!input.type->isIntegral())
     gap(at, "non-two-state sample");
+  if(input.type->isFourState())
+  {
+    const auto frame = current.sample_frames.find(&call);
+    const auto depth =
+      args.size() == 2 ? integer_constant(*args[1]) : std::optional<int64_t>{1};
+    if(
+      !past || frame == current.sample_frames.end() || !depth ||
+      *depth > frame->second)
+      gap(at, "non-two-state sample");
+  }
   input.visit(makeVisitor([&](auto &, const CallExpression &)
                           { gap(at, "nested sampled call"); }));
   auto value = expression(input);

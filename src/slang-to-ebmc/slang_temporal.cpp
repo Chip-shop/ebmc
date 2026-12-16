@@ -273,6 +273,125 @@ const char *temporal_hazard(const AssertionExpr &a, bool disabled, bool cover)
   return problem;
 }
 
+namespace
+{
+// Record the earliest frame (from the attempt's start) of each system call
+// in a, which starts at frame o, and return the earliest frame at which a
+// match of a can end: o - 1 if it can be empty or a is not a known sequence.
+// Every bound is a lower bound. Calls reached through anything not listed
+// keep no entry.
+int64_t history_walk(
+  const AssertionExpr &a,
+  int64_t o,
+  std::map<const Expression *, uint32_t> &frames)
+{
+  const auto record = [&](const Expression &e)
+  {
+    e.visit(makeVisitor(
+      [&](auto &, const CallExpression &call)
+      {
+        // A frame before the attempt's start counts as 0, which denies.
+        const auto f = uint32_t(std::clamp<int64_t>(o, 0, UINT32_MAX));
+        if(call.isSystemCall())
+          if(auto [it, fresh] = frames.emplace(&call, f); !fresh)
+            it->second = std::min(it->second, f);
+      },
+      [&](auto &, const AssertionInstanceExpression &) {}));
+  };
+  const auto walk = [&](const AssertionExpr &item, int64_t at)
+  { return history_walk(item, at, frames); };
+  if(auto *s = a.as_if<SimpleAssertionExpr>())
+  {
+    const int64_t times = s->repetition ? s->repetition->range.min : 1;
+    auto *call = s->expr.as_if<AssertionInstanceExpression>();
+    if(!call)
+      record(s->expr);
+    else if(!call->isRecursiveProperty)
+    {
+      const auto end = walk(call->body, o);
+      return times == 0 ? o - 1 : end;
+    }
+    return call ? o - 1 : o + times - 1;
+  }
+  if(auto *c = a.as_if<SequenceConcatExpr>())
+  {
+    int64_t end = o;
+    for(auto &e : c->elements)
+      end = walk(*e.sequence, (&e == c->elements.data() ? o : end) + e.delay.min);
+    return end;
+  }
+  if(auto *m = a.as_if<SequenceWithMatchExpr>())
+  {
+    const auto end = walk(m->expr, o);
+    return m->repetition && m->repetition->range.min == 0 ? o - 1 : end;
+  }
+  if(auto *u = a.as_if<UnaryAssertionExpr>())
+  {
+    const bool next = u->op == U::NextTime || u->op == U::SNextTime;
+    walk(u->expr, o + (u->range ? u->range->min : next ? 1 : 0));
+  }
+  else if(auto *b = a.as_if<BinaryAssertionExpr>())
+  {
+    const auto left = walk(b->left, o);
+    const bool now = b->op == B::OverlappedImplication ||
+                     b->op == B::OverlappedFollowedBy;
+    const bool next = b->op == B::NonOverlappedImplication ||
+                      b->op == B::NonOverlappedFollowedBy;
+    // After an empty antecedent match, |=> starts at o, not o + 1.
+    const auto right =
+      walk(b->right, now || next ? std::max(o, left + (next ? 1 : 0)) : o);
+    if(b->op == B::Throughout)
+      return right;
+    if(
+      b->op == B::And || b->op == B::Or || b->op == B::Intersect ||
+      b->op == B::Within)
+      return std::min(left, right);
+  }
+  else if(auto *f = a.as_if<FirstMatchAssertionExpr>())
+    return walk(f->seq, o);
+  else if(auto *c = a.as_if<ClockingAssertionExpr>())
+    return walk(c->expr, o);
+  else if(auto *w = a.as_if<StrongWeakAssertionExpr>())
+    walk(w->expr, o);
+  else if(auto *ab = a.as_if<AbortAssertionExpr>())
+  {
+    record(ab->condition);
+    walk(ab->expr, o);
+  }
+  else if(auto *cond = a.as_if<ConditionalAssertionExpr>())
+  {
+    record(cond->condition);
+    walk(cond->ifExpr, o);
+    if(cond->elseExpr)
+      walk(*cond->elseExpr, o);
+  }
+  else if(auto *cases = a.as_if<CaseAssertionExpr>())
+  {
+    record(cases->expr);
+    for(auto &item : cases->items)
+    {
+      for(auto *label : item.expressions)
+        record(*label);
+      walk(*item.body, o);
+    }
+    if(cases->defaultCase)
+      walk(*cases->defaultCase, o);
+  }
+  else if(auto *d = a.as_if<DisableIffAssertionExpr>())
+    walk(d->expr, o);
+  return o - 1;
+}
+} // namespace
+
+// A $past of a four-state operand is admitted only if every attempt reads a
+// frame >= 0, so the native cold value 0 never stands in for X.
+std::map<const Expression *, uint32_t> history_frames(const AssertionExpr &a)
+{
+  std::map<const Expression *, uint32_t> frames;
+  history_walk(a, 0, frames);
+  return frames;
+}
+
 // On a whole-design retry, recheck each bound property in its own
 // clocking scope even if the original gap preceded its declaration.
 void temporal_retryt::bind(
