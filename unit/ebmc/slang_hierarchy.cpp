@@ -17,6 +17,51 @@
 #include <string>
 #include <vector>
 
+// The bounded controls of the first-pass expansion budget (check_sequence),
+// shared by the first-pass test and the retry drift guard: the written
+// sequence, whether it is accepted, and the reason it is not.
+struct bounded_controlt
+{
+  const char *text;
+  bool accepted;
+  const char *reason;
+  // A documented retry-only over-rejection (safe side): the retry screen
+  // cannot evaluate a parameter, so it fails closed where the first pass
+  // accepts.
+  bool retry_only_rejects = false;
+};
+static const bounded_controlt bounded_controls[] = {
+  {"a[*4096]", true, ""},
+  {"a[*4097]", false, "repetition expansion exceeds 4096 terms"},
+  {"a[*1:90]", true, ""},
+  {"a[*1:91]", false, "repetition expansion exceeds 4096 terms"},
+  {"(a[*64])[*64]", true, ""},
+  {"(a[*64])[*65]", false, "repetition expansion exceeds 4096 terms"},
+  {"(a or b)[*12]", true, ""},
+  {"(a or b)[*13]", false, "repetition expansion exceeds 4096 terms"},
+  {"(a or b)[*7] ##1 (a or b)[*6]", false, "repetition expansion exceeds 4096 terms"},
+  {"(a within (b ##2 c))[*7]", true, ""},
+  {"(a within (b ##2 c))[*8]", false, "repetition expansion exceeds 4096 terms"},
+  {"a within (b ##4095 c)", true, ""},
+  {"a within (b ##4096 c)", false, "repetition expansion exceeds 4096 terms"},
+  {"a ##1 (a[*0:1])[*2]", false, "repeated sequence with empty match"},
+  {"a[->4097]", false, "repetition expansion exceeds 4096 terms"},
+  {"a[=4097]", false, "repetition expansion exceeds 4096 terms"},
+  // the 4097 side of the boundary, a Boolean guard, and delay cardinality
+  {"a[*4096] ##1 b", false, "repetition expansion exceeds 4096 terms"},
+  {"(a[*64])[*64] ##1 b", false, "repetition expansion exceeds 4096 terms"},
+  {"b throughout a[*4096]", true, ""},
+  {"a ##[4096:4097] b", true, ""},
+  // the first pass rejects every unbounded delay; for ##[+] b[*1:$] it
+  // stops at the star, which the retry admits, before the delay
+  {"a ##[+] (b ##[+] c)", false, "unbounded or invalid sequence delay"},
+  {"a ##[+] b ##[+] c", false, "unbounded or invalid sequence delay"},
+  {"a ##[+] b[*1:$]", false, "unbounded or invalid"},
+  {"a ##[N:$] b", false, "unbounded or invalid sequence delay"},
+  {"a ##[5000:$] b", false, "unbounded or invalid sequence delay"},
+  // within over a parameter delay: the retry saturates the unknown span
+  {"b within (a ##N c)", true, "", true}};
+
 TEST_CASE("Diagnostic limits cannot hide a generate error", "[ebmc][verilog]")
 {
   temporary_filet fixture{"generate-errors", ".sv"};
@@ -216,19 +261,32 @@ TEST_CASE(
     "reject_on (stop) ((nexttime a) implies nexttime[4] b)",
     "sync_reject_on (stop) (a ##[1:3] b)",
     "disable iff (stop) (if(a) nexttime b else nexttime[4] d)",
+    "accept_on (stop) nexttime[1+2] a",
+    "(a[*0:1] ##1 b[*0:1]) ##[1:2] d |-> a",
+    "nullable ##[1:2] d |-> a",
     "inherited",
     "named",
     "cover");
   const bool inherited = text == "inherited";
   const bool cover = text == "cover";
   const bool named = text == "named";
+  // The first pass cannot lower this named body ("named assertion body").
+  const bool nullable = text.find("nullable") == 0;
   const std::string body = inherited ? "if(a) nexttime b else nexttime[4] d"
                            : named   ? "accept_on (stop) delayed"
                            : cover   ? "a ##1 b |-> d"
                                      : text;
+  // On a retry, native decides abort exactness (E23): the abort-only rows
+  // request a retry; the other hazards still block it.
+  const bool e16 = text.find("##[1:2] d") != std::string::npos;
+  const bool abort_only =
+    !e16 && text.find("[1+2]") == std::string::npos &&
+    (text.find("_on") != std::string::npos ||
+     text.find("disable iff") == 0 || inherited || named);
   const std::string reason =
-    text.find("nexttime[1+2]") == 0 || text == "s_nexttime[4097] b"
+    text.find("[1+2]") != std::string::npos || text == "s_nexttime[4097] b"
       ? "unsafe temporal bound"
+    : e16 ? "empty sequence in ranged delay"
     : text.find("always[") == 0 ? "temporal expansion"
     : text.find("disable iff") == 0 || inherited
       ? "variable completion under disable iff"
@@ -250,6 +308,8 @@ TEST_CASE(
     if(named)
       source << "property delayed; if(a) nexttime b else nexttime[4] d; "
                 "endproperty\n";
+    if(text.find("nullable") == 0)
+      source << "sequence nullable; a[*0:1] ##1 b[*0:1]; endsequence\n";
     source << "guard: " << (cover ? "cover" : "assume")
            << " property (@(posedge clk) " << body << ");\n"
            << "keep: assert property (@(posedge clk) a || !a); endmodule\n";
@@ -263,6 +323,12 @@ TEST_CASE(
     try
     {
       auto model = slang_elaborate(cmdline, messages);
+      if(retry)
+      {
+        REQUIRE(abort_only);
+        CHECK_FALSE(model.has_value());
+        continue;
+      }
       REQUIRE(test == "slang");
       REQUIRE(model.has_value());
       const auto &symbols = model->symbol_table;
@@ -270,8 +336,10 @@ TEST_CASE(
       CHECK(guard.get_bool("#slang_assumption") == !cover);
       CHECK(
         id2string(guard.get("#slang_unsupported"))
-          .find(cover ? "property CoverProperty" : reason) !=
-        std::string::npos);
+          .find(
+            cover      ? "property CoverProperty"
+            : nullable ? "named assertion body"
+                       : reason) != std::string::npos);
       CHECK(symbols.lookup_ref("Verilog::$root.main.keep")
               .type.get("#slang_unsupported")
               .empty());
@@ -280,12 +348,233 @@ TEST_CASE(
     {
       CAPTURE(error.what());
       REQUIRE(test != "slang");
+      REQUIRE_FALSE((retry && abort_only));
       CHECK(error.exit_code() == 2);
       CHECK(
         error.what().find(
-          named && !retry   ? "named assertion body"
-          : cover && !retry ? "property CoverProperty"
-                            : reason) != std::string::npos);
+          (named || nullable) && !retry ? "named assertion body"
+          : cover && !retry             ? "property CoverProperty"
+                                        : reason) != std::string::npos);
+    }
+  }
+}
+
+TEST_CASE(
+  "Parenthesized names and shorthand delays are screened on retry",
+  "[ebmc][verilog]")
+{
+  // These are frontend-only checks. Never run a native evaluator on them.
+  // Slang keeps the inner name's range on the instance of a parenthesized
+  // name, and stores ##[+] and ##[*] without a range selector.
+  // Expected: "" = a safe retry; otherwise the exit 2 reason.
+  const char *empty = "empty sequence in ranged delay";
+  const auto [body, reason] = GENERATE_COPY(table<std::string, std::string>({
+    {"nullable ##[1:2] d |-> a", empty},
+    {"(nullable) ##[1:2] d |-> a", empty},
+    {"((nullable)) ##[1:2] d |-> a", empty},
+    {"hazard", empty},
+    {"(hazard)", empty},
+    {"1[*0] ##[+] b |-> d", empty},
+    {"a ##[+] b[*0:1] |-> d", empty},
+    {"1[*0] ##[*] b |-> d", empty},
+    {"a ##[*] b[*0:1] |-> d", empty},
+    {"nullable ##[+] d |-> a", empty},
+    {"a ##[+] b |-> d", "unbounded or invalid sequence delay"},
+    {"a ##[*] b |-> d", "unbounded or invalid sequence delay"},
+    // unbounded Boolean stars count once: they stay admitted
+    {"star_named", ""},
+    {"disable iff (stop) a ##1 (b)[*0:$] ##1 d |-> a", ""},
+    {"a ##1 b[*1:$] ##1 d |-> a", ""},
+    {"a ##1 b[*0:$] ##1 d ##1 (a)[*1:$] ##1 b |-> d", ""},
+    // a fixed delay only adds span, whatever its form
+    {"a |-> ##D b", ""},
+    {"a |-> ##(D + 1) b", ""},
+    {"a |-> ##(2) b", ""},
+    {"a ##4097 b |-> d", ""}}));
+  temporary_filet file{"retry-screen", ".sv"};
+  const auto path = file();
+  std::ofstream(path)
+    << "typedef bit unused_t; module main(input bit clk, a, b, d, stop);\n"
+    << "localparam integer D = 2;\n"
+    << "sequence nullable; a[*0:1] ##1 b[*0:1]; endsequence\n"
+    << "property hazard; (a[*0:1] ##1 b[*0:1]) ##[1:2] d |-> a; endproperty\n"
+    << "property star_named; disable iff (stop) a ##1 (b)[*0:$] ##1 d |-> a; "
+       "endproperty\n"
+    << "guard: assert property (@(posedge clk) " << body << "); endmodule\n";
+  const char *argv[] = {"ebmc", "--frontend", "slang", path.c_str()};
+  cmdlinet cmdline;
+  CAPTURE(body);
+  REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+  null_message_handlert messages;
+  try
+  {
+    const auto model = slang_elaborate(cmdline, messages);
+    REQUIRE(reason.empty());
+    CHECK_FALSE(model.has_value());
+  }
+  catch(const ebmc_errort &error)
+  {
+    CAPTURE(error.what());
+    REQUIRE_FALSE(reason.empty());
+    CHECK(error.exit_code() == 2);
+    CHECK(error.what().find(reason) != std::string::npos);
+  }
+}
+
+TEST_CASE(
+  "Drift guard: retry and first pass share the expansion budget",
+  "[ebmc][verilog]")
+{
+  // These are frontend-only checks. Never run a native evaluator on them.
+  // The bounded controls of the first-pass budget, in forms a retry now
+  // admits: under accept_on (bound, inactive and incomplete paths) and as a
+  // named sequence under disable iff (bound path). The first pass
+  // (check_sequence) and the retry screen (sequence_hazard) must give the
+  // same verdict and reason on every control.
+  const auto control = GENERATE(
+    from_range(std::begin(bounded_controls), std::end(bounded_controls)));
+  const std::string text = control.text;
+  // unclocked: a default clocking block, no clocking event in the property;
+  // disabled: a clocking event and disable iff around the implication.
+  for(const std::string where :
+      {"first-pass",
+       "bound",
+       "named",
+       "inactive",
+       "incomplete",
+       "unclocked",
+       "disabled"})
+  {
+    temporary_filet file{"retry-budget", ".sv"};
+    const auto path = file();
+    std::ofstream src(path);
+    const bool incomplete = where == "incomplete";
+    const bool unseen = incomplete || where == "inactive";
+    const bool first_pass = where == "first-pass";
+    const bool retry_rejects = control.retry_only_rejects && !first_pass;
+    const bool accepted = control.accepted && !retry_rejects;
+    const std::string reason = retry_rejects
+                                 ? "repetition expansion exceeds 4096 terms"
+                                 : control.reason;
+    if(!incomplete && !first_pass)
+      src << "typedef bit unused_t;\n";
+    src << "module main(input bit clk, a, b, c, d, stop);\n";
+    if(incomplete)
+      src << "for(genvar i=0;i<131073;++i) begin : g if(i==131072) begin : "
+             "last\nleaf u(clk,a,b,c,d,stop); end end\nendmodule\n"
+          << "module leaf(input bit clk, a, b, c, d, stop);\n";
+    else if(unseen)
+      src << "if(0) begin : inactive leaf u(clk,a,b,c,d,stop); end\n"
+          << "endmodule\nmodule leaf(input bit clk, a, b, c, d, stop);\n";
+    src << "localparam int N = 2;\n";
+    if(where == "named")
+      src << "sequence big; " << text << "; endsequence\n"
+          << "p: assert property (@(posedge clk) disable iff (stop) big |-> d);\n";
+    else if(where == "unclocked")
+      src << "default clocking cb @(posedge clk); endclocking\n"
+          << "p: assert property (accept_on(stop) ((" << text << ") |-> d));\n";
+    else if(where == "disabled")
+      src << "p: assert property (@(posedge clk) disable iff (stop) (" << text
+          << ") |-> d);\n";
+    else
+      src << "p: assert property (@(posedge clk) accept_on(stop) ((" << text
+          << ") |-> d));\n";
+    src << "endmodule\n";
+    src.close();
+    const char *argv[] = {
+      "ebmc",
+      "--top",
+      "main",
+      "--frontend",
+      first_pass ? "slang-strict" : "slang",
+      path.c_str()};
+    cmdlinet cmdline;
+    CAPTURE(text, where);
+    REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):"));
+    null_message_handlert messages;
+    // CHECK, not REQUIRE: every path reports its own outcome.
+    try
+    {
+      const auto model = slang_elaborate(cmdline, messages);
+      CHECK(accepted);
+      // The first pass keeps its model; a retry hands the design to native.
+      CHECK(model.has_value() == first_pass);
+    }
+    catch(const ebmc_errort &error)
+    {
+      CAPTURE(error.what());
+      CHECK_FALSE(accepted);
+      CHECK(error.exit_code() == 2);
+      CHECK(error.what().find(reason) != std::string::npos);
+    }
+  }
+}
+
+TEST_CASE(
+  "Initialized property locals cost one capture term on every path",
+  "[ebmc][verilog]")
+{
+  // These are frontend-only checks. Never run a native evaluator on them.
+  // An initialized property local adds a capture antecedent (one term) to
+  // the instance on the first pass; the retry screen must count it too.
+  const auto count = GENERATE(4095, 4096);
+  const bool init = GENERATE(true, false);
+  for(const std::string where :
+      {"first-pass", "bound", "inactive", "incomplete"})
+  {
+    temporary_filet file{"retry-capture", ".sv"};
+    const auto path = file();
+    std::ofstream src(path);
+    const bool incomplete = where == "incomplete";
+    const bool unseen = incomplete || where == "inactive";
+    const bool first_pass = where == "first-pass";
+    if(!incomplete && !first_pass)
+      src << "typedef bit unused_t;\n";
+    src << "module main(input bit clk, a, d);\n";
+    if(incomplete)
+      src << "for(genvar i=0;i<131073;++i) begin : g if(i==131072) begin : "
+             "last\nleaf u(clk,a,d); end end\nendmodule\n"
+          << "module leaf(input bit clk, a, d);\n";
+    else if(unseen)
+      src << "if(0) begin : inactive leaf u(clk,a,d); end\n"
+          << "endmodule\nmodule leaf(input bit clk, a, d);\n";
+    src << (init ? "property p; bit v = d; v; endproperty\n"
+                 : "property p; d; endproperty\n")
+        << "q: assert property (@(posedge clk) a[*" << count << "] |-> p);\n"
+        << "endmodule\n";
+    src.close();
+    // Unseen named properties are rejected on retry independently of the
+    // budget; elsewhere only the initialized 4096 case exceeds it.
+    const bool accepted = !unseen && !(init && count == 4096);
+    const std::string reason =
+      incomplete ? "named assertion in incomplete hierarchy"
+      : unseen   ? "unverified temporal property on retry"
+                 : "repetition expansion exceeds 4096 terms";
+    const char *argv[] = {
+      "ebmc",
+      "--top",
+      "main",
+      "--frontend",
+      first_pass ? "slang-strict" : "slang",
+      path.c_str()};
+    cmdlinet cmdline;
+    const std::string shape =
+      std::string(init ? "init " : "plain ") + std::to_string(count);
+    CAPTURE(shape, where);
+    REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):"));
+    null_message_handlert messages;
+    try
+    {
+      const auto model = slang_elaborate(cmdline, messages);
+      CHECK(accepted);
+      CHECK(model.has_value() == first_pass);
+    }
+    catch(const ebmc_errort &error)
+    {
+      CAPTURE(error.what());
+      CHECK_FALSE(accepted);
+      CHECK(error.exit_code() == 2);
+      CHECK(error.what().find(reason) != std::string::npos);
     }
   }
 }
@@ -347,18 +636,56 @@ TEST_CASE(
   "Unelaborated assertions cannot expose an unsafe retry",
   "[ebmc][verilog]")
 {
-  const std::string body = GENERATE(
-    "a ##[1:2] b #-# d",
-    "a ##[1:2] b #=# d",
-    "always[0:4096] b",
-    "nexttime[4096] b",
-    "always[0:89] (nexttime b)",
-    "always[0:89] (case (a) b: d; endcase)",
-    "(always[0:64] b) iff a",
-    "reject_on(stop) delayed()",
-    "sync_accept_on(stop) delayed",
-    "safe");
-  const bool safe = body == "safe";
+  // These are frontend-only checks. Never run a native evaluator on them.
+  // Expected: "" = a safe retry; otherwise the exit 2 reason.
+  const char *unverified = "unverified temporal property on retry";
+  const auto [body, reason] = GENERATE_COPY(table<std::string, std::string>({
+    {"a ##[1:2] b #-# d", unverified},
+    {"a ##[1:2] b #=# d", unverified},
+    {"always[0:4096] b", unverified},
+    {"nexttime[4096] b", unverified},
+    {"always[0:89] (nexttime b)", unverified},
+    {"always[0:89] (case (a) b: d; endcase)", unverified},
+    {"(always[0:64] b) iff a", unverified},
+    {"accept_on(stop) nexttime[1+2] a", unverified},
+    {"reject_on(stop) delayed()", unverified},
+    {"sync_accept_on(stop) delayed", unverified},
+    // native decides abort exactness itself
+    {"accept_on(stop) a", ""},
+    {"accept_on(stop) (a |-> ##[1:2] b)", ""},
+    {"disable iff (stop) a ##1 b |-> d", ""},
+    {"reject_on(stop) (a ##1 b |-> d)", ""},
+    // unbounded stars with a minimum of 0 or 1 over a Boolean
+    {"a ##1 b[*0:$] ##1 d |-> a", ""},
+    {"b[*1:$] |-> d", ""},
+    {"b[*] ##1 d |-> a", ""},
+    // the native sequence rewriter's empty-match hazards (E16)
+    {"(a[*0:1] ##1 b[*0:1]) ##[1:2] d |-> a", "empty sequence in ranged delay"},
+    {"accept_on(stop) ((a[*0:1] ##1 b[*0:1]) ##[1:2] d |-> a)",
+     "empty sequence in ranged delay"},
+    {"a ##[1:2] b[*0:1] |-> d", "empty sequence in ranged delay"},
+    {"b[*0:1] ##[1:1] d |-> a", "empty sequence in ranged delay"},
+    {"a ##1 b[*0:1] ##[1:2] d |-> a", "empty sequence in ranged delay"},
+    {"(b[*0:1])[*2] |-> d", "repeated sequence with empty match"},
+    {"first_match(b[*0:1]) |-> d", "empty sequence in first_match"},
+    {"b[*0:0] ##1 d |-> a", "invalid or all-empty repetition range"},
+    {"a ##1 b[+] |-> d", "unbounded or invalid repetition"},
+    {"b[+] |-> d", "unbounded or invalid repetition"},
+    {"b[*2:$] |-> d", "unbounded or invalid repetition"},
+    {"b[*N] |-> d", "nonliteral repetition count"},
+    {"1[*0] ##[+] b |-> d", "empty sequence in ranged delay"},
+    {"a ##[+] b[*0:1] |-> d", "empty sequence in ranged delay"},
+    {"1[*0] ##[*] b |-> d", "empty sequence in ranged delay"},
+    {"a ##[*] b[*0:1] |-> d", "empty sequence in ranged delay"},
+    {"a ##[+] b |-> d", "unbounded or invalid sequence delay"},
+    {"a ##[*] b |-> d", "unbounded or invalid sequence delay"},
+    {"b[->1:2] |-> d", "nonconsecutive repetition count or operand"},
+    {"b[=1:2] ##1 d |-> a", "nonconsecutive repetition count or operand"},
+    {"b[->2] |-> d", ""},
+    // an unrepresentable range endpoint fails closed; a singleton only
+    // saturates the span
+    {"a ##[4294967296:4294971392] b |-> d", "unbounded or invalid sequence delay"},
+    {"a ##4294967296 b |-> d", ""}}));
   const bool named = body.find("delayed") != std::string::npos;
   for(bool truncated : {false, true})
   {
@@ -377,15 +704,14 @@ TEST_CASE(
       src << "if(0) begin : inactive\n";
     src << "leaf u(clk,a,b,d,stop); end\n"
         << (truncated ? "end\n" : "")
-        << "endmodule\nmodule leaf(input bit clk, a, b, d, stop);\n";
+        << "endmodule\nmodule leaf(input bit clk, a, b, d, stop);\n"
+        << "localparam int N = 2;\n";
     if(named)
       src << "property delayed; if(a) nexttime b else nexttime[4] d; "
              "endproperty\n";
-    if(safe)
-      src << "assert property (@(posedge clk) accept_on(stop) a);\n"
-             "assert property (@(posedge clk) if(a) b else d);\n";
-    else
-      src << "assert property (@(posedge clk) " << body << ");\n";
+    src << "assert property (@(posedge clk) " << body << ");\n";
+    if(reason.empty())
+      src << "assert property (@(posedge clk) if(a) b else d);\n";
     src << "endmodule\n";
     src.close();
     const char *argv[] = {
@@ -398,7 +724,7 @@ TEST_CASE(
     try
     {
       auto model = slang_elaborate(cmdline, messages);
-      REQUIRE(safe);
+      REQUIRE(reason.empty());
       CHECK_FALSE(model.has_value());
       CHECK(
         output.str().find(
@@ -408,11 +734,9 @@ TEST_CASE(
     catch(const ebmc_errort &error)
     {
       CAPTURE(error.what());
-      REQUIRE_FALSE(safe);
+      REQUIRE_FALSE(reason.empty());
       CHECK(error.exit_code() == 2);
-      CHECK(
-        error.what().find("unverified temporal property on retry") !=
-        std::string::npos);
+      CHECK(error.what().find(reason) != std::string::npos);
     }
   }
 }
@@ -491,30 +815,15 @@ TEST_CASE(
 {
   // Inspect the elaboration result only. Expanding these operands in RTL
   // would defeat the purpose of the check.
-  const std::string text = GENERATE(
-    "a[*4096]",
-    "a[*4097]",
-    "a[*1:90]",
-    "a[*1:91]",
-    "(a[*64])[*64]",
-    "(a[*64])[*65]",
-    "(a or b)[*12]",
-    "(a or b)[*13]",
-    "(a or b)[*7] ##1 (a or b)[*6]",
-    "(a within (b ##2 c))[*7]",
-    "(a within (b ##2 c))[*8]",
-    "a within (b ##4095 c)",
-    "a within (b ##4096 c)",
-    "a ##1 (a[*0:1])[*2]",
-    "a[->4097]",
-    "a[=4097]");
-  const bool accepted = text == "a[*4096]" || text == "a[*1:90]" ||
-                        text == "(a[*64])[*64]" || text == "(a or b)[*12]" ||
-                        text == "(a within (b ##2 c))[*7]" ||
-                        text == "a within (b ##4095 c)";
+  const auto control = GENERATE(
+    from_range(std::begin(bounded_controls), std::end(bounded_controls)));
+  const std::string text = control.text;
+  const bool accepted = control.accepted;
+  const std::string reason = control.reason;
   temporary_filet file{"sequence-cost", ".sv"};
   const auto path = file();
   std::ofstream(path) << "module main(input wire clk, a, b, c);\n"
+                      << "localparam int N = 2;\n"
                       << "p: assert property (@(posedge clk) " << text << ");\n"
                       << "endmodule\n";
   for(const auto *mode : {"slang-strict", "slang"})
@@ -526,9 +835,6 @@ TEST_CASE(
     null_message_handlert messages;
     const bool reject =
       !accepted && cmdline.get_value("frontend") == "slang-strict";
-    const std::string reason = text == "a ##1 (a[*0:1])[*2]"
-                                 ? "repeated sequence with empty match"
-                                 : "repetition expansion exceeds 4096 terms";
     try
     {
       const auto model = slang_elaborate(cmdline, messages);
@@ -536,7 +842,10 @@ TEST_CASE(
       REQUIRE(model.has_value());
       const auto &type =
         model->symbol_table.lookup_ref("Verilog::$root.main.p").type;
-      CHECK(type.get("#slang_unsupported") == (accepted ? "" : reason));
+      const auto unsupported = id2string(type.get("#slang_unsupported"));
+      CHECK(
+        (accepted ? unsupported.empty()
+                  : unsupported.find(reason) != std::string::npos));
     }
     catch(const ebmc_errort &error)
     {

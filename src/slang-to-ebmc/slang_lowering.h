@@ -43,13 +43,19 @@ const ConcurrentAssertionStatement *
 module_assertion(const ProceduralBlockSymbol &);
 const SimpleAssertionExpr *state_predicate(const AssertionExpr &);
 bool declared_disable(const AssertionExpr &);
-const char *temporal_hazard(const AssertionExpr &, bool disabled, bool cover);
+// On a retry, native decides abort exactness; the other hazards stay.
+const char *temporal_hazard(
+  const AssertionExpr &,
+  bool disabled,
+  bool cover,
+  bool retry = false);
 std::map<const Expression *, uint32_t> history_frames(const AssertionExpr &);
 struct temporal_retryt
 {
   std::set<const syntax::SyntaxNode *> checked;
   void bind(Compilation &, const SourceManager &);
-  bool
+  // The reason a statement or node cannot be handed to native, or nullptr.
+  const char *
   unsafe(const syntax::SyntaxNode &, const std::set<std::string_view> &) const;
 };
 

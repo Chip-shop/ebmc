@@ -116,9 +116,8 @@ void check_assertion_bindings(
       {
         if(n.as_if<ConcurrentAssertionStatementSyntax>())
           deferred.push_back(&n);
-        else if(risk.unsafe(n, declarations))
-          reject(
-            n.sourceRange().start(), "unverified temporal property on retry");
+        else if(auto *why = risk.unsafe(n, declarations))
+          reject(n.sourceRange().start(), why);
         const auto declaration = [&](const auto &decl)
         {
           const auto at = decl.name.location();
@@ -170,10 +169,8 @@ void check_assertion_bindings(
       };
       walk(walk, *root);
       for(auto *statement : deferred)
-        if(risk.unsafe(*statement, declarations))
-          reject(
-            statement->sourceRange().start(),
-            "unverified temporal property on retry");
+        if(auto *why = risk.unsafe(*statement, declarations))
+          reject(statement->sourceRange().start(), why);
     }
     if(mode == assertion_checkt::incomplete)
       return;
