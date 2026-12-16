@@ -1,0 +1,11 @@
+CORE
+abort_assumption.sv
+--bound 6 --smt2 --outfile abort_formula_smt2.smt2
+^error: main\.A: abort operand completion is not supported$
+^EXIT=6$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+Formula output must not drop a property or an assumption whose abort cannot
+be encoded.

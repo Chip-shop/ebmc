@@ -1,0 +1,11 @@
+CORE
+abort_assumption.sv
+--aig --bound 4
+^\[main\.A\] .*: UNSUPPORTED: abort operand completion is not supported$
+^\[main\.p\] .*: INCONCLUSIVE$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+^\[main\.p\] .*: REFUTED
+--

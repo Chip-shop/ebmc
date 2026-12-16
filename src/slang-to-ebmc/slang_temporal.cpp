@@ -104,26 +104,17 @@ bool fixed_completion(const AssertionExpr &a)
          is_state(u->expr);
 }
 
-// Previous disable controls include a fixed concatenation followed by
-// a one-sample consequent. No alternative can extend the decision window.
-bool fixed_sequence(const AssertionExpr &a)
+// ##n b or ##[m:n] b: it can fail only at its last frame.
+bool delayed_state(const AssertionExpr &a)
 {
-  if(auto *s = a.as_if<SimpleAssertionExpr>())
-    return !s->expr.as_if<AssertionInstanceExpression>() &&
-           (!s->repetition ||
-            (s->repetition->kind == SequenceRepetition::Consecutive &&
-             s->repetition->range.min > 0 &&
-             s->repetition->range.max == s->repetition->range.min));
-  if(auto *c = a.as_if<SequenceConcatExpr>())
-  {
-    for(const auto &e : c->elements)
-      if(e.delay.max != e.delay.min || !fixed_sequence(*e.sequence))
-        return false;
-    return true;
-  }
-  return false;
+  auto *c = a.as_if<SequenceConcatExpr>();
+  return c && c->elements.size() == 1 && c->elements[0].delay.max &&
+         is_state(*c->elements[0].sequence);
 }
 
+// Native disable iff is exact when every obligation is timed at the frame
+// that decides it: an implication with any antecedent and a consequent
+// that can fail only at its last frame.
 bool safe_disable(const AssertionExpr &a)
 {
   if(fixed_completion(a))
@@ -132,7 +123,7 @@ bool safe_disable(const AssertionExpr &a)
   return b &&
          (b->op == B::OverlappedImplication ||
           b->op == B::NonOverlappedImplication) &&
-         fixed_sequence(b->left) && is_state(b->right);
+         (is_state(b->right) || delayed_state(b->right));
 }
 
 bool is_property(const AssertionExpr &a)

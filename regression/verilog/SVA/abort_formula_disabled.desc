@@ -1,0 +1,11 @@
+CORE
+abort_unsupported.sv
+--bound 6 --smt2 --property main.delay_bad
+^\(check-sat\)$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+abort operand completion is not supported
+--
+A disabled property with an inexact abort does not block formula output.

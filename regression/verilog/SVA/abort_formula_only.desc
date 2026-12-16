@@ -1,0 +1,11 @@
+CORE
+abort_unsupported.sv
+--bound 6 --smt2 --property main.early
+^error: main\.early: abort operand completion is not supported$
+^EXIT=6$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+Formula output must not drop a property or an assumption whose abort cannot
+be encoded.

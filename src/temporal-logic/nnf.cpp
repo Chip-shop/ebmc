@@ -12,6 +12,7 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include "ltl.h"
 #include "temporal_expr.h"
+#include "temporal_logic.h"
 
 std::optional<exprt> negate_property_node(const exprt &expr)
 {
@@ -166,6 +167,29 @@ std::optional<exprt> negate_property_node(const exprt &expr)
     auto not_b = not_exprt{implication.consequent()};
     return sva_followed_by_exprt{
       implication.antecedent(), ID_sva_nonoverlapped_followed_by, not_b};
+  }
+  else if(expr.id() == ID_if && has_temporal_operator(expr))
+  {
+    // !if(c, p, q)   --->   if(c, !p, !q)
+    auto result = to_if_expr(expr);
+    result.true_case() = not_exprt{result.true_case()};
+    result.false_case() = not_exprt{result.false_case()};
+    return std::move(result);
+  }
+  else if(
+    expr.id() == ID_sva_accept_on || expr.id() == ID_sva_reject_on ||
+    expr.id() == ID_sva_sync_accept_on || expr.id() == ID_sva_sync_reject_on)
+  {
+    // 1800 2017 16.12.13
+    // !accept_on(c) p   --->   reject_on(c) !p, and vice versa
+    auto result = to_sva_abort_expr(expr);
+    result.id(
+      expr.id() == ID_sva_accept_on        ? ID_sva_reject_on
+      : expr.id() == ID_sva_reject_on      ? ID_sva_accept_on
+      : expr.id() == ID_sva_sync_accept_on ? ID_sva_sync_reject_on
+                                           : ID_sva_sync_accept_on);
+    result.property() = not_exprt{result.property()};
+    return std::move(result);
   }
   else
     return {};

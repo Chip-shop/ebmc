@@ -28,6 +28,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "obligations.h"
 #include "sequence.h"
 
+#include <algorithm>
 #include <cstdlib>
 
 /*******************************************************************\
@@ -196,6 +197,125 @@ static std::vector<mp_integer> path_order_timeframes(
   return result;
 }
 
+static bool is_abort(const exprt &expr)
+{
+  return expr.id() == ID_sva_accept_on || expr.id() == ID_sva_reject_on ||
+         expr.id() == ID_sva_sync_accept_on ||
+         expr.id() == ID_sva_sync_reject_on;
+}
+
+/// b, ##n b or ##[m:n] b with a Boolean b: it can fail only at its last
+/// possible end frame
+static bool late_deciding_sequence(const exprt &expr)
+{
+  if(
+    expr.id() != ID_sva_strong && expr.id() != ID_sva_weak &&
+    expr.id() != ID_sva_implicit_strong && expr.id() != ID_sva_implicit_weak)
+  {
+    return false;
+  }
+  const auto &sequence = to_sva_sequence_property_expr_base(expr).sequence();
+  if(sequence.id() == ID_sva_boolean)
+    return true;
+  if(sequence.id() != ID_sva_cycle_delay)
+    return false;
+  const auto &delay = to_sva_cycle_delay_expr(sequence);
+  return !delay.is_unbounded() && delay.lhs().is_nil() &&
+         delay.rhs().id() == ID_sva_boolean;
+}
+
+/// The NNF property yields one obligation, timed at the frame that decides it
+static bool single_obligation(const exprt &expr)
+{
+  const auto id = expr.id();
+  if(!has_temporal_operator(expr) || late_deciding_sequence(expr))
+    return true;
+  if(id == ID_or)
+    return std::all_of(
+      expr.operands().begin(), expr.operands().end(), single_obligation);
+  if(id == ID_X)
+    return single_obligation(to_X_expr(expr).op());
+  if(id == ID_sva_accept_on || id == ID_sva_sync_accept_on)
+    return single_obligation(to_sva_abort_expr(expr).property());
+  if(id == ID_sva_eventually || id == ID_sva_ranged_s_eventually)
+    return !to_sva_ranged_predicate_exprt(expr).is_unbounded() &&
+           single_obligation(to_sva_ranged_predicate_exprt(expr).op());
+  if(id == ID_sva_ranged_always || id == ID_sva_s_always)
+  {
+    const auto &range = to_sva_ranged_predicate_exprt(expr);
+    const auto from = numeric_cast<mp_integer>(range.from());
+    return from.has_value() && numeric_cast<mp_integer>(range.to()) == from &&
+           single_obligation(range.op());
+  }
+  return false;
+}
+
+/// Every obligation of the NNF property is timed at the frame that decides
+/// it, which an enclosing abort reads as the end of its window
+/// (1800-2017 F.5)
+static bool decision_exact(const exprt &expr)
+{
+  const auto id = expr.id();
+  if(single_obligation(expr))
+    return true;
+  if(id == ID_and)
+    return std::all_of(
+      expr.operands().begin(), expr.operands().end(), decision_exact);
+  // one temporal disjunct; the others are decided at the attempt's start
+  if(
+    id == ID_or && std::count_if(
+                     expr.operands().begin(),
+                     expr.operands().end(),
+                     has_temporal_operator) == 1)
+  {
+    return decision_exact(*std::find_if(
+      expr.operands().begin(), expr.operands().end(), has_temporal_operator));
+  }
+  if(id == ID_G || id == ID_AG || id == ID_sva_always || id == ID_X)
+    return decision_exact(to_unary_expr(expr).op());
+  if(id == ID_sva_ranged_always || id == ID_sva_s_always)
+    return decision_exact(to_sva_ranged_predicate_exprt(expr).op());
+  if(id == ID_if)
+    return !has_temporal_operator(to_if_expr(expr).cond()) &&
+           decision_exact(to_if_expr(expr).true_case()) &&
+           decision_exact(to_if_expr(expr).false_case());
+  if(
+    id == ID_sva_overlapped_implication ||
+    id == ID_sva_non_overlapped_implication)
+    return decision_exact(to_binary_expr(expr).rhs());
+  if(
+    id == ID_sva_overlapped_followed_by ||
+    id == ID_sva_nonoverlapped_followed_by)
+    return to_binary_expr(expr).lhs().id() == ID_sva_boolean &&
+           decision_exact(to_binary_expr(expr).rhs());
+  // a negated sequence: one obligation per match, at its end
+  if(id == ID_not)
+  {
+    const auto op = to_not_expr(expr).op().id();
+    return op == ID_sva_strong || op == ID_sva_weak ||
+           op == ID_sva_implicit_strong || op == ID_sva_implicit_weak;
+  }
+  if(id == ID_sva_accept_on || id == ID_sva_sync_accept_on)
+    return decision_exact(to_sva_abort_expr(expr).property());
+  if(id == ID_sva_reject_on || id == ID_sva_sync_reject_on)
+  {
+    const auto &property = to_sva_abort_expr(expr).property();
+    return decision_exact(property) &&
+           decision_exact(property_nnf(not_exprt{property}));
+  }
+  return false;
+}
+
+/// accept_on needs the decision frame of each failure of p, reject_on that
+/// of each success, i.e., of each failure of 'not p'
+static bool exact_abort(const sva_abort_exprt &abort)
+{
+  const bool accept =
+    abort.id() == ID_sva_accept_on || abort.id() == ID_sva_sync_accept_on;
+  return accept ? decision_exact(abort.property())
+                : decision_exact(property_nnf(not_exprt{abort.property()}));
+}
+
 static obligationst property_obligations_rec(
   const exprt &property_expr,
   bool allow_pending_matches,
@@ -273,16 +393,20 @@ static obligationst property_obligations_rec(
     }
 
     exprt::operandst disjuncts = {};
+    mp_integer time = current;
 
     for(mp_integer u = current + from; u <= current + to; ++u)
     {
-      auto obligations_rec = property_obligations_rec(
-        op, allow_pending_matches, u, no_timeframes, lasso);
-      disjuncts.push_back(obligations_rec.conjunction().second);
+      auto obligations_rec =
+        property_obligations_rec(
+          op, allow_pending_matches, u, no_timeframes, lasso)
+          .conjunction();
+      time = std::max(time, obligations_rec.first);
+      disjuncts.push_back(obligations_rec.second);
     }
 
-    DATA_INVARIANT(no_timeframes != 0, "must have timeframe");
-    return obligationst{no_timeframes - 1, disjunction(disjuncts)};
+    // decided once the operand has failed at every frame of the window
+    return obligationst{time, disjunction(disjuncts)};
   }
   else if(
     property_expr.id() == ID_AF || property_expr.id() == ID_F ||
@@ -589,13 +713,47 @@ static obligationst property_obligations_rec(
   }
   else if(property_expr.id() == ID_or)
   {
+    const auto &operands = to_or_expr(property_expr).operands();
+
+    // One temporal disjunct, the others decided at 'current' (e.g., a
+    // Boolean antecedent of |->): guard each obligation of the temporal
+    // disjunct, keeping its time.
+    if(
+      std::count_if(operands.begin(), operands.end(), has_temporal_operator) ==
+      1)
+    {
+      exprt::operandst guards;
+      const exprt *temporal = nullptr;
+      for(auto &op : operands)
+      {
+        if(has_temporal_operator(op))
+          temporal = &op;
+        else
+          guards.push_back(
+            instantiate_state_predicate(op, current, no_timeframes));
+      }
+      const auto guard = disjunction(guards);
+      obligationst obligations;
+      for(auto &[t, conditions] : property_obligations_rec(
+                                    *temporal,
+                                    allow_pending_matches,
+                                    current,
+                                    no_timeframes,
+                                    lasso)
+                                    .map)
+      {
+        for(auto &condition : conditions)
+          obligations.add(t, or_exprt{guard, condition});
+      }
+      return obligations;
+    }
+
     // Generate seperate obligations for each disjunct,
     // and then 'or' these.
     mp_integer t = 0;
     exprt::operandst disjuncts;
-    obligationst obligations;
 
-    for(auto &op : to_or_expr(property_expr).operands())
+    for(auto &op : operands)
     {
       auto obligations = property_obligations_rec(
         op, allow_pending_matches, current, no_timeframes, lasso);
@@ -630,25 +788,22 @@ static obligationst property_obligations_rec(
   {
     // we rely on NNF
     auto &if_expr = to_if_expr(property_expr);
-    auto cond =
+    // Each branch keeps its own obligation times, so that an enclosing
+    // abort sees the time at which the selected branch is decided.
+    exprt cond =
       instantiate_state_predicate(if_expr.cond(), current, no_timeframes);
-    auto obligations_true = property_obligations_rec(
-                              if_expr.true_case(),
-                              allow_pending_matches,
-                              current,
-                              no_timeframes,
-                              lasso)
-                              .conjunction();
-    auto obligations_false = property_obligations_rec(
-                               if_expr.false_case(),
-                               allow_pending_matches,
-                               current,
-                               no_timeframes,
-                               lasso)
-                               .conjunction();
-    return obligationst{
-      std::max(obligations_true.first, obligations_false.first),
-      if_exprt{cond, obligations_true.second, obligations_false.second}};
+    obligationst obligations;
+    for(const auto &[guard, branch] :
+        {std::pair{cond, if_expr.true_case()},
+         std::pair{exprt{not_exprt{cond}}, if_expr.false_case()}})
+    {
+      auto branch_obligations = property_obligations_rec(
+        branch, allow_pending_matches, current, no_timeframes, lasso);
+      for(auto &[t, conditions] : branch_obligations.map)
+        for(auto &condition : conditions)
+          obligations.add(t, implies_exprt{guard, condition});
+    }
+    return obligations;
   }
   else if(
     property_expr.id() == ID_typecast &&
@@ -804,6 +959,30 @@ static obligationst property_obligations_rec(
     // The LHS is a sequence, the RHS is a property expression,
     // the result is a property expression.
     auto &followed_by = to_sva_followed_by_expr(property_expr);
+    const bool overlapped = property_expr.id() == ID_sva_overlapped_followed_by;
+
+    // A single-sample antecedent a has its one match at 'current':
+    // a #-# p ≡ a ∧ p and a #=# p ≡ a ∧ nexttime p. The obligations of p
+    // keep their own times.
+    if(followed_by.antecedent().id() == ID_sva_boolean)
+    {
+      obligationst obligations{
+        current,
+        instantiate_state_predicate(
+          to_sva_boolean_expr(followed_by.antecedent()).op(),
+          current,
+          no_timeframes)};
+      const auto start = overlapped ? current : current + 1;
+      // relies on NNF
+      if(start < no_timeframes)
+        obligations.add(property_obligations_rec(
+          followed_by.consequent(),
+          allow_pending_matches,
+          start,
+          no_timeframes,
+          lasso));
+      return obligations;
+    }
 
     // get match points for LHS sequence
     auto matches =
@@ -817,8 +996,6 @@ static obligationst property_obligations_rec(
       // drop pending matches
       if(match.is_pending())
         continue;
-
-      bool overlapped = property_expr.id() == ID_sva_overlapped_followed_by;
 
       // empty match?
       if(match.empty_match() && overlapped)
@@ -915,7 +1092,13 @@ static obligationst property_obligations_rec(
     //   evaluation of p, the attempt is rejected (evaluates to false).
     //   The operand property p must hold, and c must be false throughout
     //   the entire evaluation window.
+    //
+    // Both encodings are exact only if every obligation is timed at the
+    // frame that decides it; bmc_exact_aborts admits those operands.
     auto &abort_expr = to_sva_abort_expr(property_expr);
+
+    if(lasso.has_value() || !exact_abort(abort_expr))
+      throw ebmc_errort() << "abort operand completion is not supported";
 
     const bool accept = property_expr.id() == ID_sva_accept_on ||
                         property_expr.id() == ID_sva_sync_accept_on;
@@ -954,20 +1137,35 @@ static obligationst property_obligations_rec(
     }
     else
     {
-      // reject_on: p must hold, and the abort condition must be false at
-      // every timeframe of the evaluation window.
-      auto window_end = p_obligations.conjunction().first;
+      // reject_on (c) p ≡ not accept_on (c) not p (1800-2017 F.5): p must
+      // hold, and c at frame i rejects unless p has succeeded by frame
+      // i-1, i.e., unless an obligation of 'not p' before i has failed.
+      // A pending match of 'not p' has not failed, so p has not succeeded.
+      auto not_p_obligations = property_obligations_rec(
+        property_nnf(not_exprt{abort_expr.property()}),
+        true,
+        current,
+        no_timeframes,
+        lasso);
 
       obligationst result = p_obligations;
+      // grows by one 'or' per failed obligation, sharing the earlier ones
+      exprt succeeded = false_exprt{};
+      auto not_p = not_p_obligations.map.begin();
 
-      exprt::operandst condition_absent;
-      for(mp_integer j = current; j <= window_end; ++j)
+      for(mp_integer i = current; i < no_timeframes; ++i)
       {
-        condition_absent.push_back(not_exprt{instantiate_state_predicate(
-          abort_expr.condition(), j, no_timeframes)});
-      }
+        for(; not_p != not_p_obligations.map.end() && not_p->first < i; ++not_p)
+          for(auto &obligation : not_p->second)
+            succeeded = or_exprt{succeeded, not_exprt{obligation}};
 
-      result.add(window_end, conjunction(condition_absent));
+        result.add(
+          i,
+          or_exprt{
+            not_exprt{instantiate_state_predicate(
+              abort_expr.condition(), i, no_timeframes)},
+            succeeded});
+      }
 
       return result;
     }
@@ -996,6 +1194,26 @@ static bool nnf_may_use_lasso(const exprt &property_expr)
 bool bmc_may_use_lasso(const exprt &property_expr)
 {
   return nnf_may_use_lasso(property_nnf(property_expr));
+}
+
+bool bmc_exact_aborts(const exprt &property_expr)
+{
+  if(!has_subexpr(property_expr, is_abort))
+    return true;
+
+  const auto nnf = property_nnf(property_expr);
+  bool has_abort = false, exact = true;
+  nnf.visit_pre(
+    [&has_abort, &exact](const exprt &expr)
+    {
+      if(is_abort(expr))
+      {
+        has_abort = true;
+        exact = exact && exact_abort(to_sva_abort_expr(expr));
+      }
+    });
+  // On a lasso, the frames of an abort window are not in path order.
+  return !has_abort || (exact && !nnf_may_use_lasso(nnf));
 }
 
 /*******************************************************************\

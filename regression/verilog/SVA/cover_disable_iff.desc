@@ -1,0 +1,14 @@
+CORE
+cover_disable_iff.sv
+--bound 6
+^\[main\.disabled_at_end\] .*: REFUTED up to bound 6$
+^\[main\.disabled_later\] .*: PROVED$
+^\[main\.sequence_disabled_at_end\] .*: REFUTED up to bound 6$
+^\[main\.sequence_disabled_later\] .*: PROVED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+The disable condition of a cover is checked until the attempt completes,
+including its last frame.

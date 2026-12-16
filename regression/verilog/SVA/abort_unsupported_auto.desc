@@ -1,0 +1,15 @@
+CORE
+abort_unsupported.sv
+
+^\[main\.delay_bad\] .*: REFUTED$
+^\[main\.early\] .*: UNKNOWN$
+^\[main\.live\] .*: UNKNOWN$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+^\[main\.early\] .*: (REFUTED|PROVED)
+^\[main\.live\] .*: (REFUTED|PROVED)
+--
+The heuristic engine sequence never turns the unsupported abort into a
+verdict. It resets UNSUPPORTED to UNKNOWN after each engine.

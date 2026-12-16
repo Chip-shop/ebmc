@@ -1,0 +1,10 @@
+CORE
+abort_unbounded_dual.sv
+--bound 6
+^\[main\.check_reject\] .*: UNSUPPORTED: abort operand completion is not supported$
+^\[main\.control\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+--

@@ -1,0 +1,11 @@
+CORE
+abort_assumption.sv
+--smt2 --outfile abort_formula_default.smt2
+^error: main\.A: abort operand completion is not supported$
+^EXIT=6$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+Without --bound, the default engine selection would write the formula; the
+check runs before any engine.
