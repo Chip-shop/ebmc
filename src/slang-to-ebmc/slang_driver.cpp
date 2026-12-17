@@ -159,6 +159,9 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
     !driver.processOptions())
     throw ebmc_errort{}.with_exit_code(2)
       << "slang frontend could not process input options";
+  // Parse and analyze on the calling thread. A pool with one thread per core
+  // reserves stack address space that a caller's RLIMIT_AS may not allow.
+  driver.options.numThreads = 1;
   // Keep compatibility modes narrow: allow only unambiguous relaxed diagnostics
   // and the PLENA compatibility flags without accepting conflicting drivers.
   if(!strict)

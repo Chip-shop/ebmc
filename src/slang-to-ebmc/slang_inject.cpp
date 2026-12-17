@@ -282,7 +282,11 @@ try
       "-Werror"};
     if(
       !driver.parseCommandLine(strict ? 5 : 4, args) ||
-      !driver.processOptions() || !driver.parseAllSources())
+      !driver.processOptions())
+      refuse("cannot parse injected property");
+    // One thread, as in the main driver: no pool under a caller's RLIMIT_AS.
+    driver.options.numThreads = 1;
+    if(!driver.parseAllSources())
       refuse("cannot parse injected property");
     auto compilation = driver.createCompilation();
     driver.reportCompilation(*compilation, true);
