@@ -1,4 +1,4 @@
-// Scalar operations wrap around in one bit (1800-2017 6.9): a + b and a - b are a ^ b, a * b is a & b, a / 1 is a,
+// Scalar operations wrap around in one bit: a + b and a - b are a ^ b, a * b is a & b, a / 1 is a,
 // a % 1 is 0 (!1'b1), -a is a, a shift by b or s is 0 unless the distance is 0, and a ~^ b is a == b. Each is self-determined at the scalar width.
 module main(input wire clk, input bit a, input bit b, input bit c, input bit [1:0] s);
   p_cat_add: assert property (@(posedge clk) {1'b0, a + b} == {1'b0, a ^ b});

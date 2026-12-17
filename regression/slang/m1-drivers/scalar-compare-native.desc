@@ -1,4 +1,4 @@
-KNOWNBUG
+CORE
 scalar-compare.sv
 --frontend ebmc --bound 3
 ^\[main\.p_plain_lt\] .*: PROVED up to bound 3$

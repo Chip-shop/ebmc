@@ -521,9 +521,18 @@ exprt verilog_inside_exprt::lower() const
       DATA_INVARIANT(
         op().type() == range_expr.rhs().type(),
         "inside_exprt type consistency");
+      // Scalars: compare them as one-bit vectors.
+      exprt value = op(), lower = range_expr.lhs(), upper = range_expr.rhs();
+      if(value.type().id() == ID_bool)
+      {
+        const unsignedbv_typet bit{1};
+        value = typecast_exprt{value, bit};
+        lower = typecast_exprt{lower, bit};
+        upper = typecast_exprt{upper, bit};
+      }
       disjuncts.push_back(and_exprt{
-        binary_relation_exprt{op(), ID_ge, range_expr.lhs()},
-        binary_relation_exprt{op(), ID_le, range_expr.rhs()}});
+        binary_relation_exprt{value, ID_ge, lower},
+        binary_relation_exprt{value, ID_le, upper}});
     }
     else
     {
