@@ -1,7 +1,7 @@
 CORE
 retry-abort.sv
 --frontend slang --aig --bound 8 --trace
-slang frontend: attributes on retained at .* not supported; using --frontend ebmc for this design
+slang frontend: unused compilation-unit checker at .* not supported; using --frontend ebmc for this design
 ^\[main\.timing\] .*: ASSUMED$
 ^\[main\.range_disabled\] .*: PROVED up to bound 8$
 ^\[main\.early\] .*: UNSUPPORTED: abort operand completion is not supported$

@@ -55,6 +55,18 @@ void loweringt::add(symbolt symbol)
       << "duplicate Verilog identifier " << name;
 }
 
+namespace
+{
+// Native acts only on these declaration attributes (anyconst and anyseq mark
+// the declared symbols; allconst and allseq are rejected). It ignores every
+// other attribute wherever it is written.
+bool native_active(std::string_view name)
+{
+  return name == "anyconst" || name == "anyseq" || name == "allconst" ||
+         name == "allseq";
+}
+} // namespace
+
 void loweringt::widen(SourceLocation at, std::string what) const
 {
   if(!widened && !property_depth)
@@ -63,13 +75,22 @@ void loweringt::widen(SourceLocation at, std::string what) const
 
 void loweringt::check_attributes(const Symbol &s) const
 {
-  if(!compilation.getAttributes(s).empty())
-    gap(s.location, "attributes on " + std::string(s.name));
+  for(const auto *attribute : compilation.getAttributes(s))
+    if(native_active(attribute->name))
+      gap(s.location, "attributes on " + std::string(s.name));
+    else
+      widen(attribute->location, "attribute " + std::string(attribute->name));
 }
 
 void loweringt::mark_any(const ValueSymbol &s, symbolt &symbol)
 {
-  const auto attributes = compilation.getAttributes(s);
+  // Attributes native ignores are ignored; only the active ones are lowered.
+  std::vector<const AttributeSymbol *> attributes;
+  for(const auto *attribute : compilation.getAttributes(s))
+    if(native_active(attribute->name))
+      attributes.push_back(attribute);
+    else
+      widen(attribute->location, "attribute " + std::string(attribute->name));
   if(attributes.empty())
     return;
   const auto *parent = s.getSyntax() ? s.getSyntax()->parent.get() : nullptr;
@@ -82,7 +103,8 @@ void loweringt::mark_any(const ValueSymbol &s, symbolt &symbol)
   // Never infer a policy from a list that lost a declaration.
   std::size_t count = 0;
   for(const auto *group : parent->as<syntax::MemberSyntax>().attributes)
-    count += group->specs.size();
+    for(const auto *spec : group->specs)
+      count += native_active(spec->name.valueText());
   if(count != attributes.size())
     gap(s.location, "duplicate declaration attributes");
 
@@ -95,8 +117,6 @@ void loweringt::mark_any(const ValueSymbol &s, symbolt &symbol)
     const auto at = attribute->location;
     if(name == "allconst" || name == "allseq")
       gap(at, "universal attribute " + name);
-    if(name != "anyconst" && name != "anyseq")
-      gap(s.location, "attributes on " + std::string(s.name));
     const auto *source = attribute->getSyntax();
     const auto *spec =
       source ? source->as_if<syntax::AttributeSpecSyntax>() : nullptr;

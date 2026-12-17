@@ -1,5 +1,5 @@
-module main(input bit clk, a);
-  (* keep *) reg r;
+checker unused_chk; endchecker module main(input bit clk, a); // retry trigger: retarget when unused checkers are lowered
+  reg r;
   always @(posedge clk) r <= a;
   bit q1, q2;
   always_ff @(posedge clk) begin q1 <= a; q2 <= q1; end

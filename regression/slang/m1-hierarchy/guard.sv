@@ -29,6 +29,21 @@ module child(output wire q);
   assign q = 1'b0;
 endmodule
 
+// An attribute native acts on keeps the gap on a definition or an instance;
+// keep above is one native ignores, so attr_definition is lowered.
+`ifdef ACTIVE_DEFINITION
+(* allconst *) module marked_active(output wire q);
+  assign q = 1'b0;
+endmodule
+module attr_active_definition(output wire q);
+  marked_active u(.q(q));
+endmodule
+`elsif ACTIVE_INSTANCE
+module attr_active_instance(output wire q);
+  (* anyseq *) child u(.q(q));
+endmodule
+`endif
+
 // Native parsing rejects connection attributes before selecting a top.
 `ifdef CONNECTED
 module attr_connected(output wire q);
