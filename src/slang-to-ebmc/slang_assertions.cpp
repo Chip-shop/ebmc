@@ -347,6 +347,10 @@ exprt loweringt::declaration_body(const syntax::SyntaxNode &n) const
       first ? ID_sva_sequence_first_match : ID_sva_sequence_match_items,
       {std::move(body), std::move(items)});
   };
+  if(auto *s = n.as_if<ClockingPropertyExprSyntax>(); s && s->expr)
+    return declaration_body(*s->expr);
+  if(auto *s = n.as_if<ClockingSequenceExprSyntax>(); s && s->expr)
+    return declaration_body(*s->expr);
   if(auto *s = n.as_if<ParenthesizedPropertyExprSyntax>())
     return matches(*s, false);
   if(auto *s = n.as_if<ParenthesizedSequenceExprSyntax>(); s && !s->repetition)
@@ -418,12 +422,19 @@ exprt loweringt::declaration_body(const syntax::SyntaxNode &n) const
      s && s->attributes.empty())
   {
     auto tok = s->operatorToken.rawText();
-    auto id = tok == "!"    ? ID_not
-              : tok == "~"  ? ID_bitnot
-              : tok == "-"  ? ID_unary_minus
-              : tok == "++" ? ID_preincrement
-              : tok == "--" ? ID_predecrement
-                            : ID_nil;
+    auto id = tok == "!"                       ? ID_not
+              : tok == "~"                     ? ID_bitnot
+              : tok == "+"                     ? ID_unary_plus
+              : tok == "-"                     ? ID_unary_minus
+              : tok == "&"                     ? ID_reduction_and
+              : tok == "~&"                    ? ID_reduction_nand
+              : tok == "|"                     ? ID_reduction_or
+              : tok == "~|"                    ? ID_reduction_nor
+              : tok == "^"                     ? ID_reduction_xor
+              : (tok == "~^" || tok == "^~")   ? ID_reduction_xnor
+              : tok == "++"                    ? ID_preincrement
+              : tok == "--"                    ? ID_predecrement
+                                               : ID_nil;
     if(id != ID_nil)
       return op(id, {declaration_body(*s->operand)});
   }
@@ -439,9 +450,47 @@ exprt loweringt::declaration_body(const syntax::SyntaxNode &n) const
       parts.push_back(declaration_body(*part));
     return op(ID_concatenation, std::move(parts));
   }
-  if(auto *s = n.as_if<UnaryPropertyExprSyntax>();
-     s && s->op.rawText() == "not")
-    return op(ID_sva_not, {declaration_body(*s->expr)});
+  if(auto *s = n.as_if<UnaryPropertyExprSyntax>())
+  {
+    const auto text = s->op.rawText();
+    const auto id = text == "not"            ? ID_sva_not
+                    : text == "nexttime"     ? ID_sva_nexttime
+                    : text == "s_nexttime"   ? ID_sva_s_nexttime
+                    : text == "always"       ? ID_sva_always
+                    : text == "s_eventually" ? ID_sva_s_eventually
+                                             : ID_nil;
+    if(id != ID_nil)
+      return op(id, {declaration_body(*s->expr)});
+  }
+  if(auto *s = n.as_if<UnarySelectPropertyExprSyntax>(); s && s->selector)
+  {
+    const auto text = s->op.rawText();
+    if(auto *bit = s->selector->as_if<BitSelectSyntax>())
+    {
+      const auto id = text == "nexttime"     ? ID_sva_indexed_nexttime
+                      : text == "s_nexttime" ? ID_sva_indexed_s_nexttime
+                                             : ID_nil;
+      if(id != ID_nil)
+        return op(
+          id, {declaration_body(*bit->expr), declaration_body(*s->expr)});
+    }
+    else if(
+      auto *range = s->selector->as_if<RangeSelectSyntax>();
+      range && range->kind == K::SimpleRangeSelect)
+    {
+      const auto id = text == "always"         ? ID_sva_ranged_always
+                      : text == "s_always"     ? ID_sva_s_always
+                      : text == "eventually"   ? ID_sva_eventually
+                      : text == "s_eventually" ? ID_sva_ranged_s_eventually
+                                               : ID_nil;
+      if(id != ID_nil)
+        return op(
+          id,
+          {declaration_body(*range->left),
+           declaration_body(*range->right),
+           declaration_body(*s->expr)});
+    }
+  }
   if(auto *s = n.as_if<BinaryExpressionSyntax>(); s && s->attributes.empty())
   {
     const auto text = s->operatorToken.rawText();
@@ -467,12 +516,21 @@ exprt loweringt::declaration_body(const syntax::SyntaxNode &n) const
   }
   if(auto *s = n.as_if<BinaryPropertyExprSyntax>())
   {
-    auto text = s->op.rawText();
-    if(text == "|->" || text == "|=>")
+    const auto text = s->op.rawText();
+    const auto id = text == "|->"            ? ID_sva_overlapped_implication
+                    : text == "|=>"          ? ID_sva_non_overlapped_implication
+                    : text == "and"          ? ID_sva_and
+                    : text == "or"           ? ID_sva_or
+                    : text == "implies"      ? ID_sva_implies
+                    : text == "iff"          ? ID_sva_iff
+                    : text == "until"        ? ID_sva_until
+                    : text == "s_until"      ? ID_sva_s_until
+                    : text == "until_with"   ? ID_sva_until_with
+                    : text == "s_until_with" ? ID_sva_s_until_with
+                                             : ID_nil;
+    if(id != ID_nil)
       return op(
-        text == "|->" ? ID_sva_overlapped_implication
-                      : ID_sva_non_overlapped_implication,
-        {declaration_body(*s->left), declaration_body(*s->right)});
+        id, {declaration_body(*s->left), declaration_body(*s->right)});
   }
   if(auto *s = n.as_if<BinarySequenceExprSyntax>();
      s && s->op.rawText() == "or")
