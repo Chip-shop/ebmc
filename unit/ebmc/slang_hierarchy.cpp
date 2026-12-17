@@ -300,8 +300,10 @@ TEST_CASE(
     temporary_filet file{"temporal-guard", ".sv"};
     const auto path = file();
     std::ofstream source(path);
+    // A compilation-unit checker forces the whole-design retry. Retarget
+    // these tests once such checkers are lowered.
     if(retry)
-      source << "typedef bit unused_t;\n";
+      source << "checker unused_chk; endchecker\n";
     source << "module main(input bit clk, a, b, d, stop);\n";
     if(inherited)
       source << "default disable iff (stop);\n";
@@ -394,7 +396,8 @@ TEST_CASE(
   temporary_filet file{"retry-screen", ".sv"};
   const auto path = file();
   std::ofstream(path)
-    << "typedef bit unused_t; module main(input bit clk, a, b, d, stop);\n"
+    << "checker unused_chk; endchecker "
+       "module main(input bit clk, a, b, d, stop);\n"
     << "localparam integer D = 2;\n"
     << "sequence nullable; a[*0:1] ##1 b[*0:1]; endsequence\n"
     << "property hazard; (a[*0:1] ##1 b[*0:1]) ##[1:2] d |-> a; endproperty\n"
@@ -495,7 +498,7 @@ TEST_CASE(
                                  ? "repetition expansion exceeds 4096 terms"
                                  : control.reason;
     if(!incomplete && !first_pass)
-      src << "typedef bit unused_t;\n";
+      src << "checker unused_chk; endchecker\n";
     src << "module main(input bit clk, a, b, c, d, stop);\n";
     if(incomplete)
       src << "for(genvar i=0;i<131073;++i) begin : g if(i==131072) begin : "
@@ -567,7 +570,7 @@ TEST_CASE(
     const bool unseen = incomplete || where == "inactive";
     const bool first_pass = where == "first-pass";
     if(!incomplete && !first_pass)
-      src << "typedef bit unused_t;\n";
+      src << "checker unused_chk; endchecker\n";
     src << "module main(input bit clk, a, d);\n";
     if(incomplete)
       src << "for(genvar i=0;i<131073;++i) begin : g if(i==131072) begin : "
@@ -845,7 +848,8 @@ TEST_CASE("Unrelated properties do not prevent safe retries", "[ebmc][verilog]")
   temporary_filet file{"separate-properties", ".sv"};
   const auto path = file();
   std::ofstream(path)
-    << "typedef bit unused_t; module main(input bit clk, a,b,d,stop);\n"
+    << "checker unused_chk; endchecker "
+       "module main(input bit clk, a,b,d,stop);\n"
     << "assert property (@(posedge clk) " << text << "); endmodule\n";
   CAPTURE(text);
   const char *argv[] = {"ebmc", "--frontend", "slang", path.c_str()};
@@ -854,7 +858,9 @@ TEST_CASE("Unrelated properties do not prevent safe retries", "[ebmc][verilog]")
   std::ostringstream output;
   stream_message_handlert messages{output};
   CHECK_FALSE(slang_elaborate(cmdline, messages).has_value());
-  CHECK(output.str().find("compilation-unit typedef") != std::string::npos);
+  CHECK(
+    output.str().find("unused compilation-unit checker") !=
+    std::string::npos);
 }
 
 TEST_CASE("Property cases retain sequence guards", "[ebmc][verilog]")
@@ -1002,7 +1008,7 @@ TEST_CASE(
     const auto path = file();
     std::ofstream src(path);
     if(!truncated)
-      src << "typedef bit unused_t;\n";
+      src << "checker unused_chk; endchecker\n";
     src << "module main(input bit clk, a, b, d, stop);\n";
     if(truncated)
       src << "for(genvar i=0;i<131073;++i) begin : g if(i==131072) begin : "
@@ -1036,7 +1042,7 @@ TEST_CASE(
       CHECK(
         output.str().find(
           truncated ? "MaxGenerateStepsExceeded"
-                    : "compilation-unit typedef") != std::string::npos);
+                    : "unused compilation-unit checker") != std::string::npos);
     }
     catch(const ebmc_errort &error)
     {
@@ -1601,7 +1607,7 @@ TEST_CASE(
   const auto path = fixture();
   std::ofstream src(path);
   if(op_retry)
-    src << "typedef bit unused_t;\n";
+    src << "checker unused_chk; endchecker\n";
   src << "module main(input bit clk, a, x);\n";
   if(retry && !op_retry)
     src << "logic q; always_latch if(a) q <= x;\n";

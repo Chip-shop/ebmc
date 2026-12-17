@@ -3,6 +3,7 @@
 
 #include <slang/ast/types/NetType.h>
 #include <slang/syntax/AllSyntax.h>
+#include <slang/syntax/SyntaxPrinter.h>
 
 #include "slang_lowering.h"
 
@@ -12,10 +13,41 @@ typet loweringt::type(
   const Type &t,
   SourceLocation at,
   const ValueSymbol *decl,
-  bool storage) const
+  bool storage,
+  const syntax::DataTypeSyntax *alias_target) const
 {
   if(t.kind == SymbolKind::TypeAlias && !identifiers.count(&t))
     gap(at, "unregistered typedef");
+  // A typedef name stands for its target as written (1800-2017 6.18): keep
+  // the target's keyword (logic, reg, ...) and ranges, as native does, down
+  // to the element type of an array alias.
+  const syntax::DataTypeSyntax *target = alias_target;
+  if(!target && decl)
+  {
+    target = decl->getDeclaredType()->getTypeSyntax();
+    // Packed fields carry their resolved type directly. The parent of
+    // the declarator retains the keyword shared by that field group.
+    if(
+      !target && decl->kind == SymbolKind::Field && decl->getSyntax() &&
+      decl->getSyntax()->parent)
+      if(
+        const auto *group =
+          decl->getSyntax()->parent->as_if<syntax::StructUnionMemberSyntax>())
+        target = group->type.get();
+    if(!target && decl->getParentScope())
+      if(const auto *sub =
+           decl->getParentScope()->asSymbol().as_if<SubroutineSymbol>();
+         sub && sub->returnValVar == decl)
+        target = sub->declaredReturnType.getTypeSyntax();
+  }
+  for(const Type *alias = &t;
+      target && target->kind == syntax::SyntaxKind::NamedType &&
+      alias->kind == SymbolKind::TypeAlias;)
+  {
+    const auto &aliased = alias->as<TypeAliasType>().targetType;
+    target = aliased.getTypeSyntax();
+    alias = &aliased.getType();
+  }
   const auto &c = t.getCanonicalType();
   if(const auto *enumeration = c.as_if<EnumType>())
   {
@@ -76,7 +108,7 @@ typet loweringt::type(
     const auto range = c.getFixedRange();
     return verilog_array_typet{
       unpacked ? ID_verilog_unpacked_array : ID_verilog_packed_array,
-      type(element, at, decl, storage),
+      type(element, at, decl, storage, target),
       range.width(),
       range.lower(),
       !range.isDescending()};
@@ -90,22 +122,7 @@ typet loweringt::type(
   const auto width = c.getBitWidth();
   auto bits = c.isSigned() ? typet{signedbv_typet{width}}
                            : typet{unsignedbv_typet{width}};
-  const auto *written =
-    decl ? decl->getDeclaredType()->getTypeSyntax() : nullptr;
-  // Packed fields carry their resolved type directly. The parent of
-  // the declarator retains the keyword shared by that field group.
-  if(
-    decl && !written && decl->kind == SymbolKind::Field && decl->getSyntax() &&
-    decl->getSyntax()->parent)
-    if(
-      const auto *group =
-        decl->getSyntax()->parent->as_if<syntax::StructUnionMemberSyntax>())
-      written = group->type.get();
-  if(decl && !written && decl->getParentScope())
-    if(const auto *sub =
-         decl->getParentScope()->asSymbol().as_if<SubroutineSymbol>();
-       sub && sub->returnValVar == decl)
-      written = sub->declaredReturnType.getTypeSyntax();
+  const auto *written = target;
   using K = syntax::SyntaxKind;
   const auto keyword = written ? written->kind : K::Unknown;
   const auto *header = written && written->parent
@@ -118,7 +135,7 @@ typet loweringt::type(
   const bool inferred_parameter =
     decl && decl->kind == SymbolKind::Parameter &&
     (!written || (implicit && implicit->dimensions.empty()));
-  if(packed && decl && !inferred_parameter)
+  if(packed && (decl || target) && !inferred_parameter)
   {
     auto &vector = to_verilog_vector_type(bits);
     vector.increasing(!packed->range.isDescending());
@@ -134,7 +151,7 @@ typet loweringt::type(
       bits.set(ID_C_implicit, true);
     }
   }
-  else if(predefined && decl && !inferred_parameter)
+  else if(predefined && (decl || target) && !inferred_parameter)
   {
     static const irep_idt names[] = {
       ID_verilog_shortint,
@@ -145,7 +162,7 @@ typet loweringt::type(
       ID_verilog_time};
     bits.set(ID_C_verilog_type, names[predefined->integerKind]);
   }
-  else if(!packed && decl && c.isFourState())
+  else if(!packed && (decl || target) && c.isFourState())
   {
     bits.set(ID_C_verilog_type, explicit_wire ? ID_wire : ID_verilog_logic);
     if(keyword == K::RegType)
@@ -192,6 +209,24 @@ std::optional<exprt> loweringt::written_identifier(
     if(declaration || scope->asSymbol().kind == SymbolKind::InstanceBody)
       break;
   }
+  // A name the module does not declare may be a compilation-unit item. Native
+  // scopes it as $unit::<name>; a module-level declaration shadows it.
+  if(!declaration && !function)
+    for(const auto *unit : compilation.getCompilationUnits())
+      if(const auto *item = unit->find(name))
+      {
+        exprt ref{ID_verilog_identifier};
+        ref.set(ID_base_name, name);
+        ref.set(ID_scope, "$unit::" + name);
+        if(assertion)
+        {
+          auto it = identifiers.find(item);
+          if(it == identifiers.end())
+            return {};
+          ref.set(ID_preresolved, it->second);
+        }
+        return ref;
+      }
   if(function && (!declaration || declaration->kind != SymbolKind::Subroutine))
     return {};
   std::string scoped = function ? name + "." : name;
@@ -314,8 +349,15 @@ std::optional<typet> loweringt::declaration_type(
   if(const auto *spec = written->as_if<syntax::EnumTypeSyntax>())
   {
     auto name = block_ids.find(spec);
-    auto base = spec->baseType ? declaration_type(spec->baseType)
-                               : std::optional<typet>{typet{ID_nil}};
+    // A plain `int` base is the default; native's parser records it as nil.
+    const auto *atom =
+      spec->baseType ? spec->baseType->as_if<syntax::IntegerTypeSyntax>()
+                     : nullptr;
+    const bool plain_int = atom && atom->kind == syntax::SyntaxKind::IntType &&
+                           !atom->signing && atom->dimensions.empty();
+    auto base = spec->baseType && !plain_int
+                  ? declaration_type(spec->baseType)
+                  : std::optional<typet>{typet{ID_nil}};
     if(!base || name == block_ids.end() || !spec->dimensions.empty())
       gap(spec->sourceRange().start(), "enum declaration");
     verilog_enum_typet result{std::move(*base), {}};
@@ -331,10 +373,44 @@ std::optional<typet> loweringt::declaration_type(
       entry.value() = nil_exprt{};
       if(member->initializer)
       {
-        auto value = written_constant(*member->initializer->expr);
-        if(!value)
-          gap(member->sourceRange().start(), "enum initializer");
-        entry.value() = std::move(*value);
+        // A written constant is kept as written, as native does.
+        const auto &init = *member->initializer->expr;
+        if(auto value = written_constant(init))
+          entry.value() = std::move(*value);
+        else
+        {
+          // Any other initializer used to send the whole design to native.
+          widen(member->sourceRange().start(), "enum initializer");
+          const auto it = enumerators.find({current.prefix, member});
+          if(it == enumerators.end())
+            gap(member->sourceRange().start(), "enum initializer");
+          const auto &evaluated = it->second->getValue();
+          if(!evaluated.isInteger() || evaluated.integer().hasUnknown())
+            gap(member->sourceRange().start(), "four-state enum value");
+          exprt number{ID_constant};
+          if(init.kind == syntax::SyntaxKind::IntegerVectorExpression)
+          {
+            // A sized literal keeps its source spelling, as native does.
+            number.set(
+              ID_value,
+              syntax::SyntaxPrinter{}.setIncludeTrivia(false).print(init).str());
+          }
+          else
+          {
+            // Otherwise slang's evaluated value for this elaboration, as a
+            // sized literal of its own width and signedness.
+            auto bits = evaluated.integer();
+            const bool is_signed = bits.isSigned();
+            bits.setSigned(false);
+            number.set(
+              ID_value,
+              std::to_string(bits.getBitWidth()) +
+                (is_signed ? "'sb" : "'b") +
+                bits.toString(LiteralBase::Binary, false));
+            number.set("#slang_evaluated", true);
+          }
+          entry.value() = std::move(number);
+        }
       }
     }
     return result;
