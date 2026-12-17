@@ -1013,6 +1013,81 @@ TEST_CASE(
   }
 }
 
+TEST_CASE(
+  "Constant out-of-range selects retry only when native may read them",
+  "[ebmc][verilog]")
+{
+  // These are frontend-only checks. Never run a native evaluator on them.
+  // release, alias and an output clocking variable write a select without an
+  // AssignmentExpression; each
+  // also appears next to an eligible packed read ("+read").
+  const std::string which = GENERATE(
+    "pure",
+    "noflag",
+    "strict",
+    "hazard",
+    "noclock",
+    "release",
+    "release+read",
+    "alias",
+    "alias+read",
+    "clockvar",
+    "clockvar+read");
+  temporary_filet file{"constant-oob", ".sv"};
+  const auto path = file();
+  std::ofstream source(path);
+  const bool lvalue = which.find("release") == 0 ||
+                      which.find("alias") == 0 || which.find("clockvar") == 0;
+  source << "module main(input bit clk, a, input logic [2:0] t);\n";
+  if(!lvalue || which.find("+read") != std::string::npos)
+    source << "p: assert property (@(posedge clk) t[3:1] == t[2:0]);\n";
+  if(which.find("release") == 0)
+    source << "wire [2:0] w = t;\ninitial release w[3];\n";
+  if(which.find("alias") == 0)
+    source << "wire [2:0] w;\nwire x;\nalias w[3] = x;\n";
+  if(which.find("clockvar") == 0)
+    source << "clocking cb @(posedge clk); output out_sig = t[3]; "
+              "endclocking\n";
+  if(which == "hazard")
+    source << "q: assert property (@(posedge clk) nexttime[1+2] a);\n";
+  if(which == "noclock")
+    source << "q: assert property (a |=> a);\n";
+  source << "endmodule\n";
+  source.close();
+  CAPTURE(which);
+  std::vector<const char *> argv{
+    "ebmc", "--frontend", which == "strict" ? "slang-strict" : "slang"};
+  if(which != "noflag")
+    argv.push_back("--allow-constant-oob-read");
+  argv.push_back(path.c_str());
+  cmdlinet cmdline;
+  REQUIRE_FALSE(cmdline.parse(
+    int(argv.size()), argv.data(), "(frontend):(allow-constant-oob-read)"));
+  std::ostringstream output;
+  stream_message_handlert messages{output};
+  try
+  {
+    const auto result = slang_elaborate(cmdline, messages);
+    REQUIRE(which == "pure");
+    CHECK_FALSE(result.has_value());
+    CHECK(
+      output.str().find("constant out-of-range select") != std::string::npos);
+    CHECK(messages.get_message_count(messaget::M_WARNING) == 1);
+  }
+  catch(const ebmc_errort &error)
+  {
+    CAPTURE(error.what());
+    REQUIRE(which != "pure");
+    CHECK(error.exit_code() == 2);
+    CHECK(output.str().find("using --frontend ebmc") == std::string::npos);
+    CHECK(
+      error.what().find(
+        which == "hazard" ? "unsafe temporal bound on retry"
+        : lvalue          ? "index-oob"
+                          : "range-oob") != std::string::npos);
+  }
+}
+
 TEST_CASE("A named helper cannot capture the caller's scope", "[ebmc][verilog]")
 {
   temporary_filet file{"named-scope", ".sv"};
