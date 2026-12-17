@@ -1117,6 +1117,61 @@ exprt loweringt::property_condition(
     gap(at, "disable iff across instance clocks");
 
   const auto *simple = body.as_if<SimpleAssertionExpr>();
+  // In a multi-module design a clocked temporal property without any disable
+  // iff takes the flat path's terms when every sampling event in it is the
+  // recorded shared clock and every expression in it is two-state (no
+  // hierarchical reference, X/Z literal or user call).
+  const auto widened = [&]
+  {
+    if(
+      flat_scope || !clock || !module_level || disable || fallback ||
+      (kind != AssertionKind::Assert && kind != AssertionKind::Assume) ||
+      !shared_clock(clock))
+      return false;
+    bool ok = true;
+    const auto event = [&](const TimingControl &t)
+    {
+      const auto *s = process_edge(t);
+      ok &= s && assertion_clocks.count(s) != 0;
+    };
+    auto check = makeVisitor(
+      [&](auto &v, const ClockingAssertionExpr &c)
+      {
+        event(c.clocking);
+        c.expr.visit(v);
+      },
+      [&](auto &, const ClockingEventExpression &e) { event(e.timingControl); },
+      // A declared disable keeps the property on the existing named rule.
+      [&](auto &, const DisableIffAssertionExpr &) { ok = false; },
+      // Every other expression, leaf or intermediate (slang types / and %
+      // as four-state even on bit operands), must have a two-state type.
+      [&]<typename T>(auto &v, const T &e)
+        requires std::is_base_of_v<Expression, T>
+      {
+        ok &= !e.type->isFourState();
+        v.visitDefault(e);
+      },
+      // Hierarchical and other symbol references stay on the old rules.
+      [&](auto &, const HierarchicalValueExpression &) { ok = false; },
+      [&](auto &, const ArbitrarySymbolExpression &) { ok = false; },
+      [&](auto &, const IntegerLiteral &l)
+      { ok &= !l.getValue().hasUnknown() && !l.type->isFourState(); },
+      [&](auto &, const UnbasedUnsizedIntegerLiteral &l)
+      { ok &= !l.getLiteralValue().isUnknown() && !l.type->isFourState(); },
+      [&](auto &v, const CallExpression &c)
+      {
+        ok &= c.isSystemCall() && !c.type->isFourState();
+        v.visitDefault(c);
+      },
+      [&](auto &v, const AssertionInstanceExpression &call)
+      {
+        for(const auto *var : call.localVars)
+          ok &= !var->getType().isFourState();
+        v.visitDefault(call);
+      });
+    body.visit(check);
+    return ok;
+  };
   // Only the established flat Boolean cover twin uses this special path.
   bool dual = false;
   if(const auto *neg = body.as_if<UnaryAssertionExpr>();
@@ -1136,7 +1191,7 @@ exprt loweringt::property_condition(
   {
     if(kind == AssertionKind::CoverProperty)
       gap(at, "property " + std::string(toString(kind)));
-    if(!clock || !flat_scope)
+    if((!clock || !flat_scope) && !widened())
     {
       const auto *u = body.as_if<UnaryAssertionExpr>();
       if(
@@ -1205,7 +1260,8 @@ exprt loweringt::property_condition(
           gap(at, "conflicting named assertion clock");
         clock = signal;
       }
-      if(!flat_scope && !call.body.as_if<SimpleAssertionExpr>())
+      if(
+        !flat_scope && !call.body.as_if<SimpleAssertionExpr>() && !widened())
       {
         const auto *guard =
           (timed ? timed->expr : call.body).as_if<DisableIffAssertionExpr>();
