@@ -4,6 +4,7 @@
 #include <slang/analysis/AnalysisManager.h>
 #include <slang/diagnostics/AnalysisDiags.h>
 #include <slang/diagnostics/DeclarationsDiags.h>
+#include <slang/diagnostics/ExpressionsDiags.h>
 #include <slang/diagnostics/ParserDiags.h>
 #include <slang/diagnostics/TextDiagnosticClient.h>
 #include <slang/parsing/ParserMetadata.h>
@@ -13,6 +14,7 @@
 #include "slang_frontend.h"
 #include "slang_lowering.h"
 
+#include <algorithm>
 #include <filesystem>
 
 namespace slang_to_ebmc
@@ -172,45 +174,169 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
       << "slang frontend could not read the input files";
   auto compilation = driver.createCompilation();
   // Inspect the compilation diagnostics, including any beyond the reporting
-  // limit. Only the generate step limit can be retried by native EBMC.
+  // limit. Native EBMC can retry the generate step limit and, when it is
+  // allowed to read them, constant out-of-range selects.
   const auto &collected = compilation->getAllDiagnostics();
   messaget message(handler);
+  const bool oob_read = cmdline.isset("allow-constant-oob-read");
+  const auto eligible = [&](DiagCode code)
+  {
+    return code == diag::MaxGenerateStepsExceeded ||
+           (oob_read && (code == diag::IndexOOB || code == diag::RangeOOB));
+  };
+  // Classify by the driver's effective severity: slang counts issued errors
+  // by default severity, which misses the promoted out-of-range warnings.
   if(
     !strict && !driver.diagEngine.getNumErrors() &&
-    !compilation->hasFatalErrors() && compilation->hasIssuedErrors())
+    !compilation->hasFatalErrors())
   {
-    SourceLocation limit;
+    SourceLocation limit, oob;
+    bool other = false;
     for(const auto &d : collected)
     {
       if(
         driver.diagEngine.getSeverity(d.code, d.location) <
         DiagnosticSeverity::Error)
         continue;
-      if(d.code != diag::MaxGenerateStepsExceeded)
+      if(!eligible(d.code))
       {
-        limit = {};
+        other = true;
         break;
       }
-      limit = d.location;
+      auto &at = d.code == diag::MaxGenerateStepsExceeded ? limit : oob;
+      if(!at)
+        at = d.location;
     }
-    if(limit)
+    // Only a constant read of a packed vector is eligible: each out-of-range
+    // diagnostic must lie in such a select and in no write or unpacked select.
+    // Writes include assignment targets, ++/--, non-input ports, procedural
+    // assign/force/deassign/release, net aliases, clocking variables and every
+    // system call argument.
+    if(!other && oob)
+    {
+      std::vector<SourceRange> reads, blocked;
+      bool lvalue = false;
+      const auto as = [&](bool write, const Expression &e, auto &v)
+      {
+        const bool outer = lvalue;
+        lvalue = write;
+        e.visit(v);
+        lvalue = outer;
+      };
+      // The type selected FROM decides: a packed (integral) value is read.
+      const auto select = [&](const auto &s, auto &v)
+      {
+        (lvalue || !s.value().type->isIntegral() ? blocked : reads)
+          .push_back(s.sourceRange);
+        v.visitDefault(s);
+      };
+      auto visitor = makeVisitor(
+        [&](auto &v, const AssignmentExpression &a)
+        {
+          as(true, a.left(), v);
+          as(false, a.right(), v);
+        },
+        [&](auto &v, const UnaryExpression &u)
+        {
+          using U = UnaryOperator;
+          const bool step =
+            u.op == U::Preincrement || u.op == U::Predecrement ||
+            u.op == U::Postincrement || u.op == U::Postdecrement;
+          as(lvalue || step, u.operand(), v);
+        },
+        [&](auto &v, const ElementSelectExpression &s) { select(s, v); },
+        [&](auto &v, const RangeSelectExpression &s) { select(s, v); },
+        [&](auto &v, const CallExpression &c)
+        {
+          // User output arguments bind as assignments; system calls may
+          // write any argument.
+          if(!c.isSystemCall())
+            return v.visitDefault(c);
+          for(const auto *a : c.arguments())
+            as(true, *a, v);
+        },
+        [&](auto &v, const ClockVarSymbol &c)
+        {
+          if(const auto *init = c.getInitializer())
+            as(true, *init, v);
+        },
+        [&](auto &v, const ProceduralAssignStatement &s)
+        { as(true, s.assignment, v); },
+        [&](auto &v, const ProceduralDeassignStatement &s)
+        { as(true, s.lvalue, v); },
+        [&](auto &v, const NetAliasSymbol &alias)
+        {
+          for(const auto *e : alias.getNetReferences())
+            as(true, *e, v);
+        },
+        [&](auto &v, const InstanceSymbol &instance)
+        {
+          for(const auto *c : instance.getPortConnections())
+            if(const auto *e = c->getExpression())
+            {
+              const auto *port = c->port.as_if<PortSymbol>();
+              as(!port || port->direction != ArgumentDirection::In, *e, v);
+            }
+          v.visitDefault(instance);
+        });
+      compilation->getRoot().visit(visitor);
+      const auto in =
+        [](const std::vector<SourceRange> &ranges, SourceLocation l)
+      {
+        return std::any_of(
+          ranges.begin(),
+          ranges.end(),
+          [&](const SourceRange &r)
+          {
+            return r.start().buffer() == l.buffer() &&
+                   r.start().offset() <= l.offset() &&
+                   l.offset() < r.end().offset();
+          });
+      };
+      for(const auto &d : collected)
+        if(
+          (d.code == diag::IndexOOB || d.code == diag::RangeOOB) &&
+          (!in(reads, d.location) || in(blocked, d.location)))
+          other = true;
+    }
+    // A complete compilation is analyzed first: its errors stay fatal.
+    if(!other && oob && !limit)
+    {
+      analysis::AnalysisManager analysis(
+        driver.getAnalysisOptions(), driver.threadPool);
+      compilation->freeze();
+      analysis.analyze(*compilation);
+      compilation->unfreeze();
+      for(const auto &d : analysis.getDiagnostics())
+        other |= !clockless_invariant(d, *compilation) &&
+                 driver.diagEngine.getSeverity(d.code, d.location) >=
+                   DiagnosticSeverity::Error;
+    }
+    if(!other && (limit || oob))
     {
       check_assertion_bindings(
-        *compilation, driver.sourceManager, assertion_checkt::incomplete);
-      // Report independent warnings once. Do not issue the resource errors
+        *compilation,
+        driver.sourceManager,
+        limit ? assertion_checkt::incomplete : assertion_checkt::retry);
+      // Report independent warnings once. Do not issue the retried errors
       // themselves, which would also suppress later diagnostics.
       for(const auto &d : collected)
-        if(d.code != diag::MaxGenerateStepsExceeded)
+        if(!eligible(d.code))
           driver.diagEngine.issue(d);
       const auto warnings = driver.textDiagClient->getString();
       if(!warnings.empty())
         message.warning() << warnings << messaget::eom;
       auto &warning = message.warning();
-      warning.source_location = location(driver.sourceManager, limit);
-      warning
-        << "slang frontend: maximum generate step limit exceeded "
-           "(MaxGenerateStepsExceeded); using --frontend ebmc for this design"
-        << messaget::eom;
+      warning.source_location =
+        location(driver.sourceManager, limit ? limit : oob);
+      if(limit)
+        warning << "slang frontend: maximum generate step limit exceeded "
+                   "(MaxGenerateStepsExceeded); using --frontend ebmc for this "
+                   "design";
+      else
+        warning << "slang frontend: constant out-of-range select "
+                   "(IndexOOB/RangeOOB); using --frontend ebmc for this design";
+      warning << messaget::eom;
       return {};
     }
   }
