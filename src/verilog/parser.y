@@ -143,6 +143,30 @@ inline static void init(YYSTYPE &expr, const irep_idt &id)
   stack_expr(expr).id(id);
 }
 
+// 1800-2017 6.20.1: a parameter port declaration without the parameter or
+// localparam keyword has the kind of the declaration before it. Only the
+// localparam kind stays recorded, as #localparam.
+static void local_parameter_kind(exprt &decl, bool previous)
+{
+  const bool local = decl.find(ID_C_localparam).is_nil()
+                       ? previous
+                       : decl.get_bool(ID_C_localparam);
+  if(local)
+    decl.set(ID_C_localparam, true);
+  else
+    decl.remove(ID_C_localparam);
+}
+
+// 1800-2017 6.20.1: in a module with a parameter port list, even #(), a
+// parameter declared in the body is a local parameter.
+static void local_body_parameters(const exprt &parameter_port_list, exprt &module_items)
+{
+  if(parameter_port_list.id() == ID_parameter_decl)
+    for(auto &item : module_items.get_sub())
+      if(item.id() == ID_parameter_decl)
+        item.set(ID_C_localparam, true);
+}
+
 /*******************************************************************\
 
 Function: add_as_subtype
@@ -727,6 +751,7 @@ module_ansi_header:
 module_declaration:
           module_nonansi_header module_item_brace TOK_ENDMODULE endmodule_identifier_opt
           {
+            local_body_parameters(stack_expr($1).operands()[3], stack_expr($2));
             init($$);
             stack_expr($$) = PARSER.parse_tree.create_module(
               stack_expr($1).operands()[0],
@@ -741,6 +766,7 @@ module_declaration:
           }
         | module_ansi_header module_item_brace TOK_ENDMODULE endmodule_identifier_opt
           {
+            local_body_parameters(stack_expr($1).operands()[3], stack_expr($2));
             init($$);
             stack_expr($$) = PARSER.parse_tree.create_module(
               stack_expr($1).operands()[0],
@@ -1138,7 +1164,7 @@ parameter_port_list_opt:
         | '#' '(' parameter_port_declaration_brace ')'
                 { $$ = $3; }
         | '#' '(' ')'
-                { init($$); }
+                { init($$, ID_parameter_decl); }
         ;
 
 list_of_ports_opt:
@@ -2412,9 +2438,14 @@ defparam_assignment:
 
 parameter_port_declaration_brace:
           parameter_port_declaration
-                { init($$, ID_parameter_decl); mto($$, $1); }
+                { init($$, ID_parameter_decl);
+                  local_parameter_kind(stack_expr($1), false);
+                  mto($$, $1); }
         | parameter_port_declaration_brace ',' parameter_port_declaration
-                { $$=$1; mto($$, $3); }
+                { $$=$1;
+                  local_parameter_kind(stack_expr($3),
+                    stack_expr($$).operands().back().get_bool(ID_C_localparam));
+                  mto($$, $3); }
         ;
 
 list_of_variable_decl_assignments:
@@ -2456,13 +2487,17 @@ list_of_variable_identifiers:
 // to cover list_of_param_assignments.
 parameter_port_declaration:
           TOK_PARAMETER data_type_or_implicit param_assignment
-                { init($$, ID_decl); stack_expr($$).type() = std::move(stack_type($2)); mto($$, $3); }
+                { init($$, ID_decl); stack_expr($$).type() = std::move(stack_type($2)); mto($$, $3);
+                  stack_expr($$).set(ID_C_localparam, false); }
         | TOK_PARAMETER TOK_TYPE type_assignment
-                { init($$, ID_decl); stack_expr($$).type() = typet{ID_type}; mto($$, $3); }
+                { init($$, ID_decl); stack_expr($$).type() = typet{ID_type}; mto($$, $3);
+                  stack_expr($$).set(ID_C_localparam, false); }
         | TOK_LOCALPARAM data_type_or_implicit param_assignment
-                { init($$, ID_decl); stack_expr($$).type() = std::move(stack_type($2)); mto($$, $3); }
+                { init($$, ID_decl); stack_expr($$).type() = std::move(stack_type($2)); mto($$, $3);
+                  stack_expr($$).set(ID_C_localparam, true); }
         | TOK_LOCALPARAM TOK_TYPE type_assignment
-                { init($$, ID_decl); stack_expr($$).type() = typet{ID_type}; mto($$, $3); }
+                { init($$, ID_decl); stack_expr($$).type() = typet{ID_type}; mto($$, $3);
+                  stack_expr($$).set(ID_C_localparam, true); }
         | data_type param_assignment
                 { init($$, ID_decl); stack_expr($$).type() = std::move(stack_type($1)); mto($$, $2); }
         | param_assignment
