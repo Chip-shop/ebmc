@@ -38,7 +38,7 @@ for fixed in (True, False):
         design(selected + canary), design(selected, "frontend/main.sv"),
         dict(check, args=relaxed), check)
     assert clash["error"]["kind"] == late["error"]["kind"] == "bad-request"
-    assert gap["exit_code"] == 2 and "attributes on retained" in gap["error"]["message"]
+    assert gap["exit_code"] == 2 and "unused compilation-unit checker" in gap["error"]["message"]
     assert opened["protocol"] == 1
     assert result["properties"][0]["status"] == "PROVED_WITH_BOUND"
 

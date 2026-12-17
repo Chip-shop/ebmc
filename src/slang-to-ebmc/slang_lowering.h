@@ -132,8 +132,9 @@ class loweringt
 
   std::vector<lowering_gapt> property_gaps;
   // A construct that used to send the whole design to native and is now
-  // lowered (a compilation-unit typedef, a sized enum initializer): its first
-  // location and name. Design-wide, not per instance.
+  // lowered or ignored (a compilation-unit typedef, a sized enum initializer,
+  // an attribute native ignores): its first location and name. Design-wide,
+  // not per instance.
   mutable std::optional<std::pair<SourceLocation, std::string>> widened;
   void widen(SourceLocation at, std::string what) const;
   // Inside property-local recovery (a named assertion declaration, an

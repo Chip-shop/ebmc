@@ -1,8 +1,13 @@
+`ifdef ATTRIBUTE
+// The unused compilation-unit checker forces the whole-design retry; retarget
+// it once such checkers are lowered.
+checker unused_chk; endchecker
+`endif
 module main(input wire clk, data);
   wire y;
   assign y = data;
 `ifdef ATTRIBUTE
-  (* keep *) wire retained = data;
+  wire retained = data;
 `elsif PROCEDURAL_LOOP
   logic ignored;
   always @(posedge clk)

@@ -12,6 +12,7 @@
 #include <verilog/verilog_expr.h>
 #include <verilog/verilog_language.h>
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -1541,6 +1542,110 @@ require_lowering_gap(const std::string &source, const std::string &reason)
         CHECK(error.what().find(reason) != std::string::npos);
       }
     }
+  }
+}
+
+TEST_CASE(
+  "Attributes native ignores are ignored without losing a verdict",
+  "[ebmc][verilog]")
+{
+  // Each placement of an attribute native ignores (keep, dont_touch), with
+  // and without a property slang cannot lower (a four-state value from
+  // another module).
+  const std::string placement = GENERATE(
+    "decl", "instance", "definition", "inert-only", "active-dup", "inert-dup");
+  const bool gap = GENERATE(false, true);
+  CAPTURE(placement, gap);
+  std::string text = "module child(input wire a, output wire q);\n"
+                     "  assign q = a;\nendmodule\n";
+  text += placement == "definition" ? "(* keep *) module main" : "module main";
+  text += "(input wire clk, a);\n  wire q;\n";
+  text += placement == "instance" ? "  (* keep *) child c(a, q);\n"
+                                  : "  child c(a, q);\n";
+  if(placement == "decl")
+    text += "  (* keep *) wire r = a;\n";
+  else if(placement == "inert-only")
+    text += "  (* keep, dont_touch *) wire r = a;\n";
+  else if(placement == "active-dup")
+    text += "  (* anyconst, keep, anyconst *) wire r;\n";
+  else if(placement == "inert-dup")
+    text += "  (* keep, keep, anyconst *) wire r;\n";
+  text += gap ? "  p: assert property (@(posedge clk) a |=> q);\n"
+              : "  p: assert property (@(posedge clk) a == a);\n";
+  text += "endmodule\n";
+  temporary_filet file{"inert-attribute", ".sv"};
+  const auto path = file();
+  std::ofstream(path) << text;
+  // Only an active duplicate keeps the duplicate-policy rejection; slang's
+  // own duplicate-attribute warning is not enabled by default.
+  const bool duplicate = placement == "active-dup";
+  const auto line_of = [&text](const std::string &needle)
+  {
+    const auto at = text.find(needle);
+    REQUIRE(at != std::string::npos);
+    return std::to_string(1 + std::count(text.begin(), text.begin() + at, '\n'));
+  };
+  for(const auto *mode : {"slang", "slang-strict"})
+  {
+    CAPTURE(mode);
+    const char *argv[] = {"ebmc", "--frontend", mode, path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    std::ostringstream output;
+    stream_message_handlert messages{output};
+    if(cmdline.get_value("frontend") == "slang-strict" && (duplicate || gap))
+    {
+      // Strict rejects the active duplicate or the property.
+      try
+      {
+        slang_elaborate(cmdline, messages);
+        FAIL("strict accepted an unsupported design");
+      }
+      catch(const ebmc_errort &error)
+      {
+        CHECK(error.exit_code() == 2);
+        if(duplicate)
+          CHECK(
+            error.what().find("duplicate declaration attributes") !=
+            std::string::npos);
+        else
+        {
+          // The rejected property is p, an assertion.
+          CHECK(error.what().find("property Assert") != std::string::npos);
+          CHECK(
+            id2string(error.location().get_line()) ==
+            line_of("  p: assert property"));
+        }
+      }
+      continue;
+    }
+    // The no-loss gap names the property kind and points at the attribute.
+    const std::string reason =
+      duplicate ? "duplicate declaration attributes"
+      : gap ? "attribute keep with an unsupported property Assert at "
+            : "";
+    const auto model = slang_elaborate(cmdline, messages);
+    if(!reason.empty())
+    {
+      // The whole design goes to native: no property becomes UNSUPPORTED.
+      CHECK_FALSE(model.has_value());
+      CHECK(output.str().find(reason) != std::string::npos);
+      if(gap && !duplicate)
+        CHECK(
+          output.str().find(
+            ":" + line_of("(* keep") + " not supported; using --frontend ebmc") !=
+          std::string::npos);
+      continue;
+    }
+    REQUIRE(model.has_value());
+    CHECK(output.str().find("not supported") == std::string::npos);
+    const auto &p = model->symbol_table.lookup_ref("Verilog::$root.main.p");
+    CHECK(p.type.get("#slang_unsupported").empty());
+    // Admitting the inert duplicate keeps the active attribute.
+    if(placement == "inert-dup")
+      CHECK(
+        model->symbol_table.lookup_ref("Verilog::$root.main.r")
+          .type.get("#verilog_any") == "anyconst");
   }
 }
 
