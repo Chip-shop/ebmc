@@ -1,0 +1,9 @@
+CORE
+relational2.sv
+--bound 1 --smt2
+^\(assert
+^EXIT=0$
+^SIGNAL=0$
+--
+unsupported type
+^warning: ignoring

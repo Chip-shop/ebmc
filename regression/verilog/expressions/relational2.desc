@@ -1,0 +1,16 @@
+CORE
+relational2.sv
+--bound 3
+^\[main\.p_lt\] .*: PROVED up to bound 3$
+^\[main\.p_le\] .*: PROVED up to bound 3$
+^\[main\.p_gt\] .*: PROVED up to bound 3$
+^\[main\.p_ge\] .*: PROVED up to bound 3$
+^\[main\.p_vec\] .*: PROVED up to bound 3$
+^\[main\.c_imp\] .*: REFUTED up to bound 3$
+^\[main\.c_lt\] .*: PROVED$
+^\[main\.p_inside\] .*: PROVED up to bound 3$
+^\[main\.c_inside\] .*: REFUTED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring

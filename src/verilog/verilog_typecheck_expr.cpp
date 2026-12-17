@@ -4801,6 +4801,11 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
   {
     convert_relation(expr);
 
+    // Two scalars: compare them as one-bit vectors.
+    for(auto &op : expr.operands())
+      if(op.type().id() == ID_bool)
+        require_vector(op);
+
     // This returns 'x' if either of the operands contains x or z.
     if(is_four_valued(expr.lhs().type()) || is_four_valued(expr.rhs().type()))
     {

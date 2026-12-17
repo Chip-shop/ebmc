@@ -599,8 +599,8 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       id == ID_equal || id == ID_notequal || id == ID_lt || id == ID_le ||
       id == ID_gt || id == ID_ge || id == ID_verilog_implies)
       t = bool_typet{};
-    // Scalar arithmetic, shifts and bitwise operators wrap around in one bit
-    // (1800-2017 6.9). When the result or an operand is a scalar, compute them
+    // Scalar arithmetic, shifts and bitwise operators wrap around in one
+    // bit. When the result or an operand is a scalar, compute them
     // as native does, on one-bit vectors, and give the result its type. An
     // and/or/xor of scalars to a scalar stays a Boolean operator. A scalar
     // shift distance is a one-bit vector; any other distance keeps its type.

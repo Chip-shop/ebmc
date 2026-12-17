@@ -98,6 +98,50 @@ TEST_CASE("resident session", "[core][ebmc][resident]")
   session.reset(); // close
 }
 
+TEST_CASE("resident session scalar comparison", "[core][ebmc][resident]")
+{
+  temp_dirt dir("resident_session_XXXXXX");
+  const std::string file = dir("main.sv");
+  std::ofstream(file) << "module main(input clk, input bit a, input bit b);\n"
+                         "endmodule\n";
+  register_language(new_verilog_language);
+  format_hooks();
+  stream_message_handlert message_handler(std::cerr);
+
+  resident_open_optionst options;
+  options.files = {file};
+  auto opened = resident_sessiont::open(options, message_handler);
+  REQUIRE(std::holds_alternative<std::unique_ptr<resident_sessiont>>(opened));
+  auto &session = std::get<std::unique_ptr<resident_sessiont>>(opened);
+
+  // a scalar is a one-bit vector: a < b is !a && b
+  resident_check_requestt request;
+  request.bound = 3;
+  request.expression = "(main.a < main.b) == (!main.a && main.b)";
+  auto checked = session->check(request, message_handler);
+  REQUIRE(std::holds_alternative<resident_check_resultt>(checked));
+  const auto &result = std::get<resident_check_resultt>(checked);
+  REQUIRE(result.exit_code == 0);
+  REQUIRE(result.properties.size() == 1);
+  REQUIRE(
+    result.properties[0].status ==
+    resident_propertyt::statust::PROVED_WITH_BOUND);
+
+  // the same comparison in an injected property
+  request.expression.reset();
+  request.inject = {
+    {"main", "p: assert property (@(posedge clk) (a < b) == (!a && b));"}};
+  auto injected = session->check(request, message_handler);
+  REQUIRE(std::holds_alternative<resident_check_resultt>(injected));
+  const auto &injected_result = std::get<resident_check_resultt>(injected);
+  REQUIRE(injected_result.exit_code == 0);
+  REQUIRE(injected_result.properties.size() == 1);
+  REQUIRE(injected_result.properties[0].name == "main.p");
+  REQUIRE(
+    injected_result.properties[0].status ==
+    resident_propertyt::statust::PROVED_WITH_BOUND);
+}
+
 TEST_CASE("resident session out of memory", "[core][ebmc][resident]")
 {
   temp_dirt dir("resident_session_XXXXXX");
