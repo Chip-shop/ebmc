@@ -357,6 +357,8 @@ std::optional<typet> loweringt::declaration_type(
     auto base = spec->baseType && !plain_int
                   ? declaration_type(spec->baseType)
                   : std::optional<typet>{typet{ID_nil}};
+    if(!base && spec->baseType && !plain_int)
+      base = evaluated_enum_base(*spec);
     if(!base || name == block_ids.end() || !spec->dimensions.empty())
       gap(spec->sourceRange().start(), "enum declaration");
     verilog_enum_typet result{std::move(*base), {}};
@@ -505,6 +507,62 @@ std::optional<typet> loweringt::declaration_type(
     raw = typet{ID_verilog_packed_array, std::move(raw)};
     raw.add(ID_range) = std::move(values);
   }
+  return raw;
+}
+
+std::optional<typet>
+loweringt::evaluated_enum_base(const syntax::EnumTypeSyntax &spec) const
+{
+  const auto it = enum_bases.find({current.prefix, &spec});
+  if(it == enum_bases.end())
+    return {};
+  const auto *integer =
+    spec.baseType ? spec.baseType->as_if<syntax::IntegerTypeSyntax>() : nullptr;
+  using K = syntax::SyntaxKind;
+  if(
+    !integer ||
+    (integer->kind != K::RegType && integer->kind != K::LogicType &&
+     integer->kind != K::BitType) ||
+    integer->dimensions.size() != 1)
+    return {};
+  const auto *dim = integer->dimensions[0]->specifier;
+  const auto *range_spec =
+    dim ? dim->as_if<syntax::RangeDimensionSpecifierSyntax>() : nullptr;
+  if(
+    !range_spec || !range_spec->selector ||
+    range_spec->selector->kind != K::SimpleRangeSelect)
+    return {};
+  const auto &canonical = it->second->baseType.getCanonicalType();
+  const auto *vector = canonical.as_if<PackedArrayType>();
+  if(!vector || !vector->elementType.getCanonicalType().as_if<ScalarType>())
+    return {};
+  widen(spec.sourceRange().start(), "enum declaration");
+  typet raw{
+    integer->kind == K::RegType   ? ID_reg
+    : integer->kind == K::BitType ? ID_verilog_bit
+                                  : ID_verilog_logic};
+  if(integer->signing)
+    raw = typet{
+      integer->signing.kind == parsing::TokenKind::SignedKeyword ? ID_signed
+                                                                 : ID_unsigned,
+      std::move(raw)};
+  auto bound = [](int32_t v) -> exprt
+  {
+    const auto magnitude =
+      v < 0 ? -static_cast<int64_t>(v) : static_cast<int64_t>(v);
+    exprt number{ID_constant};
+    number.set(ID_value, std::to_string(magnitude));
+    if(v >= 0)
+      return number;
+    exprt neg{ID_unary_minus};
+    neg.add_to_operands(std::move(number));
+    return neg;
+  };
+  exprt values;
+  values.add_to_operands(bound(vector->range.left));
+  values.add_to_operands(bound(vector->range.right));
+  raw = typet{ID_verilog_packed_array, std::move(raw)};
+  raw.add(ID_range) = std::move(values);
   return raw;
 }
 } // namespace slang_to_ebmc

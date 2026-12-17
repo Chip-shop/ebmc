@@ -158,6 +158,13 @@ class loweringt
     std::pair<std::string, const syntax::SyntaxNode *>,
     const EnumValueSymbol *>
     enumerators;
+  // Elaborated enum types by scope prefix and syntax, so a 1-D packed base
+  // range whose written bounds cannot be expressed takes slang's evaluated
+  // range for this elaboration.
+  std::map<
+    std::pair<std::string, const syntax::EnumTypeSyntax *>,
+    const EnumType *>
+    enum_bases;
   std::map<const Symbol *, const AssertionInstanceExpression *> local_examples;
   void assertion_declarations(
     const Symbol &,
@@ -277,6 +284,8 @@ class loweringt
   std::optional<typet> declaration_type(
     const syntax::DataTypeSyntax *written,
     bool wire_port = false) const;
+  std::optional<typet>
+  evaluated_enum_base(const syntax::EnumTypeSyntax &spec) const;
   void parameter_item(const ParameterSymbol &parameter);
   void declaration(
     const symbolt &symbol,
