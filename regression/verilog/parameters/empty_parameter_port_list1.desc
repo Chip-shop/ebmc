@@ -1,0 +1,8 @@
+CORE
+empty_parameter_port_list1.sv
+--bound 1
+^\[main\.s\.p1\] always main\.s\.P == 2: PROVED up to bound 1$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
