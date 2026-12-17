@@ -7,6 +7,7 @@
 #include <slang/ast/types/NetType.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxPrinter.h>
+#include <slang/util/ScopeGuard.h>
 #include <verilog/convert_literals.h>
 #include <verilog/verilog_bind.h>
 #include <verilog/verilog_tristate.h>
@@ -56,7 +57,7 @@ void loweringt::add(symbolt symbol)
 
 void loweringt::widen(SourceLocation at, std::string what) const
 {
-  if(!widened)
+  if(!widened && !property_depth)
     widened.emplace(at, std::move(what));
 }
 
@@ -976,6 +977,8 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
   {
     try
     {
+      ++property_depth;
+      const ScopeGuard local([&] { --property_depth; });
       const syntax::SyntaxNode *node =
         pending->unwrapImplicitConversions().syntax;
       while(node && node->kind != syntax::SyntaxKind::DefaultDisableDeclaration)

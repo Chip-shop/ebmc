@@ -136,6 +136,10 @@ class loweringt
   // location and name. Design-wide, not per instance.
   mutable std::optional<std::pair<SourceLocation, std::string>> widened;
   void widen(SourceLocation at, std::string what) const;
+  // Inside property-local recovery (a named assertion declaration, an
+  // assertion, a default disable): its gaps never send the design to native,
+  // so nothing lowered there widens the design.
+  std::size_t property_depth = 0;
   std::map<const Symbol *, lowering_gapt> invalid_declarations;
   // Enumerators by scope prefix and declarator, so a written initializer
   // takes slang's evaluated value for this elaboration: one declaration is
@@ -318,6 +322,10 @@ public:
     symbol_tablet &,
     std::vector<irep_idt> &);
 };
+
+// Whether an expression has an executable effect (a call or an update);
+// with match, the expression itself may be an assignment or increment.
+bool has_effect(const Expression &, bool match);
 } // namespace slang_to_ebmc
 
 #endif

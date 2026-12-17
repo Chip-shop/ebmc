@@ -237,7 +237,7 @@ void check_assertion_bindings(
 
 // Check executable effects before any property-local recovery. A call
 // nested in a conversion can write RTL even if its result is discarded.
-static bool has_effect(const Expression &expr, bool match)
+bool has_effect(const Expression &expr, bool match)
 {
   bool effect = false;
   expr.visit(makeVisitor(
@@ -584,6 +584,8 @@ void loweringt::named_declaration(const Symbol &symbol)
     });
   try
   {
+    ++property_depth;
+    const ScopeGuard local([&] { --property_depth; });
     const auto *syntax = symbol.getSyntax();
     if(!syntax)
       gap(symbol.location, "named assertion syntax");

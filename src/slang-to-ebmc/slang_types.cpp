@@ -55,9 +55,8 @@ typet loweringt::type(
     if(found == identifiers.end())
       gap(at, "unregistered enum type");
     const auto &base = enumeration->baseType.getCanonicalType();
-    // The shared RTL printer cannot render a tagged Boolean constant.
     if(base.as_if<ScalarType>())
-      gap(at, "scalar enum base");
+      widen(at, "scalar enum base");
     auto result = type(base, at, nullptr, false);
     if(const auto *vector = base.as_if<PackedArrayType>())
     {

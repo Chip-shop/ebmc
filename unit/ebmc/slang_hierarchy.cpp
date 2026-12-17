@@ -2159,3 +2159,99 @@ endmodule
     clean.properties[0].status ==
     resident_propertyt::statust::PROVED_WITH_BOUND);
 }
+
+TEST_CASE("Only a known nonnegative exponent lowers a power", "[ebmc][verilog]")
+{
+  require_lowering_gap(
+    R"(
+module main(input bit [7:0] a, input bit [3:0] e);
+  wire [7:0] y = a ** e;
+endmodule
+)",
+    "power with a variable or negative exponent");
+  require_lowering_gap(
+    R"(
+module main(input bit [7:0] a);
+  wire [7:0] y = a ** -1;
+endmodule
+)",
+    "power with a variable or negative exponent");
+  require_lowering_gap(
+    R"(
+module main(input bit [7:0] a);
+  wire [7:0] y = a ** 33;
+endmodule
+)",
+    "power exponent above 32");
+  require_lowering_gap(
+    R"(
+module main(input bit a);
+  wire y = a ** 0;
+endmodule
+)",
+    "power base type");
+}
+
+TEST_CASE("Property-local lowering never widens the design", "[ebmc][verilog]")
+{
+  // p keeps its property-local gap. A power or a zero replication lowered in
+  // another property or in a default disable must not retry the design.
+  const std::string use = GENERATE("(v ** 2) == 8'd1", "{{0{v}}, v} == 8'd1");
+  const bool in_property = GENERATE(true, false);
+  const bool use_first = GENERATE(true, false);
+  CAPTURE(use, in_property, use_first);
+  const std::string q = in_property
+                          ? "q: assert property (@(posedge clk) " + use + ");\n"
+                          : "default disable iff (" + use + ");\n";
+  const std::string p =
+    "p: assert property (@(posedge clk) a |-> ((a ##[1:2] b) #-# d));\n";
+  temporary_filet file{"local-widen", ".sv"};
+  const auto path = file();
+  std::ofstream(path)
+    << "module main(input wire clk, a, b, d, input bit [7:0] v);\n"
+    << (use_first ? q + p : p + q)
+    << "keep: assert property (@(posedge clk) a || !a);\nendmodule\n";
+  const char *argv[] = {"ebmc", "--frontend", "slang", path.c_str()};
+  cmdlinet cmdline;
+  REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+  null_message_handlert messages;
+  const auto model = slang_elaborate(cmdline, messages);
+  REQUIRE(model.has_value());
+  const auto &symbols = model->symbol_table;
+  // Under the default disable, p inherits it and the disable check comes first.
+  CHECK(
+    symbols.lookup_ref("Verilog::$root.main.p").type.get("#slang_unsupported") ==
+    (in_property ? "followed-by" : "variable completion under disable iff"));
+  // keep lowers, so a default disable was not rejected either.
+  CHECK(symbols.lookup_ref("Verilog::$root.main.keep")
+          .type.get("#slang_unsupported")
+          .empty());
+  if(in_property)
+    CHECK(symbols.lookup_ref("Verilog::$root.main.q")
+            .type.get("#slang_unsupported")
+            .empty());
+}
+
+TEST_CASE("A zero replication keeps its operand's effects", "[ebmc][verilog]")
+{
+  const std::string effect = R"(
+module main(input bit clk, input bit [3:0] d);
+  bit [3:0] q;
+  int x;
+  always_ff @(posedge clk) q <= {{0{x++}}, d};
+endmodule
+)";
+  require_lowering_gap(effect, "side effect in a zero replication");
+  // Control: the pure operand still lowers.
+  auto pure = effect;
+  pure.replace(pure.find("x++"), 3, "x");
+  temporary_filet fixture{"zero-pure", ".sv"};
+  const auto path = fixture();
+  std::ofstream(path) << pure;
+  const char *argv[] = {"ebmc", "--frontend", "slang-strict", path.c_str()};
+  cmdlinet cmdline;
+  REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+  std::ostringstream output;
+  stream_message_handlert messages{output};
+  CHECK(slang_elaborate(cmdline, messages).has_value());
+}
