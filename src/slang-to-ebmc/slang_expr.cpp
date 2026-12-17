@@ -494,6 +494,33 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       {B::ArithmeticShiftLeft, ID_shl},
       {B::LogicalShiftRight, ID_lshr},
       {B::ArithmeticShiftRight, ID_ashr}};
+    if(b->op == B::Power)
+    {
+      // 1800-2017 Table 11-21: the base is context-determined (slang gives it
+      // the result type, as native's downwards_type_propagation does) and the
+      // exponent self-determined. Only a known exponent >= 0, which native
+      // expands into a product of the result width, bounded to keep it small.
+      const auto exponent = integer_constant(b->right());
+      if(!exponent || *exponent < 0)
+        gap(at, "power with a variable or negative exponent");
+      if(*exponent > 32)
+        gap(at, "power exponent above 32");
+      auto base = expression(b->left());
+      if(is_four_valued(base))
+        gap(at, "four-state binary operator");
+      base = integral_operand(base);
+      t = integral_type(t);
+      // Native multiplies a Boolean base into a fresh solver variable.
+      if(
+        base.type() != t ||
+        (t.id() != ID_signedbv && t.id() != ID_unsignedbv))
+        gap(at, "power base type");
+      widen(at, "binary operator Power");
+      return node(
+        ID_power,
+        std::move(t),
+        {std::move(base), from_integer(*exponent, natural_typet{})});
+    }
     const auto found = ids.find(b->op);
     if(found == ids.end())
       gap(at, "binary operator " + std::string(toString(b->op)));
@@ -632,6 +659,17 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     bool four_state = false;
     for(const auto *operand : c->operands())
     {
+      // 1800-2017 11.4.12.1: a zero replication inside a concatenation
+      // contributes no bits (slang types it void). slang rejects a
+      // concatenation without other operands, so some part remains.
+      if(operand->type->isVoid())
+      {
+        // slang still evaluates the replicated operand: keep its effects.
+        if(has_effect(*operand, false))
+          gap(operand->sourceRange.start(), "side effect in a zero replication");
+        widen(operand->sourceRange.start(), "type void");
+        continue;
+      }
       auto part = integral_operand(expression(*operand, as_lvalue));
       if(
         part.id() == ID_verilog_based_unsized_literal ||

@@ -1358,6 +1358,8 @@ verilog_statementt loweringt::assertion(
 
   auto symbol = new_property(kind, label, at);
   exprt condition;
+  ++property_depth;
+  const ScopeGuard local([&] { --property_depth; });
   try
   {
     if(immediate)
