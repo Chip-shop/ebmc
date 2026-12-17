@@ -84,6 +84,15 @@ class loweringt
   {
     const Symbol *signal = nullptr;
     bool mixed = false;
+    // Recognized async-reset processes: their clock, the clock of the plain
+    // posedge processes, and whether every edge-triggered process is one of
+    // the two. mixed stays set for an async-reset process.
+    const Symbol *reset_clock = nullptr, *plain = nullptr;
+    bool reset_only = true;
+  };
+  struct async_resett
+  {
+    const Symbol *clock, *reset;
   };
   std::map<irep_idt, clock_domaint> process_clocks;
   std::map<const Symbol *, const Symbol *> input_origins;
@@ -248,6 +257,12 @@ class loweringt
   temporal_property(const AssertionExpr &, AssertionKind, SourceLocation) const;
   exprt event_term(const TimingControl &timing) const;
   exprt legacy_event(const TimingControl &timing) const;
+  static std::optional<async_resett> async_reset(const TimedStatement &);
+  bool reset_domain(const Symbol *clock) const;
+  bool same_tick(
+    const AssertionExpr &,
+    const Symbol *clock,
+    std::vector<const Expression *> &disables) const;
   void process(const ProceduralBlockSymbol &p);
 
   std::optional<exprt> written_identifier(

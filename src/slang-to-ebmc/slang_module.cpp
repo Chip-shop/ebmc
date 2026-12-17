@@ -1152,6 +1152,18 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
                 domain.mixed = true;
               else
                 domain.signal = signal;
+              // Recorded before any process is lowered, so a conflicting
+              // edge counts in either source order.
+              if(const auto reset = async_reset(*stmt))
+              {
+                if(domain.reset_clock && domain.reset_clock != reset->clock)
+                  domain.reset_only = false;
+                domain.reset_clock = reset->clock;
+              }
+              else if(!signal || (domain.plain && domain.plain != signal))
+                domain.reset_only = false;
+              else
+                domain.plain = signal;
             }
           }
         }

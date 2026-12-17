@@ -1,0 +1,9 @@
+CORE
+ar-top.sv
+--frontend slang --top main -D CHILD_LAST --bound 5
+slang frontend: async-reset always_ff with an unsupported .* at .* not supported; using --frontend ebmc for this design$
+^\[main\.p\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+UNSUPPORTED

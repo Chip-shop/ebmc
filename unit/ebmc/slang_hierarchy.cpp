@@ -1733,6 +1733,119 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "Asynchronous resets lower only in the recognized shape",
+  "[ebmc][verilog]")
+{
+  struct shapet
+  {
+    const char *name, *process, *property, *reason; // reason: "" = lowered
+  };
+  const shapet shape = GENERATE(
+    shapet{"posedge", "@(posedge clk or posedge rst) if(rst)", "b |-> a", ""},
+    shapet{"negedge", "@(posedge clk or negedge rn) if(!rn)", "b |-> a", ""},
+    shapet{"reversed", "@(negedge rn or posedge clk) if(!rn)", "b |-> a", ""},
+    // A known zero literal is recognized, unsized or sized; the strict
+    // branch below requires a model for both.
+    shapet{"zero", "@(posedge clk or negedge rn) if(rn == 0)", "b |-> a", ""},
+    shapet{"zero-sized", "@(posedge clk or negedge rn) if(rn == 1'b0)",
+           "b |-> a", ""},
+    shapet{"zero-cast", "@(posedge clk or negedge rn) if(rn == 1'(0))",
+           "b |-> a", "non-single-clock posedge"},
+    shapet{"named", "@(posedge clk or posedge rst) if(rst)", "named", ""},
+    shapet{"disable", "@(posedge clk or posedge rst) if(rst)",
+           "disable iff (rst) b |-> a", ""},
+    shapet{"one", "@(posedge clk or negedge rn) if(rn == 1)", "b |-> a",
+           "non-single-clock posedge"},
+    shapet{"unknown", "@(posedge clk or negedge rn) if(rn == 1'bx)", "b |-> a",
+           "non-single-clock posedge"},
+    shapet{"polarity", "@(posedge clk or posedge rst) if(!rst)", "b |-> a",
+           "non-single-clock posedge"},
+    shapet{"clock-edge", "@(negedge clk or posedge rst) if(rst)", "b |-> a",
+           "non-single-clock posedge"},
+    shapet{"past", "@(posedge clk or posedge rst) if(rst)", "b |-> $past(a)",
+           "conflicting sampling event"},
+    shapet{"next", "@(posedge clk or posedge rst) if(rst)", "b |=> a",
+           "conflicting sampling event"},
+    shapet{"register-disable", "@(posedge clk or posedge rst) if(rst)",
+           "disable iff (b) b |-> a", "conflicting sampling event"},
+    shapet{"call-disable", "@(posedge clk or posedge rst) if(rst)",
+           "disable iff ($sampled(rst)) b |-> a", "conflicting sampling event"},
+    shapet{"second-before", "@(posedge clk or posedge rst) if(rst)", "second",
+           "non-single-clock posedge"},
+    shapet{"second-after", "@(posedge clk or posedge rst) if(rst)", "second",
+           "non-single-clock posedge"});
+  CAPTURE(shape.name);
+  const std::string name = shape.name;
+  const std::string second = "  reg c; always_ff @(posedge rst) c <= a;\n";
+  std::string text = "module main(input clk, rst, rn, a);\n  reg b;\n";
+  if(name == "second-before")
+    text += second;
+  text += std::string("  always_ff ") + shape.process + " b <= 0; else b <= a;\n";
+  if(name == "second-after")
+    text += second;
+  const std::string property = shape.property;
+  if(property == "named")
+    text += "  property prop;\n"
+            "    @(posedge clk) disable iff (rst) b |-> a;\n"
+            "  endproperty\n  p: assert property(prop);\n";
+  else
+    text += "  p: assert property(@(posedge clk) " +
+            (property == "second" ? std::string("b |-> a") : property) + ");\n";
+  text += "endmodule\n";
+  temporary_filet file{"async-reset", ".sv"};
+  const auto path = file();
+  std::ofstream(path) << text;
+  const std::string reason = shape.reason;
+  for(const auto *mode : {"slang-strict", "slang"})
+  {
+    CAPTURE(mode);
+    const char *argv[] = {"ebmc", "--frontend", mode, path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    std::ostringstream output;
+    stream_message_handlert messages{output};
+    if(cmdline.get_value("frontend") == "slang-strict")
+    {
+      if(reason.empty())
+      {
+        REQUIRE(slang_elaborate(cmdline, messages).has_value());
+        CHECK(output.str().find("not supported") == std::string::npos);
+        continue;
+      }
+      try
+      {
+        slang_elaborate(cmdline, messages);
+        FAIL("strict accepted an unrecognized reset shape");
+      }
+      catch(const ebmc_errort &error)
+      {
+        CHECK(error.exit_code() == 2);
+        CHECK(error.what().find(reason) != std::string::npos);
+      }
+      continue;
+    }
+    // Relaxed: a kept property gap in a design with a lowered asynchronous
+    // reset sends the whole design to native, as before (no lost verdict).
+    const auto model = slang_elaborate(cmdline, messages);
+    if(reason.empty())
+    {
+      REQUIRE(model.has_value());
+      CHECK(output.str().find("not supported") == std::string::npos);
+    }
+    else
+    {
+      CHECK_FALSE(model.has_value());
+      CHECK(
+        output.str().find(
+          reason == "conflicting sampling event"
+            ? "async-reset always_ff with an unsupported conflicting sampling "
+              "event"
+            : "non-single-clock posedge") != std::string::npos);
+    }
+  }
+}
+
+TEST_CASE(
   "Assertion local effects require whole-design recovery",
   "[ebmc][verilog]")
 {
@@ -2190,6 +2303,38 @@ endmodule
   REQUIRE(clean.properties.size() == 1);
   CHECK(clean.properties[0].status == status::REFUTED);
   CHECK(clean.properties[0].failing_frame == 1);
+}
+
+TEST_CASE(
+  "Resident injection is refused in an asynchronous-reset domain",
+  "[ebmc][resident]")
+{
+  register_language(new_verilog_language);
+  format_hooks();
+  temporary_filet fixture{"async-reset", ".sv"};
+  std::ofstream(fixture()) << R"(
+module main(input clk, rst, d);
+  reg q;
+  always_ff @(posedge clk or posedge rst) if(rst) q <= 0; else q <= d;
+  p: assert property(@(posedge clk) q |-> d);
+endmodule
+)";
+  null_message_handlert messages;
+  resident_open_optionst options;
+  options.files = {fixture()};
+  const auto mode = GENERATE(
+    resident_sessiont::frontendt::SLANG,
+    resident_sessiont::frontendt::SLANG_STRICT);
+  auto opened = resident_sessiont::open(options, messages, mode);
+  auto &s = std::get<std::unique_ptr<resident_sessiont>>(opened);
+  // The design lowers, but the snapshot keeps the mixed domain: an injected
+  // property is refused rather than sampled on one of the two edges.
+  resident_check_requestt request;
+  request.inject = {{"main", "x: assert property (@(posedge clk) q |-> d);"}};
+  const auto refused = std::get<resident_errort>(s->check(request, messages));
+  CHECK(refused.kind == resident_errort::kindt::BAD_REQUEST);
+  CHECK(
+    refused.message.find("conflicting injection clock") != std::string::npos);
 }
 
 TEST_CASE(

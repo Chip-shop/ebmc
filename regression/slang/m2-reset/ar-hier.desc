@@ -1,0 +1,9 @@
+CORE
+ar-hier.sv
+--frontend slang --top main --bound 5
+slang frontend: async-reset always_ff with an unsupported property Assert at .* not supported; using --frontend ebmc for this design$
+^\[main\.c\.p\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+UNSUPPORTED
