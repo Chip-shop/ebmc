@@ -380,10 +380,11 @@ std::optional<typet> loweringt::declaration_type(
         else
         {
           // Any other initializer used to send the whole design to native.
-          widen(member->sourceRange().start(), "enum initializer");
+          // An enumerator not declared for this scope keeps the plain gap.
           const auto it = enumerators.find({current.prefix, member});
           if(it == enumerators.end())
             gap(member->sourceRange().start(), "enum initializer");
+          widen(member->sourceRange().start(), "enum initializer");
           const auto &evaluated = it->second->getValue();
           if(!evaluated.isInteger() || evaluated.integer().hasUnknown())
             gap(member->sourceRange().start(), "four-state enum value");

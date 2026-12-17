@@ -1545,6 +1545,89 @@ require_lowering_gap(const std::string &source, const std::string &reason)
 }
 
 TEST_CASE(
+  "An enumerator only a property declares keeps its gap property-local",
+  "[ebmc][verilog]")
+{
+  // shape: field = an enum in a struct field of a property local (slang
+  // scopes it to the struct, so no module pass declares it); inline = an
+  // enum property local (its values are module members); module = a module
+  // enum. The last two used to send the whole design to native.
+  const std::string shape = GENERATE("field", "field-reversed", "inline", "module");
+  CAPTURE(shape);
+  const std::string local = shape == "inline"
+                              ? "enum bit [1:0] {A = 2'd1, B} v;"
+                              : "struct packed { enum bit [1:0] {A = 2'd1, "
+                                "B} e; } v;";
+  std::string text = "module main(input bit clk, a);\n";
+  if(shape == "module")
+    text += "  typedef enum bit [1:0] {M = 2'd1, N} m_t;\n  m_t m;\n";
+  else
+    text += "  property p_enum;\n    " + local + "\n    a |-> a;\n"
+            "  endproperty\n";
+  const std::string used = shape == "module"
+                             ? "  p1: assert property (@(posedge clk) a);\n"
+                             : "  p1: assert property (@(posedge clk) p_enum);\n";
+  const std::string cover = "  cover property (@(posedge clk) a);\n";
+  text += shape == "field-reversed" ? cover + used : used + cover;
+  text += "  ok: assert property (@(posedge clk) a || !a);\nendmodule\n";
+  temporary_filet file{"enum-scope", ".sv"};
+  const auto path = file();
+  std::ofstream(path) << text;
+  const bool local_gap = shape == "field" || shape == "field-reversed";
+  for(const auto *mode : {"slang", "slang-strict"})
+  {
+    CAPTURE(mode);
+    const char *argv[] = {"ebmc", "--frontend", mode, path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    std::ostringstream output;
+    stream_message_handlert messages{output};
+    if(cmdline.get_value("frontend") == "slang-strict")
+    {
+      try
+      {
+        slang_elaborate(cmdline, messages);
+        FAIL("strict accepted an unsupported design");
+      }
+      catch(const ebmc_errort &error)
+      {
+        CHECK(error.exit_code() == 2);
+        CHECK(
+          error.what().find(
+            shape == "module"   ? "unlabeled cover property"
+            : shape == "inline" ? "type <error>"
+                                : "enum initializer") != std::string::npos);
+      }
+      continue;
+    }
+    const auto model = slang_elaborate(cmdline, messages);
+    if(local_gap)
+    {
+      // As before compilation-unit and initializer widening: the gaps stay
+      // with their properties and the rest of the design is lowered.
+      REQUIRE(model.has_value());
+      CHECK(output.str().find("using --frontend ebmc") == std::string::npos);
+      const auto &symbols = model->symbol_table;
+      CHECK(
+        symbols.lookup_ref("Verilog::$root.main.p1")
+          .type.get("#slang_unsupported") == "unregistered enum type");
+      CHECK(
+        symbols.lookup_ref("Verilog::$root.main.cover.1")
+          .type.get("#slang_unsupported") == "unlabeled cover property");
+      CHECK(symbols.lookup_ref("Verilog::$root.main.ok")
+              .type.get("#slang_unsupported")
+              .empty());
+      continue;
+    }
+    // A widened enumerator next to a property gap still retries whole.
+    CHECK_FALSE(model.has_value());
+    CHECK(
+      output.str().find("enum initializer with an unsupported ") !=
+      std::string::npos);
+  }
+}
+
+TEST_CASE(
   "Assertion local effects require whole-design recovery",
   "[ebmc][verilog]")
 {
