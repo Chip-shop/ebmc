@@ -459,6 +459,21 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     }
     value = integral_operand(value);
     t = integral_type(t);
+    // A scalar negation or complement wraps around in one bit, as native
+    // computes it: on one-bit vectors, keyed on the result and the operand.
+    // (A complement of matching types returned above.)
+    if(
+      (u->op == U::Minus || u->op == U::BitwiseNot) &&
+      (t.id() == ID_bool || value.type().id() == ID_bool))
+    {
+      const typet vector = t.id() == ID_bool ? typet{unsignedbv_typet{1}} : t;
+      return typecast_exprt::conditional_cast(
+        node(
+          u->op == U::Minus ? ID_unary_minus : ID_bitnot,
+          vector,
+          {typecast_exprt::conditional_cast(value, vector)}),
+        t);
+    }
     if(u->op == U::Minus && t == value.type())
       t = value.type();
     const auto id = ids.find(u->op);
@@ -584,6 +599,48 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       id == ID_equal || id == ID_notequal || id == ID_lt || id == ID_le ||
       id == ID_gt || id == ID_ge || id == ID_verilog_implies)
       t = bool_typet{};
+    // Scalar arithmetic, shifts and bitwise operators wrap around in one bit
+    // (1800-2017 6.9). When the result or an operand is a scalar, compute them
+    // as native does, on one-bit vectors, and give the result its type. An
+    // and/or/xor of scalars to a scalar stays a Boolean operator. A scalar
+    // shift distance is a one-bit vector; any other distance keeps its type.
+    const bool shift = id == ID_shl || id == ID_lshr || id == ID_ashr;
+    const bool logic = id == ID_bitand || id == ID_bitor || id == ID_bitxor;
+    const bool lhs_bool = lhs.type().id() == ID_bool;
+    const bool rhs_bool = rhs.type().id() == ID_bool;
+    const bool t_bool = t.id() == ID_bool;
+    if(
+      (id == ID_plus || id == ID_minus || id == ID_mult || id == ID_div ||
+       id == ID_mod || id == ID_bitxnor || shift ||
+       (logic && !(lhs_bool && rhs_bool && t_bool))) &&
+      (lhs_bool || rhs_bool || t_bool))
+    {
+      const typet vector = t_bool ? typet{unsignedbv_typet{1}} : t;
+      const typet distance = !shift   ? vector
+                             : rhs_bool ? typet{unsignedbv_typet{1}}
+                                        : rhs.type();
+      return typecast_exprt::conditional_cast(
+        node(
+          id,
+          vector,
+          {typecast_exprt::conditional_cast(lhs, vector),
+           typecast_exprt::conditional_cast(rhs, distance)}),
+        t);
+    }
+    // CBMC has no ordered comparison of Booleans (it would compare a fresh
+    // literal): compare a scalar as a one-bit vector.
+    if(
+      (id == ID_lt || id == ID_le || id == ID_gt || id == ID_ge) &&
+      (lhs.type().id() == ID_bool || rhs.type().id() == ID_bool))
+    {
+      typet vector = unsignedbv_typet{1};
+      if(lhs.type().id() != ID_bool)
+        vector = lhs.type();
+      else if(rhs.type().id() != ID_bool)
+        vector = rhs.type();
+      lhs = typecast_exprt::conditional_cast(lhs, vector);
+      rhs = typecast_exprt::conditional_cast(rhs, vector);
+    }
     const auto bitwise = id == ID_bitand   ? ID_and
                          : id == ID_bitor  ? ID_or
                          : id == ID_bitxor ? ID_xor
@@ -647,6 +704,10 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       return node(
         ID_if, t, {std::move(test), arm(c->left(), yes), arm(c->right(), no)});
     }
+    // Slang matches a scalar arm with a one-bit vector arm and keeps the type
+    // of the first: give each arm the result type.
+    yes = typecast_exprt::conditional_cast(yes, t);
+    no = typecast_exprt::conditional_cast(no, t);
     auto result = if_exprt{std::move(test), std::move(yes), std::move(no)};
     result.type() = !enum_result && result.true_case().type() == t
                       ? result.true_case().type()
