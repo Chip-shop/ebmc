@@ -1032,9 +1032,20 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
       {
         if(p->isFromAssertion)
         {
+          // Record every sampling event of the assertion, including those of
+          // nested clocks, used named bodies and sampled-function clock
+          // arguments. An event that is not a plain posedge records nullptr,
+          // so shared_clock fails for the whole design.
+          auto events = makeVisitor(
+            [&](auto &v, const ClockingAssertionExpr &c)
+            {
+              assertion_clocks.insert(process_edge(c.clocking));
+              v.visitDefault(c);
+            },
+            [&](auto &, const ClockingEventExpression &e)
+            { assertion_clocks.insert(process_edge(e.timingControl)); });
           if(auto *a = module_assertion(*p))
-            if(auto *c = a->propertySpec.as_if<ClockingAssertionExpr>())
-              assertion_clocks.insert(process_edge(c->clocking));
+            a->propertySpec.visit(events);
         }
         else if(
           p->procedureKind == ProceduralBlockKind::AlwaysFF ||

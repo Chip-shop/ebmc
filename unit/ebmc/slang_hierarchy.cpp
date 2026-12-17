@@ -617,6 +617,224 @@ TEST_CASE(
   }
 }
 
+TEST_CASE(
+  "Multi-module temporal properties need one recorded clock",
+  "[ebmc][verilog]")
+{
+  // These are frontend-only checks. Never run a native evaluator on them:
+  // native drops the second clock.
+  const auto [body, gap] = GENERATE(table<std::string, std::string>(
+    {{"p: assert property (@(posedge clk) a |=> @(posedge clk2) b);",
+      "slang frontend: property Assert not supported"},
+     {"p: assert property (@(posedge clk) a |=> $rose(b, @(posedge clk2)));",
+      "slang frontend: property Assert not supported"},
+     {"property pa; @(posedge clk) a |=> b; endproperty\n"
+      "property pb; @(posedge clk2) a |=> b; endproperty\n"
+      "env: assume property (pb);\np: assert property (pa);",
+      "slang frontend: unverified named assertion clock not supported"}}));
+  temporary_filet file{"multi-clock", ".sv"};
+  const auto path = file();
+  std::ofstream(path)
+    << "module child(input bit clk, clk2, a, b);\n"
+    << body << "\nendmodule\n"
+    << "module main(input bit clk, clk2, a, b);\n"
+    << "child c(.clk(clk), .clk2(clk2), .a(a), .b(b));\nendmodule\n";
+  CAPTURE(body);
+  const char *argv[] = {
+    "ebmc", "--top", "main", "--frontend", "slang-strict", path.c_str()};
+  cmdlinet cmdline;
+  REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):"));
+  null_message_handlert messages;
+  try
+  {
+    (void)slang_elaborate(cmdline, messages);
+    FAIL("a second clock must keep the property a gap");
+  }
+  catch(const ebmc_errort &error)
+  {
+    WARN(error.what());
+    CHECK(error.exit_code() == 2);
+    CHECK(error.what().find(gap) != std::string::npos);
+  }
+}
+
+TEST_CASE(
+  "Four-state intermediate values stay off the multi-module route",
+  "[ebmc][verilog]")
+{
+  // Frontend-only: slang types / and % as four-state even on bit operands,
+  // and a cast can make a value four-state; neither may reach the widened
+  // rule, whose two-valued lowering would hide the x.
+  const std::string text = GENERATE(
+    "(x / y) == (x / y)", "(x % y) == (x % y)", "logic'(x[0]) == logic'(x[0])");
+  temporary_filet file{"four-state-intermediate", ".sv"};
+  const auto path = file();
+  std::ofstream(path)
+    << "module child(input bit clk, input bit [3:0] x, y);\n"
+    << "p: assert property (@(posedge clk) 1'b1 |=> " << text << ");\n"
+    << "endmodule\nmodule main(input bit clk, input bit [3:0] x, y);\n"
+    << "child c(.clk(clk), .x(x), .y(y));\nendmodule\n";
+  CAPTURE(text);
+  const char *argv[] = {
+    "ebmc", "--top", "main", "--frontend", "slang-strict", path.c_str()};
+  cmdlinet cmdline;
+  REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):"));
+  null_message_handlert messages;
+  try
+  {
+    (void)slang_elaborate(cmdline, messages);
+    FAIL("a four-state intermediate must keep the property a gap");
+  }
+  catch(const ebmc_errort &error)
+  {
+    WARN(error.what());
+    CHECK(error.exit_code() == 2);
+    CHECK(
+      error.what().find("slang frontend: property Assert not supported") !=
+      std::string::npos);
+  }
+}
+
+TEST_CASE(
+  "Hierarchical operands stay off the multi-module route",
+  "[ebmc][verilog]")
+{
+  // Frontend-only: a hierarchical read must not reach the widened rule (no
+  // native verdict is taken). A two-state child signal is stopped by the
+  // hierarchical rejection alone; a four-state one also by the type veto.
+  const std::string signal = GENERATE("logic s", "bit t");
+  const std::string name = signal.substr(signal.size() - 1);
+  temporary_filet file{"hierarchical-read", ".sv"};
+  const auto path = file();
+  std::ofstream(path)
+    << "module child; " << signal << "; endmodule\n"
+    << "module main(input bit clk); child c();\n"
+    << "p: assert property (@(posedge clk) 1'b1 |=> c." << name << " == c."
+    << name << ");\nendmodule\n";
+  CAPTURE(signal);
+  const char *argv[] = {
+    "ebmc", "--top", "main", "--frontend", "slang-strict", path.c_str()};
+  cmdlinet cmdline;
+  REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):"));
+  null_message_handlert messages;
+  try
+  {
+    (void)slang_elaborate(cmdline, messages);
+    FAIL("a hierarchical 4-state read must keep the property a gap");
+  }
+  catch(const ebmc_errort &error)
+  {
+    WARN(error.what());
+    CHECK(error.exit_code() == 2);
+    CHECK(
+      error.what().find("slang frontend: property Assert not supported") !=
+      std::string::npos);
+  }
+}
+
+TEST_CASE(
+  "A declared disable keeps a named property on the old rule",
+  "[ebmc][verilog]")
+{
+  // Frontend-only: a named property with its own disable iff and a temporal
+  // body in a multi-module design stays on the #152 named rule.
+  const std::string shape = GENERATE("named disable");
+  temporary_filet file{"named-disable", ".sv"};
+  const auto path = file();
+  std::ofstream(path)
+    << "module child(input bit clk, a, output bit q);\n"
+    << "always_ff @(posedge clk) q <= a;\nendmodule\n"
+    << "module main(input bit clk, r, a, b); bit q;\n"
+    << "child c(.clk(clk), .a(a), .q(q));\n"
+    << "property p; @(posedge clk) disable iff (r) a |=> b; endproperty\n"
+    << "assert property (p);\nendmodule\n";
+  CAPTURE(shape);
+  const char *argv[] = {
+    "ebmc", "--top", "main", "--frontend", "slang-strict", path.c_str()};
+  cmdlinet cmdline;
+  REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):"));
+  null_message_handlert messages;
+  try
+  {
+    (void)slang_elaborate(cmdline, messages);
+    FAIL("a declared disable must keep the named property a gap");
+  }
+  catch(const ebmc_errort &error)
+  {
+    WARN(error.what());
+    CHECK(error.exit_code() == 2);
+    CHECK(
+      error.what().find(
+        "slang frontend: unverified named assertion clock not supported") !=
+      std::string::npos);
+  }
+}
+
+TEST_CASE(
+  "A second clock in the inventory keeps an eligible property a gap",
+  "[ebmc][verilog]")
+{
+  // Frontend-only. p alone would take the multi-module rule. A second clock
+  // reached only through a used named body or a nested event must still keep
+  // p a gap, so the first error stays on p's line (2).
+  const std::string other = GENERATE(
+    "property pb; @(posedge clk2) a |=> b; endproperty\n"
+    "env: assume property (pb);",
+    "q: assert property (@(posedge clk) a |=> @(posedge clk2) b);");
+  temporary_filet file{"clock-inventory", ".sv"};
+  const auto path = file();
+  std::ofstream(path)
+    << "module child(input bit clk, clk2, a, b);\n"
+    << "p: assert property (@(posedge clk) a |=> b);\n"
+    << other << "\nendmodule\n"
+    << "module main(input bit clk, clk2, a, b);\n"
+    << "child c(.clk(clk), .clk2(clk2), .a(a), .b(b));\nendmodule\n";
+  CAPTURE(other);
+  const char *argv[] = {
+    "ebmc", "--top", "main", "--frontend", "slang-strict", path.c_str()};
+  cmdlinet cmdline;
+  REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):"));
+  null_message_handlert messages;
+  try
+  {
+    (void)slang_elaborate(cmdline, messages);
+    FAIL("the second clock must keep p a gap");
+  }
+  catch(const ebmc_errort &error)
+  {
+    const auto line = error.location().get_line();
+    WARN("line " << line << ": " << error.what());
+    CHECK(error.exit_code() == 2);
+    CHECK(line == "2");
+  }
+  // Relaxed: each property's own outcome. p itself must keep a gap.
+  const char *relaxed[] = {
+    "ebmc", "--top", "main", "--frontend", "slang", path.c_str()};
+  cmdlinet relaxed_cmdline;
+  REQUIRE_FALSE(relaxed_cmdline.parse(6, relaxed, "(top):(frontend):"));
+  const auto model = slang_elaborate(relaxed_cmdline, messages);
+  REQUIRE(model.has_value());
+  std::vector<std::string> outcomes;
+  std::string p_gap = "missing";
+  for(const auto &entry : model->symbol_table.symbols)
+    if(entry.second.is_property)
+    {
+      const auto gap = id2string(entry.second.type.get("#slang_unsupported"));
+      outcomes.push_back(
+        id2string(entry.second.base_name) + "=" +
+        (gap.empty() ? std::string("lowered") : gap));
+      if(entry.second.base_name == "p")
+        p_gap = gap;
+    }
+  std::sort(outcomes.begin(), outcomes.end());
+  std::string list;
+  for(const auto &o : outcomes)
+    list += o + "; ";
+  WARN("gaps: " << list);
+  CHECK(p_gap != "missing");
+  CHECK_FALSE(p_gap.empty());
+}
+
 TEST_CASE("Unrelated properties do not prevent safe retries", "[ebmc][verilog]")
 {
   const std::string text = GENERATE(
