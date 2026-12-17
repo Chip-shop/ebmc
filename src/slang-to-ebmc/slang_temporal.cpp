@@ -663,6 +663,24 @@ temporal_hazard(const AssertionExpr &a, bool disabled, bool cover, bool retry)
         problem = "variable completion under disable iff";
       terms = self(self, d->expr, neg, both);
     }
+    else if(auto *c = expr.as_if<SequenceConcatExpr>())
+    {
+      // A concatenation of fixed delays and state predicates has at most one
+      // match point and linear cost; count its elements without marking it an
+      // independently expanding sequence.
+      bool fixed = !c->elements.empty();
+      for(const auto &e : c->elements)
+        if(
+          !e.delay.max || e.delay.min != *e.delay.max || !is_state(*e.sequence))
+        {
+          fixed = false;
+          break;
+        }
+      if(fixed)
+        terms = c->elements.size();
+      else
+        compound_sequence = true;
+    }
     else
       compound_sequence = true;
     if(terms > limit)

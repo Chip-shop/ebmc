@@ -2679,3 +2679,74 @@ endmodule
   stream_message_handlert messages{output};
   CHECK(slang_elaborate(cmdline, messages).has_value());
 }
+
+TEST_CASE(
+  "Named property clocking and ranged-delay temporal guards stay enforced",
+  "[ebmc][verilog]")
+{
+  const auto require_property_gap =
+    [](const std::string &source, const std::string &prop, const char *reason)
+  {
+    temporary_filet fixture{"prop-gap", ".sv"};
+    const auto path = fixture();
+    std::ofstream(path) << source;
+    for(const auto *frontend : {"slang", "slang-strict"})
+    {
+      CAPTURE(frontend, prop, reason);
+      const char *argv[] = {"ebmc", "--frontend", frontend, path.c_str()};
+      cmdlinet cmdline;
+      REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+      std::ostringstream output;
+      stream_message_handlert messages{output};
+      if(cmdline.get_value("frontend") == "slang")
+      {
+        const auto model = slang_elaborate(cmdline, messages);
+        REQUIRE(model.has_value());
+        CHECK(
+          model->symbol_table.lookup_ref("Verilog::$root.main." + prop)
+            .type.get("#slang_unsupported") == reason);
+      }
+      else
+      {
+        try
+        {
+          slang_elaborate(cmdline, messages);
+          FAIL("Strict mode must reject the unsupported property");
+        }
+        catch(const ebmc_errort &error)
+        {
+          CHECK(error.exit_code() == 2);
+          CHECK(error.what().find(reason) != std::string::npos);
+        }
+      }
+    }
+  };
+  // Ranged delays with iff still trigger the compound-sequence guard.
+  require_property_gap(
+    R"(
+module main(input bit clk, a, b);
+  p: assert property (@(posedge clk) (##[1:2] a) |-> (b iff s_nexttime !b));
+endmodule
+)",
+    "p",
+    "temporal expansion with compound sequence");
+  // Parenthesized clocks in named properties still enforce clock checks.
+  require_property_gap(
+    R"(
+module main(input bit clk1, clk2, a);
+  property p; (@(posedge clk1) a); endproperty
+  c: assert property (@(posedge clk2) p);
+endmodule
+)",
+    "c",
+    "conflicting named assertion clock");
+  require_property_gap(
+    R"(
+module main(input bit clk1, clk2, a, b);
+  property p; @(posedge clk1) a |-> (@(posedge clk2) b); endproperty
+  c: assert property (p);
+endmodule
+)",
+    "c",
+    "property Assert");
+}
