@@ -482,10 +482,486 @@ loweringt::statement(const Statement &s, bool interface_scope)
     result.id(ID_continue);
   else if(s.kind == StatementKind::Empty)
     result.id(ID_skip);
+  else if(const auto *timed = s.as_if<TimedStatement>();
+          timed && zero_delay.count(timed))
+  {
+    // Used to send the whole design to native ("statement Timed").
+    widen(at, "zero-delay initial assignment");
+    return statement(timed->stmt, interface_scope);
+  }
   else
     gap(at, "statement " + std::string(toString(s.kind)));
   result.add_source_location() = location(sources, at);
   return result;
+}
+
+// `#0 v = CONST;` statements, from initial blocks made only of such
+// statements, run in the inactive region of time 0. They lower as plain
+// initial assignments only where no time-0 code can tell the difference:
+// each v is a module variable (or its module's output port) without
+// declaration initializer, referenced elsewhere only inside edge-only
+// processes or read by continuous assigns and always_comb / always_latch /
+// always @*. A plain port connection is a continuous alias: the child input
+// port v drives, and the parent net v drives as an output port, obey the
+// same rules and are never written otherwise. Every other initial block and
+// variable initializer reads no variable and calls nothing; and every event
+// control in the design is a plain edge of a top-level input port that no
+// gate, continuous assign or port actual drives inside the design. A
+// primitive terminal or an unconnected child output rejects what it names.
+void loweringt::index_zero_delay(const InstanceSymbol &top)
+{
+  // Symbols a node names: read and written are tracked separately, so a write
+  // never hides a read. Names in an assignment target (indices included)
+  // count as both.
+  struct uset
+  {
+    bool read = false, written = false;
+  };
+  using Refs = std::map<const Symbol *, uset>;
+  const auto refs = [](const auto &node)
+  {
+    Refs out;
+    const auto target = [&](const Expression &lhs)
+    {
+      lhs.visit(makeVisitor(
+        [&](auto &, const NamedValueExpression &n)
+        { out[&n.symbol].read = out[&n.symbol].written = true; },
+        [&](auto &, const HierarchicalValueExpression &h)
+        { out[&h.symbol].read = out[&h.symbol].written = true; }));
+    };
+    node.visit(makeVisitor(
+      [&](auto &v, const AssignmentExpression &a)
+      {
+        target(a.left());
+        a.right().visit(v);
+      },
+      [&](auto &v, const UnaryExpression &u)
+      {
+        using U = UnaryOperator;
+        if(
+          u.op == U::Preincrement || u.op == U::Postincrement ||
+          u.op == U::Predecrement || u.op == U::Postdecrement)
+          target(u.operand());
+        v.visitDefault(u);
+      },
+      [&](auto &v, const ProceduralAssignStatement &f)
+      {
+        target(f.assignment);
+        v.visitDefault(f);
+      },
+      [&](auto &, const NamedValueExpression &n) { out[&n.symbol].read = true; },
+      [&](auto &, const HierarchicalValueExpression &h)
+      { out[&h.symbol].read = out[&h.symbol].written = true; }));
+    return out;
+  };
+  const auto is_variable = [](const Symbol &x)
+  {
+    return x.kind == SymbolKind::Variable || x.kind == SymbolKind::Net ||
+           x.kind == SymbolKind::Port;
+  };
+  bool design_ok = true;
+  std::set<const Symbol *> rejected;
+  std::vector<std::pair<const ProceduralBlockSymbol *,
+                        std::vector<const TimedStatement *>>>
+    blocks;
+  // Child input port symbol -> the connected symbol in the parent.
+  std::map<const Symbol *, const Symbol *> connected;
+  // Plain port connections, each a continuous alias (IEEE 1800-2017
+  // 23.3.3): a parent symbol -> the child input ports it drives, and a child
+  // output port -> the parent symbols it drives.
+  std::map<const Symbol *, std::vector<const Symbol *>> drives_input,
+    drives_parent;
+  // Port drivers of each parent symbol, and symbols an edge-only process
+  // writes: an alias may have neither a second driver nor such a write.
+  std::map<const Symbol *, std::size_t> port_drivers;
+  std::set<const Symbol *> edge_written;
+  // Symbols with a driver inside the design other than a plain input
+  // connection (continuous assign, gate or switch terminal, output or inout
+  // actual): never an event origin.
+  std::set<const Symbol *> driven;
+  const auto edge_only = [](const ProceduralBlockSymbol &p)
+  {
+    const auto *timed = p.getBody().as_if<TimedStatement>();
+    if(!timed)
+      return false;
+    const auto edge = [](const TimingControl &t)
+    {
+      const auto *e = t.as_if<SignalEventControl>();
+      return e && e->edge != EdgeKind::None;
+    };
+    if(const auto *list = timed->timing.as_if<EventListControl>())
+      return std::all_of(
+        list->events.begin(), list->events.end(),
+        [&](const TimingControl *t) { return edge(*t); });
+    return edge(timed->timing);
+  };
+  // `#0 v = CONST;` with CONST reading no variable and calling nothing.
+  const auto zero_init = [&](const Statement &s) -> const TimedStatement *
+  {
+    const auto *timed = s.as_if<TimedStatement>();
+    const auto *delay = timed ? timed->timing.as_if<DelayControl>() : nullptr;
+    if(!delay)
+      return nullptr;
+    const auto *zero =
+      delay->expr.unwrapImplicitConversions().as_if<IntegerLiteral>();
+    if(!zero)
+      return nullptr;
+    const SVInt value = zero->getValue();
+    if(value.hasUnknown() || value.getActiveBits() != 0)
+      return nullptr;
+    const auto *expr = timed->stmt.as_if<ExpressionStatement>();
+    const auto *assign =
+      expr ? expr->expr.as_if<AssignmentExpression>() : nullptr;
+    if(!assign || assign->isCompound() || assign->timingControl)
+      return nullptr;
+    const auto *target = assign->left().as_if<NamedValueExpression>();
+    if(!target || target->symbol.kind != SymbolKind::Variable)
+      return nullptr;
+    bool constant = true;
+    assign->right().visit(makeVisitor(
+      [&](auto &, const NamedValueExpression &n)
+      {
+        constant &= n.symbol.kind == SymbolKind::Parameter ||
+                     n.symbol.kind == SymbolKind::EnumValue;
+      },
+      [&](auto &, const HierarchicalValueExpression &) { constant = false; },
+      [&](auto &, const CallExpression &) { constant = false; }));
+    return constant ? timed : nullptr;
+  };
+  // A time-0 one-shot (another initial block, a variable initializer) may
+  // only write whole variables with values that read no variable: a plain
+  // destination is skipped, any other named variable (an index included),
+  // update, force or call rejects.
+  const auto constant_only = [&](const auto &node)
+  {
+    bool ok = true;
+    node.visit(makeVisitor(
+      [&](auto &v, const AssignmentExpression &a)
+      {
+        if(a.isCompound() || !a.left().as_if<NamedValueExpression>())
+          ok = false;
+        a.right().visit(v);
+      },
+      [&](auto &v, const UnaryExpression &u)
+      {
+        using U = UnaryOperator;
+        if(
+          u.op == U::Preincrement || u.op == U::Postincrement ||
+          u.op == U::Predecrement || u.op == U::Postdecrement)
+          ok = false;
+        v.visitDefault(u);
+      },
+      [&](auto &, const ProceduralAssignStatement &) { ok = false; },
+      [&](auto &, const NamedValueExpression &n)
+      { ok &= !is_variable(n.symbol); },
+      [&](auto &, const HierarchicalValueExpression &) { ok = false; },
+      [&](auto &, const CallExpression &) { ok = false; }));
+    return ok;
+  };
+  std::vector<const TimingControl *> events;
+  const std::function<void(const TimingControl &)> event =
+    [&](const TimingControl &t)
+  {
+    if(const auto *list = t.as_if<EventListControl>())
+      for(const auto *e : list->events)
+        event(*e);
+    else if(!t.as_if<DelayControl>() && !t.as_if<ImplicitEventControl>())
+      events.push_back(&t);
+  };
+  top.visit(makeVisitor(
+    [&](auto &v, const GenerateBlockSymbol &block)
+    {
+      if(!block.isUninstantiated)
+        v.visitDefault(block);
+    },
+    [&](auto &v, const InstanceSymbol &instance)
+    {
+      for(const auto *c : instance.getPortConnections())
+      {
+        const auto *e = c->getExpression();
+        const auto *port = c->port.as_if<PortSymbol>();
+        const bool in = port && port->direction == ArgumentDirection::In;
+        const bool out = port && port->direction == ArgumentDirection::Out;
+        if(!e)
+        {
+          // An unconnected child output has no plain parent actual.
+          if(&instance != &top && out && port->internalSymbol)
+            rejected.insert(port->internalSymbol);
+          continue;
+        }
+        const Expression *actual = e;
+        if(const auto *a = e->as_if<AssignmentExpression>(); a && out)
+          actual = &a->left();
+        const auto *n =
+          actual->unwrapImplicitConversions().as_if<NamedValueExpression>();
+        if(n && port && port->internalSymbol && (in || out))
+        {
+          if(in)
+          {
+            connected[port->internalSymbol] = &n->symbol;
+            drives_input[&n->symbol].push_back(port->internalSymbol);
+          }
+          else
+          {
+            drives_parent[port->internalSymbol].push_back(&n->symbol);
+            ++port_drivers[&n->symbol];
+          }
+          continue;
+        }
+        // Any other connection (an expression, inout, ref, interface)
+        // rejects everything it names, and the port itself.
+        for(const auto &[x, use] : refs(*e))
+        {
+          rejected.insert(x);
+          if(!in)
+            driven.insert(x);
+        }
+        if(port && port->internalSymbol)
+          rejected.insert(port->internalSymbol);
+      }
+      v.visitDefault(instance);
+    },
+    [&](auto &v, const PrimitiveInstanceSymbol &primitive)
+    {
+      // A gate or switch terminal is a further driver or reader.
+      for(const auto *e : primitive.getPortConnections())
+        if(e)
+          for(const auto &[x, use] : refs(*e))
+          {
+            rejected.insert(x);
+            driven.insert(x);
+          }
+      v.visitDefault(primitive);
+    },
+    [&](auto &v, const TimedStatement &t)
+    {
+      event(t.timing);
+      v.visitDefault(t);
+    },
+    [&](auto &v, const ClockingAssertionExpr &c)
+    {
+      event(c.clocking);
+      v.visitDefault(c);
+    },
+    [&](auto &v, const ClockingEventExpression &c)
+    {
+      event(c.timingControl);
+      v.visitDefault(c);
+    },
+    [&](auto &v, const ClockingBlockSymbol &c)
+    {
+      event(c.getEvent());
+      v.visitDefault(c);
+    },
+    [&](auto &v, const CallExpression &call)
+    {
+      if(!call.isSystemCall())
+        for(const auto *arg : call.arguments())
+          for(const auto &[x, use] : refs(*arg))
+            rejected.insert(x);
+      v.visitDefault(call);
+    },
+    [&](auto &v, const HierarchicalValueExpression &h)
+    {
+      rejected.insert(&h.symbol);
+      v.visitDefault(h);
+    },
+    [&](auto &, const SubroutineSymbol &sub)
+    {
+      for(const auto &[x, use] : refs(sub.getBody()))
+        rejected.insert(x);
+    },
+    [&](auto &v, const VariableSymbol &var)
+    {
+      if(const auto *init = var.getInitializer())
+      {
+        for(const auto &[x, use] : refs(*init))
+          rejected.insert(x);
+        design_ok &= constant_only(*init);
+      }
+      v.visitDefault(var);
+    },
+    [&](auto &v, const NetSymbol &net)
+    {
+      // A net initializer is a continuous assignment: reads are allowed.
+      if(const auto *init = net.getInitializer())
+        for(const auto &[x, use] : refs(*init))
+          if(use.written)
+            rejected.insert(x);
+      v.visitDefault(net);
+    },
+    [&](auto &v, const ContinuousAssignSymbol &c)
+    {
+      if(const auto *a = c.getAssignment().as_if<AssignmentExpression>())
+        for(const auto &[x, use] : refs(*a))
+          if(use.written)
+          {
+            rejected.insert(x);
+            driven.insert(x);
+          }
+      v.visitDefault(c);
+    },
+    [&](auto &v, const ProceduralBlockSymbol &p)
+    {
+      const auto &body = p.getBody();
+      const auto kind = p.procedureKind;
+      if(kind == ProceduralBlockKind::Initial)
+      {
+        std::vector<const Statement *> list{&body};
+        if(const auto *block = body.as_if<BlockStatement>();
+           block && !block->blockSymbol &&
+           block->blockKind == StatementBlockKind::Sequential)
+        {
+          list = {&block->body};
+          if(const auto *items = block->body.as_if<StatementList>())
+            list.assign(items->list.begin(), items->list.end());
+        }
+        std::vector<const TimedStatement *> inits;
+        for(const auto *statement : list)
+          if(const auto *init = zero_init(*statement))
+            inits.push_back(init);
+        if(!inits.empty() && inits.size() == list.size())
+          blocks.emplace_back(&p, std::move(inits));
+        else
+        {
+          for(const auto &[x, use] : refs(body))
+            rejected.insert(x);
+          design_ok &= constant_only(body);
+        }
+      }
+      else if(
+        !p.isFromAssertion &&
+        (edge_only(p) && (kind == ProceduralBlockKind::Always ||
+                          kind == ProceduralBlockKind::AlwaysFF)))
+      {
+        // Edge-only processes act on transitions: any use is allowed.
+        for(const auto &[x, use] : refs(body))
+          if(use.written)
+            edge_written.insert(x);
+      }
+      else if(
+        !p.isFromAssertion &&
+        (kind == ProceduralBlockKind::AlwaysComb ||
+         kind == ProceduralBlockKind::AlwaysLatch ||
+         (kind == ProceduralBlockKind::Always &&
+          body.as_if<TimedStatement>() &&
+          body.as<TimedStatement>().timing.as_if<ImplicitEventControl>())))
+      {
+        for(const auto &[x, use] : refs(body))
+          if(use.written)
+            rejected.insert(x);
+      }
+      else
+        for(const auto &[x, use] : refs(body))
+          rejected.insert(x);
+      v.visitDefault(p);
+    }));
+  // Slang keeps a default disable only on the compilation, not as a member.
+  for(const auto &[scope, condition] : compilation.getDefaultDisableMap())
+    if(condition)
+      for(const auto &[x, use] : refs(*condition))
+        rejected.insert(x);
+  // Every event control: a plain edge of a top-level input port.
+  const auto top_input = [&](const Symbol *x)
+  {
+    for(std::size_t depth = 0; x && depth < 64; ++depth)
+    {
+      // No hop may be driven inside the design (a coerced input port).
+      if(driven.count(x) || port_drivers.count(x))
+        return false;
+      for(const auto *port : top.body.getPortList())
+        if(const auto *p = port->as_if<PortSymbol>();
+           p && p->internalSymbol == x && p->direction == ArgumentDirection::In)
+          return true;
+      const auto it = connected.find(x);
+      x = it == connected.end() ? nullptr : it->second;
+    }
+    return false;
+  };
+  for(const auto *t : events)
+  {
+    const auto *e = t->as_if<SignalEventControl>();
+    const auto *n = e ? e->expr.unwrapImplicitConversions()
+                          .as_if<NamedValueExpression>()
+                      : nullptr;
+    design_ok &= e && !e->iffCondition &&
+                 (e->edge == EdgeKind::PosEdge ||
+                  e->edge == EdgeKind::NegEdge) &&
+                 n && top_input(&n->symbol);
+  }
+  if(!design_ok)
+    return;
+  // An input, inout or ref port: driven from outside its module.
+  const auto external = [](const Symbol &a)
+  {
+    const auto *scope = a.getParentScope();
+    const auto *body =
+      scope ? scope->asSymbol().as_if<InstanceBodySymbol>() : nullptr;
+    if(body)
+      for(const auto *q : body->getPortList())
+        if(const auto *port = q->as_if<PortSymbol>();
+           port && port->internalSymbol == &a &&
+           port->direction != ArgumentDirection::Out)
+          return true;
+    return false;
+  };
+  // Each v is written by one `#0` statement in the whole design.
+  std::map<const Symbol *, std::size_t> writes;
+  for(const auto &[block, inits] : blocks)
+    for(const auto *timed : inits)
+      ++writes[&timed->stmt.as<ExpressionStatement>()
+                  .expr.as<AssignmentExpression>()
+                  .left()
+                  .as<NamedValueExpression>()
+                  .symbol];
+  for(const auto &[block, inits] : blocks)
+  {
+    bool ok = true;
+    for(const auto *timed : inits)
+    {
+      const auto &x = timed->stmt.as<ExpressionStatement>()
+                        .expr.as<AssignmentExpression>()
+                        .left()
+                        .as<NamedValueExpression>()
+                        .symbol;
+      const auto *scope = x.getParentScope();
+      const auto *body =
+        scope ? scope->asSymbol().as_if<InstanceBodySymbol>() : nullptr;
+      // v itself may be an output port (not input, inout or ref).
+      ok &= body &&
+            body->getDefinition().definitionKind == DefinitionKind::Module &&
+            !external(x) && writes[&x] == 1 && !port_drivers.count(&x) &&
+            !x.as<VariableSymbol>().getInitializer();
+      // The alias closure through plain port connections: every symbol in it
+      // obeys the same rules as v (no write but v's own #0, no initializer).
+      std::set<const Symbol *> seen{&x};
+      std::vector<const Symbol *> work{&x};
+      while(!work.empty())
+      {
+        const auto *a = work.back();
+        work.pop_back();
+        ok &= !rejected.count(a);
+        if(a != &x)
+        {
+          const auto *var = a->as_if<VariableSymbol>();
+          const auto *net = a->as_if<NetSymbol>();
+          ok &= (var && !var->getInitializer()) ||
+                (net && !net->getInitializer());
+          // Exactly one driver: the port connection that made it an alias.
+          ok &= !writes.count(a) && !edge_written.count(a) &&
+                port_drivers[a] + external(*a) == 1;
+        }
+        for(const auto *next : drives_input[a])
+          if(seen.insert(next).second)
+            work.push_back(next);
+        for(const auto *next : drives_parent[a])
+          if(seen.insert(next).second)
+            work.push_back(next);
+      }
+    }
+    if(ok)
+      zero_delay.insert(inits.begin(), inits.end());
+  }
 }
 
 const SignalEventControl &loweringt::posedge(const TimingControl &timing)

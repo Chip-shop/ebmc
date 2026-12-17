@@ -1846,6 +1846,180 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "A zero delay lowers only for the only time-0 writer",
+  "[ebmc][verilog]")
+{
+  struct shapet
+  {
+    const char *name, *items;
+    bool lowered;
+    std::string modules;
+    // Strict mode stops first on this slang diagnostic (port coercion is a
+    // default warning, an error under -Werror); relaxed mode keeps the gap.
+    std::string strict;
+    const char *ports = "input bit clk, d";
+  };
+  // Children for the port-alias shapes; each is instantiated by its shape.
+  const char *fsm = "module fsm(input bit clk, s, output bit o);\n"
+                    "  bit st, n;\n  always_comb n = s | st;\n"
+                    "  always_ff @(posedge clk) st <= n & s;\n"
+                    "  assign o = s;\nendmodule\n";
+  const char *loop =
+    "module loop(clk, q);\n  input bit clk;\n  output q;\n  reg q;\n"
+    "  initial begin #0 q = 1'b1; end\n"
+    "  always @(posedge clk) q <= q;\nendmodule\n";
+  const shapet shape = GENERATE_COPY(
+    shapet{"initial", "initial begin #0 a = 1'b1; #0 b <= 1'b0; end", true},
+    shapet{"edge-writer",
+           "initial #0 a = 1'b1; always @(posedge clk) a <= ~a;", true},
+    shapet{"one", "initial #1 a = 1'b1;", false},
+    shapet{"always", "always @(posedge clk) #0 a = 1'b1;", false},
+    shapet{"non-assignment", "initial #0 if(d) a = 1'b1;", false},
+    shapet{"select", "initial #0 m[0] = 1'b1;", false},
+    shapet{"two-blocks", "initial a = 1'b0; initial #0 a = 1'b1;", false},
+    shapet{"same-block", "initial begin #0 a = 1'b1; a = 1'b0; end", false},
+    shapet{"initializer", "initial #0 c = 1'b1;", false},
+    shapet{"level-writer", "always @* if(d) a = 1'b0; initial #0 a = 1'b1;",
+           false},
+    shapet{"increment", "initial begin #0 a = 1'b1; a++; end", false},
+    shapet{"mixed-block", "initial begin #0 a = 1'b1; b = 1'b0; end", false},
+    shapet{"other-initial-read", "initial #0 a = 1'b1; initial b = a;", false},
+    shapet{"comb-read-to-initial",
+           "initial #0 a = 1'b1; wire y = a; initial b = y;", false},
+    shapet{"comb-clock",
+           "initial #0 a = 1'b1; wire y = a; always @(posedge y) b <= d;",
+           false},
+    shapet{"variable-rhs", "initial #0 a = d;", false},
+    shapet{"compound", "initial #0 a |= 1'b1;", false},
+    shapet{"intra-delay", "initial #0 a = #1 1'b1;", false},
+    shapet{"index-read",
+           "initial #0 a = 1'b1; wire y = a; initial m[y] = 1'b1;", false},
+    shapet{"read-after-write",
+           "reg f; initial #0 a = 1'b1; initial begin b = 1'b0; f = b; end",
+           false},
+    shapet{"constant-initial",
+           "reg f; initial #0 a = 1'b1; initial begin b = 1'b0; f = 1'b1; end",
+           true},
+    shapet{"self-read", "reg f; initial #0 a = 1'b1; initial f = f + 1'b1;",
+           false},
+    shapet{"default-disable",
+           "initial #0 a = 1'b1; default disable iff (a); "
+           "q: assert property (@(posedge clk) disable iff (1'b0) d);",
+           false},
+    shapet{"comb-read", "initial #0 a = 1'b1; wire y = a;", true},
+    shapet{"input-alias",
+           "initial #0 a = 1'b1; wire o; fsm u(.clk(clk), .s(a), .o(o));",
+           true, fsm},
+    shapet{"input-chain", "initial #0 a = 1'b1; mid u(.s(a));", true,
+           "module leaf(input bit s);\n  wire y = s;\nendmodule\n"
+           "module mid(input bit s);\n  leaf u(.s(s));\nendmodule\n"},
+    shapet{"output-alias", "wire w; loop u(.clk(clk), .q(w)); wire y = w;",
+           true, loop},
+    shapet{"alias-initial", "initial #0 a = 1'b1; rd u(.s(a));", false,
+           "module rd(input bit s);\n  bit r;\n  initial r = s;\n"
+           "endmodule\n"},
+    shapet{"alias-event", "initial #0 a = 1'b1; ev u(.s(a));", false,
+           "module ev(input bit s);\n  bit r;\n"
+           "  always @(posedge s) r <= 1'b1;\nendmodule\n"},
+    shapet{"alias-assert", "initial #0 a = 1'b1; as u(.clk(clk), .s(a));",
+           false,
+           "module as(input bit clk, s);\n"
+           "  q: assert property (@(posedge clk) s);\nendmodule\n"},
+    shapet{"alias-written",
+           "wire w; loop u(.clk(clk), .q(w)); assign w = d;", false, loop,
+           "output net port 'w' coerced to 'inout'"},
+    shapet{"two-drivers",
+           "wire w; loop u(.clk(clk), .q(w)); loop v(.clk(clk), .q(w));",
+           false, loop},
+    shapet{"expression-actual",
+           "initial #0 a = 1'b1; wire o; fsm u(.clk(clk), .s(~a), .o(o));",
+           false, fsm},
+    shapet{"primitive-driver",
+           "wire w; loop u(.clk(clk), .q(w)); bufif1 g(w, d, d);", false,
+           loop, "output net port 'w' coerced to 'inout'"},
+    shapet{"input-port-actual", "loop u(.clk(clk), .q(d));", false, loop,
+           "", "input wire clk, d"},
+    shapet{"driven-input-alias",
+           "initial #0 a = 1'b1; mid mi(.clk(clk), .s(a));", false,
+           std::string(loop) +
+             "module mid(input wire clk, s);\n  wire y = s;\n"
+             "  loop u(.clk(clk), .q(s));\nendmodule\n"},
+    shapet{"unconnected-output", "loop u(.clk(clk), .q());", false, loop},
+    shapet{"coerced-clock",
+           "initial #0 a = 1'b1; assign clk = a; "
+           "always @(posedge clk) b <= 1'b1;",
+           false, "", "input net port 'clk' coerced to 'inout'",
+           "input wire clk, d"},
+    shapet{"inout", "wire w; loop u(.clk(clk), .q(w)); io v(.x(w));",
+           false,
+           std::string(loop) + "module io(inout wire x);\nendmodule\n",
+           "output net port 'w' coerced to 'inout'"});
+  CAPTURE(shape.name);
+  std::string text = shape.modules + "module main(" + shape.ports +
+                     ");\n  reg a, b;\n"
+                     "  reg [1:0] m;\n  reg c = 1'b0;\n  ";
+  text += std::string(shape.items) + "\n";
+  // The check names no variable a #0 statement could write.
+  text += "  p: assert property (@(posedge clk) d || !d);\n";
+  const bool gap = GENERATE(false, true);
+  if(gap)
+    text += "  cover property (@(posedge clk) d);\n";
+  text += "endmodule\n";
+  CAPTURE(gap);
+  temporary_filet file{"zero-delay", ".sv"};
+  const auto path = file();
+  std::ofstream(path) << text;
+  for(const auto *mode : {"slang-strict", "slang"})
+  {
+    CAPTURE(mode);
+    const char *argv[] = {"ebmc", "--frontend", mode, path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    std::ostringstream output;
+    stream_message_handlert messages{output};
+    const std::string reason = !shape.lowered ? "statement Timed"
+                               : gap ? "unlabeled cover property"
+                                     : "";
+    if(cmdline.get_value("frontend") == "slang-strict")
+    {
+      if(reason.empty())
+      {
+        REQUIRE(slang_elaborate(cmdline, messages).has_value());
+        continue;
+      }
+      try
+      {
+        slang_elaborate(cmdline, messages);
+        FAIL("strict accepted an unsupported design");
+      }
+      catch(const ebmc_errort &error)
+      {
+        CHECK(error.exit_code() == 2);
+        // Strict may reject the invalid default disable first.
+        if(std::string(shape.name) != "default-disable")
+          CHECK(
+            error.what().find(shape.strict.empty() ? reason : shape.strict) !=
+            std::string::npos);
+      }
+      continue;
+    }
+    const auto model = slang_elaborate(cmdline, messages);
+    if(!shape.lowered || gap)
+    {
+      // The whole design goes to native, as it did before.
+      CHECK_FALSE(model.has_value());
+      CHECK(
+        output.str().find(
+          shape.lowered ? "zero-delay initial assignment with an unsupported"
+                        : "statement Timed") != std::string::npos);
+      continue;
+    }
+    REQUIRE(model.has_value());
+    CHECK(output.str().find("not supported") == std::string::npos);
+  }
+}
+
+TEST_CASE(
   "Assertion local effects require whole-design recovery",
   "[ebmc][verilog]")
 {

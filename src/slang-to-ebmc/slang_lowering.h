@@ -166,6 +166,9 @@ class loweringt
   exprt match_items(exprt, std::span<const Expression *const>, SourceLocation)
     const;
   void index_assertion_locals(const InstanceSymbol &);
+  // `#0 x = v;` statements of initial blocks that lower as the assignment.
+  std::set<const Statement *> zero_delay;
+  void index_zero_delay(const InstanceSymbol &);
   void named_declaration(const Symbol &symbol);
   exprt declaration_body(const syntax::SyntaxNode &node) const;
   exprt named_call(

@@ -1303,6 +1303,7 @@ symbol_tablet loweringt::run(
     input_paths.emplace(std::filesystem::weakly_canonical(file), file);
   index_blocks();
   index_assertion_locals(top);
+  index_zero_delay(top);
   declare_unit_types(top);
   std::vector<modulet> modules;
   declare_modules(top, modules);
