@@ -422,6 +422,44 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "An unclocked property falls back only through the retry screen",
+  "[ebmc][verilog]")
+{
+  // These are frontend-only checks. Never run a native evaluator on them.
+  // Expected: "" = a whole-design fallback; otherwise the exit 2 reason.
+  const auto [guard, reason] = GENERATE(table<std::string, std::string>(
+    {{"a |-> ##1 b", ""},
+     {"a ##[+] b |-> d", "unbounded or invalid sequence delay"},
+     {"a[*0:1] ##[1:2] d |-> b", "empty sequence in ranged delay"}}));
+  temporary_filet file{"unclocked", ".sv"};
+  const auto path = file();
+  std::ofstream(path)
+    << "module main(input bit clk, a, b, d);\n"
+    << "reg q = 0; always @(posedge clk) q <= a;\n"
+    << "property follows; q |=> a; endproperty\n"
+    << "p: assert property (follows);\n"
+    << "guard: assert property (@(posedge clk) " << guard << "); endmodule\n";
+  const char *argv[] = {"ebmc", "--frontend", "slang", path.c_str()};
+  cmdlinet cmdline;
+  CAPTURE(guard);
+  REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+  null_message_handlert messages;
+  try
+  {
+    const auto model = slang_elaborate(cmdline, messages);
+    REQUIRE(reason.empty());
+    CHECK_FALSE(model.has_value());
+  }
+  catch(const ebmc_errort &error)
+  {
+    CAPTURE(error.what());
+    REQUIRE_FALSE(reason.empty());
+    CHECK(error.exit_code() == 2);
+    CHECK(error.what().find(reason) != std::string::npos);
+  }
+}
+
+TEST_CASE(
   "Drift guard: retry and first pass share the expansion budget",
   "[ebmc][verilog]")
 {
@@ -1774,4 +1812,43 @@ endmodule
   auto &p = std::get<resident_modelt>(model).properties.properties;
   REQUIRE(p.size() == 1);
   CHECK(p.front().status == resident_propertyt::statust::ASSUMED);
+}
+
+TEST_CASE(
+  "Resident injection is refused after an unclocked fallback",
+  "[ebmc][resident]")
+{
+  register_language(new_verilog_language);
+  format_hooks();
+  temporary_filet fixture{"unclocked-resident", ".sv"};
+  std::ofstream(fixture()) << R"(
+module main(input wire clk, input bit a);
+  bit d1 = 0, d2 = 0;
+  always_ff @(posedge clk) begin d1 <= a; d2 <= d1; end
+  property follows; d1 |=> d2; endproperty
+  p: assert property (follows);
+endmodule
+)";
+  null_message_handlert messages;
+  resident_open_optionst options;
+  options.files = {fixture()};
+  auto opened = resident_sessiont::open(
+    options, messages, resident_sessiont::frontendt::SLANG);
+  REQUIRE(std::holds_alternative<std::unique_ptr<resident_sessiont>>(opened));
+  auto &s = std::get<std::unique_ptr<resident_sessiont>>(opened);
+  resident_check_requestt request;
+  request.bound = 2;
+  request.inject = {{"main", "q: assert property (@(posedge clk) a || !a);"}};
+  const auto refused = std::get<resident_errort>(s->check(request, messages));
+  CHECK(refused.kind == resident_errort::kindt::BAD_REQUEST);
+  CHECK(
+    refused.message.find("design required whole-design native fallback") !=
+    std::string::npos);
+  request.inject.clear();
+  auto clean = std::get<resident_check_resultt>(s->check(request, messages));
+  REQUIRE(clean.properties.size() == 1);
+  CHECK(clean.properties[0].name == "main.p");
+  CHECK(
+    clean.properties[0].status ==
+    resident_propertyt::statust::PROVED_WITH_BOUND);
 }
