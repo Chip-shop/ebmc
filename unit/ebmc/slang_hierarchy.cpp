@@ -2882,3 +2882,81 @@ endmodule
 )",
     "X/Z literal");
 }
+
+TEST_CASE(
+  "Nonconstant bit-select reads preserve widening and keep writes guarded",
+  "[ebmc][verilog]")
+{
+  // In RTL alongside an unsupported property (cover of an implication), a
+  // dynamic bit-select read still triggers whole-design retry so no native
+  // verdict is lost.
+  {
+    temporary_filet file{"dyn-bitsel-widen", ".sv"};
+    const auto path = file();
+    std::ofstream(path) << R"(
+module main(input wire clk, a, b, input bit [3:0] v, input bit [1:0] idx);
+  wire y = v[idx];
+  p: cover property (@(posedge clk) a |-> b);
+  keep: assert property (@(posedge clk) y == v[idx]);
+endmodule
+)";
+    const char *argv[] = {"ebmc", "--frontend", "slang", path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    std::ostringstream output;
+    stream_message_handlert messages{output};
+    CHECK_FALSE(slang_elaborate(cmdline, messages).has_value());
+    CHECK(
+      output.str().find(
+        "nonconstant bit select with an unsupported property CoverProperty") !=
+      std::string::npos);
+  }
+  // Inside a property, a dynamic bit-select read does not widen the design.
+  {
+    temporary_filet file{"dyn-bitsel-local", ".sv"};
+    const auto path = file();
+    std::ofstream(path) << R"(
+module main(input wire clk, a, b, d, input bit [3:0] v, input bit [1:0] idx);
+  q: assert property (@(posedge clk) v[idx] == v[idx]);
+  p: assert property (@(posedge clk) a |-> ((a ##[1:2] b) #-# d));
+  keep: assert property (@(posedge clk) a || !a);
+endmodule
+)";
+    const char *argv[] = {"ebmc", "--frontend", "slang", path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    null_message_handlert messages;
+    const auto model = slang_elaborate(cmdline, messages);
+    REQUIRE(model.has_value());
+    const auto &symbols = model->symbol_table;
+    CHECK(
+      symbols.lookup_ref("Verilog::$root.main.p")
+        .type.get("#slang_unsupported") == "followed-by");
+    CHECK(symbols.lookup_ref("Verilog::$root.main.q")
+            .type.get("#slang_unsupported")
+            .empty());
+  }
+  // Nonconstant bit-select writes (nonblocking and blocking) remain rejected.
+  require_lowering_gap(
+    R"(
+module main(
+  input bit clk,
+  input bit [1:0] i,
+  input bit d,
+  output logic [3:0] q
+);
+  always_ff @(posedge clk) q[i] <= d;
+endmodule
+)",
+    "nonconstant bit select");
+  require_lowering_gap(
+    R"(
+module main(input bit [1:0] i, input bit d, output logic [3:0] q);
+  always_comb begin
+    q = 4'd0;
+    q[i] = d;
+  end
+endmodule
+)",
+    "nonconstant bit select");
+}
