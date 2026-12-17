@@ -269,25 +269,42 @@ void loweringt::declare(
         break;
       init = &conversion.operand();
     }
-    // Converting an integer parameter back from its four-state type
-    // rebuilds the native constant without its token spelling.
-    if(
-      init && init->kind == ExpressionKind::IntegerLiteral && init->syntax &&
-      result.type.get(ID_C_verilog_type) != ID_integer)
-      result.value.set("#verilog_value", spelling(*init));
+    const auto *written = s.getDeclaredType()->getTypeSyntax();
+    const auto *implicit =
+      written ? written->as_if<syntax::ImplicitTypeSyntax>() : nullptr;
+    const bool untyped =
+      !written ||
+      (implicit && implicit->dimensions.empty() && !implicit->signing);
+    // Native keeps the literal spelling only when the parameter's target type
+    // matches the literal's type and is not converted through a declared
+    // four-state non-enum type (which parameter_type_and_value rebuilds).
+    const bool keep_spelling =
+      untyped || !p->getType().isFourState() ||
+      result.type.get(ID_C_verilog_type) == ID_verilog_enum;
+    auto set_spelling = [&](const irep_idt &text)
+    {
+      if(
+        keep_spelling && !text.empty() &&
+        convert_integral_literal(id2string(text)).type() == result.type)
+        result.value.set("#verilog_value", text);
+    };
+    if(init && init->kind == ExpressionKind::IntegerLiteral && init->syntax)
+      set_spelling(spelling(*init));
     else if(init && init->kind == ExpressionKind::Call)
+    {
       constant_call_spelling(init->as<CallExpression>(), result.value);
+      const auto text = result.value.get("#verilog_value");
+      if(
+        !text.empty() &&
+        (!keep_spelling ||
+         convert_integral_literal(id2string(text)).type() != result.type))
+        result.value.remove("#verilog_value");
+    }
     else if(init && init->as_if<ValueExpressionBase>())
     {
       const auto *parameter = &init->as<ValueExpressionBase>().symbol;
       const auto *source = parameter->as_if<ParameterSymbol>();
-      const auto *written = s.getDeclaredType()->getTypeSyntax();
-      const auto *implicit =
-        written ? written->as_if<syntax::ImplicitTypeSyntax>() : nullptr;
-      if(
-        source && source->isFromGenvar() &&
-        (!written ||
-         (implicit && implicit->dimensions.empty() && !implicit->signing)))
+      if(source && source->isFromGenvar() && untyped)
       {
         result.type.set(ID_C_verilog_type, ID_integer);
         result.value.type() = result.type;
@@ -296,9 +313,8 @@ void loweringt::declare(
          found != identifiers.end())
       {
         const auto &original = symbols.lookup_ref(found->second);
-        if(original.is_macro && !original.value.get("#verilog_value").empty())
-          result.value.set(
-            "#verilog_value", original.value.get("#verilog_value"));
+        if(original.is_macro)
+          set_spelling(original.value.get("#verilog_value"));
       }
     }
   }

@@ -2750,3 +2750,135 @@ endmodule
     "c",
     "property Assert");
 }
+
+TEST_CASE("Parameter literal spelling drops across conversions", "[ebmc][verilog]")
+{
+  temporary_filet fixture{"param-spelling", ".sv"};
+  const auto path = fixture();
+  std::ofstream(path) << R"(
+typedef enum logic [3:0] { LA = 4'hA } el_t;
+module child #(
+  parameter bit [3:0] PB = 8'hAB,
+  parameter bit [7:0] P8 = 8'hAB,
+  parameter PU = 8'hAB
+) (input bit clk, output bit [7:0] o);
+  assign o = PB + P8 + PU;
+endmodule
+module main #(
+  parameter int P = 1
+) (input bit clk, output bit [7:0] o);
+  function automatic bit [7:0] f();
+    return 8'hAB;
+  endfunction
+  localparam bit [7:0] S = 8'hAB;
+  localparam bit [3:0] V = S;
+  localparam bit [7:0] W = S;
+  localparam bit signed [7:0] T = S;
+  localparam bit [11:0] WID = S;
+  localparam logic [7:0] L = S;
+  localparam bit [3:0] VP = P;
+  localparam bit [31:0] B32 = P;
+  localparam int IP = P;
+  localparam integer JP = P;
+  localparam bit [3:0] DIR_NARROW = 8'hAB;
+  localparam bit [3:0] DIR_DEC = 1;
+  localparam bit [7:0] C1 = S;
+  localparam bit [3:0] C2 = C1;
+  localparam bit [7:0] C3 = C2;
+  localparam U_NONE = 8'hAB;
+  localparam [7:0] U_RANGE = 8'hAB;
+  localparam U5 = 5;
+  localparam integer I5 = 5;
+  localparam int N5 = 5;
+  localparam el_t EL = LA;
+  localparam bit [7:0] WIDE_LA = LA;
+  localparam bit [3:0] F_NARROW = f();
+  localparam bit [7:0] F_SAME = f();
+  localparam logic [3:0] LN = 8'hxA;
+  localparam bit [3:0] BN = 8'hxA;
+  wire [7:0] o1, o2;
+  child #(.PB(4'h5), .P8(S), .PU(4'h5)) c1(.clk(clk), .o(o1));
+  child #(.PB(8'h35), .P8(4'h5), .PU(S)) c2(.clk(clk), .o(o2));
+  assign o = o1 + o2 + W + T + L + C3 + U_NONE + U_RANGE + U5[7:0] + I5[7:0] +
+             N5[7:0] + WIDE_LA + F_SAME + LN + BN;
+endmodule
+)";
+  const char *argv[] = {
+    "ebmc", "--frontend", "slang-strict", "--top", "main", path.c_str()};
+  cmdlinet cmdline;
+  REQUIRE_FALSE(cmdline.parse(6, argv, "(frontend):(top):"));
+  std::ostringstream output;
+  stream_message_handlert messages{output};
+  const auto model = slang_elaborate(cmdline, messages);
+  REQUIRE(model.has_value());
+  const auto &symbols = model->symbol_table;
+  auto spelling_of = [&](const std::string &name)
+  {
+    return id2string(
+      symbols.lookup_ref("Verilog::$root.main." + name)
+        .value.get("#verilog_value"));
+  };
+  auto value_of = [&](const std::string &name)
+  {
+    return id2string(
+      symbols.lookup_ref("Verilog::$root.main." + name).value.get(ID_value));
+  };
+  // Same-type two-state parameters keep their literal spelling.
+  CHECK(spelling_of("S") == "8'hAB");
+  CHECK(spelling_of("W") == "8'hAB");
+  CHECK(spelling_of("P") == "1");
+  CHECK(spelling_of("IP") == "1");
+  CHECK(spelling_of("C1") == "8'hAB");
+  CHECK(spelling_of("U_NONE") == "8'hAB");
+  CHECK(spelling_of("U5") == "5");
+  CHECK(spelling_of("N5") == "5");
+  CHECK(spelling_of("EL") == "4'hA");
+  CHECK(spelling_of("F_SAME") == "8'hAB");
+  CHECK(spelling_of("c1.PB") == "4'h5");
+  CHECK(spelling_of("c1.P8") == "8'hAB");
+  CHECK(spelling_of("c1.PU") == "4'h5");
+  CHECK(spelling_of("c2.PU") == "8'hAB");
+  // Conversions (width, sign, declared four-state) drop #verilog_value.
+  CHECK(value_of("V") == "B");
+  CHECK(spelling_of("V").empty());
+  CHECK(spelling_of("T").empty());
+  CHECK(spelling_of("WID").empty());
+  CHECK(spelling_of("L").empty());
+  CHECK(value_of("VP") == "1");
+  CHECK(spelling_of("VP").empty());
+  CHECK(spelling_of("B32").empty());
+  CHECK(spelling_of("JP").empty());
+  CHECK(value_of("DIR_NARROW") == "B");
+  CHECK(spelling_of("DIR_NARROW").empty());
+  CHECK(spelling_of("DIR_DEC").empty());
+  CHECK(value_of("C2") == "B");
+  CHECK(spelling_of("C2").empty());
+  CHECK(value_of("C3") == "B");
+  CHECK(spelling_of("C3").empty());
+  CHECK(spelling_of("U_RANGE").empty());
+  CHECK(spelling_of("I5").empty());
+  CHECK(spelling_of("WIDE_LA").empty());
+  CHECK(value_of("F_NARROW") == "B");
+  CHECK(spelling_of("F_NARROW").empty());
+  CHECK(value_of("LN") == "A");
+  CHECK(spelling_of("LN").empty());
+  CHECK(value_of("BN") == "A");
+  CHECK(spelling_of("BN").empty());
+  CHECK(spelling_of("c2.PB").empty());
+  CHECK(spelling_of("c2.P8").empty());
+  // Parameters whose elaborated value retains x/z still gap in literal().
+  require_lowering_gap(
+    R"(
+module main(input bit clk);
+  localparam logic [7:0] LX = 8'b1x0z_0000;
+endmodule
+)",
+    "X/Z literal");
+  require_lowering_gap(
+    R"(
+module main(input bit clk);
+  localparam logic [7:0] LZ = 8'hzz;
+endmodule
+)",
+    "X/Z literal");
+}
