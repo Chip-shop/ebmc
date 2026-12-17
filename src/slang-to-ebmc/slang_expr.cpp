@@ -809,9 +809,20 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     }
     if(type(*s->value().type, at).id() == ID_array)
       gap(at, "element select on a flattened array expression");
-    if(!index && !current.loop_depth)
-      gap(at, "nonconstant bit select");
     const auto range = s->value().type->getFixedRange();
+    if(!index && !current.loop_depth)
+    {
+      if(
+        as_lvalue ||
+        (src.type().id() != ID_unsignedbv && src.type().id() != ID_signedbv) ||
+        to_verilog_vector_type(src.type()).offset() != range.lower() ||
+        src.type().get_bool(ID_C_increasing) != !range.isDescending() ||
+        (selector.type().id() != ID_bool &&
+         selector.type().id() != ID_unsignedbv &&
+         selector.type().id() != ID_signedbv))
+        gap(at, "nonconstant bit select");
+      widen(at, "nonconstant bit select");
+    }
     if(index && (*index < range.lower() || *index > range.upper()))
     {
       if(!current.unevaluated_branch || as_lvalue)
