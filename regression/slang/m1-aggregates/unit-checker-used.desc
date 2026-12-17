@@ -1,0 +1,9 @@
+CORE
+unit-checker-used.sv
+--frontend slang --bound 12
+^file .*unit-checker-used\.sv line 9 column \d+: slang frontend: module member CheckerInstance at .* not supported; using --frontend ebmc for this design$
+^\[main\.c\.assert\.1\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+unused compilation-unit checker

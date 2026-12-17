@@ -131,7 +131,19 @@ class loweringt
   } current;
 
   std::vector<lowering_gapt> property_gaps;
+  // A construct that used to send the whole design to native and is now
+  // lowered (a compilation-unit typedef, a sized enum initializer): its first
+  // location and name. Design-wide, not per instance.
+  mutable std::optional<std::pair<SourceLocation, std::string>> widened;
+  void widen(SourceLocation at, std::string what) const;
   std::map<const Symbol *, lowering_gapt> invalid_declarations;
+  // Enumerators by scope prefix and declarator, so a written initializer
+  // takes slang's evaluated value for this elaboration: one declaration is
+  // shared by every parameterization and generate iteration.
+  std::map<
+    std::pair<std::string, const syntax::SyntaxNode *>,
+    const EnumValueSymbol *>
+    enumerators;
   std::map<const Symbol *, const AssertionInstanceExpression *> local_examples;
   void assertion_declarations(
     const Symbol &,
@@ -153,7 +165,8 @@ class loweringt
     const Type &t,
     SourceLocation at,
     const ValueSymbol *decl = nullptr,
-    bool storage = true) const;
+    bool storage = true,
+    const syntax::DataTypeSyntax *alias_target = nullptr) const;
   exprt literal(const SVInt &n, const typet &t, SourceLocation at) const;
 
   symbolt named_symbol(irep_idt base, const typet &t, SourceLocation at) const;
@@ -161,6 +174,7 @@ class loweringt
   void check_attributes(const Symbol &s) const;
   void mark_any(const ValueSymbol &, symbolt &);
   void declare_enum(const EnumType &);
+  void declare_unit_types(const InstanceSymbol &top);
 
   std::optional<int64_t>
   integer_constant(const Expression &e, bool conditional = false) const;

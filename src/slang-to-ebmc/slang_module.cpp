@@ -54,6 +54,12 @@ void loweringt::add(symbolt symbol)
       << "duplicate Verilog identifier " << name;
 }
 
+void loweringt::widen(SourceLocation at, std::string what) const
+{
+  if(!widened)
+    widened.emplace(at, std::move(what));
+}
+
 void loweringt::check_attributes(const Symbol &s) const
 {
   if(!compilation.getAttributes(s).empty())
@@ -826,6 +832,9 @@ void loweringt::declare_enum(const EnumType &enumeration)
   auto at = enumeration.location;
   if(!enumeration.getSyntax())
     gap(at, "enum without declaration");
+  for(const auto &member : enumeration.values())
+    if(member.getSyntax())
+      enumerators[{current.prefix, member.getSyntax()}] = &member;
   auto raw =
     declaration_type(enumeration.getSyntax()->as_if<syntax::EnumTypeSyntax>());
   if(!raw)
@@ -848,8 +857,11 @@ void loweringt::declare_enum(const EnumType &enumeration)
     symbol.is_file_local = true;
     symbol.is_macro = true;
     symbol.value = literal(value.integer(), base, member.location);
+    // Native records the literal text only for an initializer written as a
+    // literal.
     if(
       entry.value().id() == ID_constant &&
+      !entry.value().get_bool("#slang_evaluated") &&
       convert_integral_literal(id2string(entry.value().get(ID_value))).type() ==
         base)
       symbol.value.set("#verilog_value", entry.value().get(ID_value));
@@ -864,6 +876,58 @@ void loweringt::declare_enum(const EnumType &enumeration)
   symbol.is_file_local = true;
   symbol.location = location(sources, at);
   add(std::move(symbol));
+}
+
+// Compilation-unit typedefs (1800-2017 3.12.1). Native names them
+// Verilog::$unit::<name> and resolves a type name in the module first, then
+// in $unit. Each value keeps the type slang bound to it; the symbol serves
+// the declarations that name the typedef.
+void loweringt::declare_unit_types(const InstanceSymbol &top)
+{
+  // Native's parser gives the enum and each label the raw scope "$unit::".
+  const auto prefix = current.prefix, lexical = current.lexical_prefix;
+  current.prefix = "Verilog::$unit::";
+  current.lexical_prefix = "$unit::";
+  // A compilation-unit checker that the selected top never instantiates is
+  // the deliberate whole-design retry trigger of the retry tests. Used
+  // checkers are lowered at their instances as before.
+  std::set<const Symbol *> used;
+  top.visit(makeVisitor(
+    [&](auto &v, const CheckerInstanceSymbol &instance)
+    {
+      used.insert(&instance.body.checker);
+      v.visitDefault(instance);
+    }));
+  for(const auto *unit : compilation.getCompilationUnits())
+  {
+    for(const auto &checker : unit->membersOfType<CheckerSymbol>())
+      if(!used.count(&checker))
+        gap(checker.location, "unused compilation-unit checker");
+    // Enumerators first: an enum typedef's type needs its registered enum.
+    for(const auto &entry : unit->membersOfType<TransparentMemberSymbol>())
+      if(const auto *member = entry.wrapped.as_if<EnumValueSymbol>())
+        declare_enum(member->getType().getCanonicalType().as<EnumType>());
+    for(const auto &alias : unit->membersOfType<TypeAliasType>())
+    {
+      widen(alias.location, "compilation-unit typedef");
+      check_attributes(alias);
+      auto symbol = named_symbol(
+        std::string(alias.name),
+        type(
+          alias.targetType.getType(),
+          alias.location,
+          nullptr,
+          false,
+          alias.targetType.getTypeSyntax()),
+        alias.location);
+      symbol.is_type = true;
+      symbol.is_macro = true;
+      identifiers.emplace(&alias, symbol.name);
+      add(std::move(symbol));
+    }
+  }
+  current.prefix = prefix;
+  current.lexical_prefix = lexical;
 }
 
 void loweringt::members(const Scope &scope, declaration_passt *declarations)
@@ -1204,12 +1268,20 @@ symbol_tablet loweringt::run(
     input_paths.emplace(std::filesystem::weakly_canonical(file), file);
   index_blocks();
   index_assertion_locals(top);
+  declare_unit_types(top);
   std::vector<modulet> modules;
   declare_modules(top, modules);
   if(modules.size() == 1)
     flat_scope = &top.body;
   for(auto &[instance, type] : modules)
     lower_module(*instance, std::move(type));
+  // No lost native verdict: with an unsupported property, a design that a
+  // widening used to send to native still takes the whole-design fallback.
+  if(widened && !property_gaps.empty())
+    gap(
+      widened->first,
+      widened->second + " with an unsupported " +
+        property_gaps.front().construct);
   for(const auto &gap : property_gaps)
   {
     auto &warning = message.warning();
