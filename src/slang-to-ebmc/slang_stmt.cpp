@@ -540,6 +540,161 @@ exprt loweringt::legacy_event(const TimingControl &timing) const
   return node(ID_verilog_event, bool_typet{}, std::move(terms));
 }
 
+namespace
+{
+const Symbol *edge_signal(const TimingControl &timing)
+{
+  const auto *event = timing.as_if<SignalEventControl>();
+  if(
+    !event || event->iffCondition || event->edge == EdgeKind::None ||
+    event->edge == EdgeKind::BothEdges ||
+    event->expr.kind != ExpressionKind::NamedValue ||
+    event->expr.type->getBitWidth() != 1)
+    return nullptr;
+  const auto *signal = event->expr.getSymbolReference();
+  return signal && signal->kind != SymbolKind::Parameter ? signal : nullptr;
+}
+
+// The signal a reset test reads: `r` (active high), or `!r`, `~r`, `r == 0`
+// (active low).
+const Symbol *reset_test(const Expression &e, bool active_high)
+{
+  if(active_high)
+    return e.kind == ExpressionKind::NamedValue ? e.getSymbolReference()
+                                                : nullptr;
+  if(const auto *u = e.as_if<UnaryExpression>();
+     u && (u->op == UnaryOperator::LogicalNot ||
+           u->op == UnaryOperator::BitwiseNot))
+    return reset_test(u->operand(), true);
+  if(const auto *b = e.as_if<BinaryExpression>();
+     b && b->op == BinaryOperator::Equality)
+  {
+    // `r == 0` or `r == 1'b0`: a known zero literal, both sides compared
+    // after implicit widening only (an explicit cast is not a reset test).
+    const auto *zero =
+      b->right().unwrapImplicitConversions().as_if<IntegerLiteral>();
+    if(!zero)
+      return nullptr;
+    const SVInt value = zero->getValue();
+    if(value.hasUnknown() || value.getActiveBits() != 0)
+      return nullptr;
+    return reset_test(b->left().unwrapImplicitConversions(), true);
+  }
+  return nullptr;
+}
+
+// A signal declared by an input port of its module, without an expression.
+bool direct_input(const Symbol &signal)
+{
+  const auto *scope = signal.getParentScope();
+  const auto *body =
+    scope ? scope->asSymbol().as_if<InstanceBodySymbol>() : nullptr;
+  if(body)
+    for(const auto *p : body->getPortList())
+      if(const auto *port = p->as_if<PortSymbol>();
+         port && port->internalSymbol == &signal &&
+         port->direction == ArgumentDirection::In && !port->getInternalExpr())
+        return true;
+  return false;
+}
+} // namespace
+
+// An edge-triggered process with an asynchronous reset: exactly two plain
+// edges, the reset being the direct input that the leading if tests with the
+// edge's polarity, the other a posedge clock. The body is lowered unchanged
+// under both edge terms, as native's RTL builder does.
+std::optional<loweringt::async_resett>
+loweringt::async_reset(const TimedStatement &timed)
+{
+  const auto *list = timed.timing.as_if<EventListControl>();
+  if(!list || list->events.size() != 2)
+    return {};
+  const Statement *first = &timed.stmt;
+  while(const auto *block = first->as_if<BlockStatement>())
+  {
+    first = &block->body;
+    if(const auto *items = first->as_if<StatementList>())
+    {
+      if(items->list.empty())
+        return {};
+      first = items->list.front();
+    }
+  }
+  const auto *test = first->as_if<ConditionalStatement>();
+  if(!test || test->conditions.size() != 1 || test->conditions[0].pattern)
+    return {};
+  for(std::size_t r = 0; r < 2; ++r)
+  {
+    const auto *reset = list->events[r]->as_if<SignalEventControl>();
+    const auto *clock = list->events[1 - r]->as_if<SignalEventControl>();
+    if(!reset || !clock)
+      return {};
+    const auto *rst = edge_signal(*reset), *clk = edge_signal(*clock);
+    if(!rst || !clk || rst == clk || clock->edge != EdgeKind::PosEdge)
+      continue;
+    if(
+      reset_test(*test->conditions[0].expr, reset->edge == EdgeKind::PosEdge) !=
+      rst)
+      continue;
+    if(direct_input(*rst))
+      return async_resett{clk, rst};
+    return {};
+  }
+  return {};
+}
+
+bool loweringt::reset_domain(const Symbol *clock) const
+{
+  const auto it = process_clocks.find(current.module);
+  if(it == process_clocks.end())
+    return false;
+  const auto &d = it->second;
+  return d.reset_clock && d.reset_only &&
+         (!d.plain || d.plain == d.reset_clock) &&
+         (!clock || clock == d.reset_clock);
+}
+
+// The same-tick body after following named properties, their clocks and
+// their disables: a state predicate or an overlapped implication between two,
+// on the given clock. Each disable condition is collected for the caller.
+bool loweringt::same_tick(
+  const AssertionExpr &body,
+  const Symbol *clock,
+  std::vector<const Expression *> &disables) const
+{
+  const AssertionExpr *e = &body;
+  for(;;)
+  {
+    if(const auto *timed = e->as_if<ClockingAssertionExpr>())
+    {
+      if(process_edge(timed->clocking) != clock)
+        return false;
+      e = &timed->expr;
+      continue;
+    }
+    if(const auto *guard = e->as_if<DisableIffAssertionExpr>())
+    {
+      disables.push_back(&guard->condition);
+      e = &guard->expr;
+      continue;
+    }
+    const auto *s = e->as_if<SimpleAssertionExpr>();
+    const auto *call =
+      s && !s->repetition ? s->expr.as_if<AssertionInstanceExpression>()
+                          : nullptr;
+    if(!call)
+      break;
+    if(!call->localVars.empty() || !call->arguments.empty())
+      return false;
+    e = &call->body;
+  }
+  if(state_predicate(*e))
+    return true;
+  const auto *b = e->as_if<BinaryAssertionExpr>();
+  return b && b->op == BinaryAssertionOperator::OverlappedImplication &&
+         state_predicate(b->left) && state_predicate(b->right);
+}
+
 const Symbol *loweringt::process_edge(const TimingControl &timing)
 {
   const auto *event = timing.as_if<SignalEventControl>();
@@ -1078,6 +1233,7 @@ exprt loweringt::property_condition(
     gap(at, "property " + std::string(toString(kind)));
 
   bool check_domain = named_clock || disable || fallback;
+  bool sampled = false;
   const Symbol *clock = current.process_clock;
   if(timing)
   {
@@ -1276,6 +1432,7 @@ exprt loweringt::property_condition(
         if(dual || kind == AssertionKind::CoverProperty)
           gap(at, "sampled cover or dual");
         check_domain = true;
+        sampled = true;
       }
       visitor.visitDefault(call);
     });
@@ -1288,8 +1445,29 @@ exprt loweringt::property_condition(
   if(check_domain)
   {
     auto domain = process_clocks.find(current.module);
+    // A flat design whose only extra edges are recognized asynchronous
+    // resets: a same-tick check on the clock sees the per-transition model
+    // native builds for the same processes.
+    std::vector<const Expression *> disables;
+    if(disable)
+      disables.push_back(&disable->condition);
+    bool reset_exempt = module_level && !fallback && flat_scope &&
+                        current.scope == flat_scope && clock &&
+                        reset_domain(clock) && !sampled &&
+                        same_tick(body, clock, disables);
+    // Every disable condition, at the site or in a named body, reads
+    // module inputs only and calls nothing.
+    for(const auto *condition : disables)
+      condition->visit(makeVisitor(
+        [&](auto &, const NamedValueExpression &n)
+        { reset_exempt &= direct_input(n.symbol); },
+        [&](auto &, const HierarchicalValueExpression &)
+        { reset_exempt = false; },
+        [&](auto &, const ArbitrarySymbolExpression &)
+        { reset_exempt = false; },
+        [&](auto &, const CallExpression &) { reset_exempt = false; }));
     if(
-      domain != process_clocks.end() &&
+      domain != process_clocks.end() && !reset_exempt &&
       (domain->second.mixed || (clock && domain->second.signal != clock)))
       gap(at, "conflicting sampling event");
   }
@@ -1451,7 +1629,17 @@ void loweringt::process(const ProceduralBlockSymbol &p)
         ff ? "always_ff without event control"
            : "always without event control");
     exprt guard;
-    if(ff)
+    if(const auto reset = ff ? async_reset(*timed) : std::nullopt;
+       reset && reset_domain(reset->clock))
+    {
+      if(current.clock && current.clock != reset->clock)
+        gap(timed->timing.sourceRange.start(), "non-single-clock posedge");
+      current.clock = reset->clock;
+      // Both edge terms; native commits the body once per transition.
+      guard = legacy_event(timed->timing);
+      widen(at, "async-reset always_ff");
+    }
+    else if(ff)
     {
       const auto &event = posedge(timed->timing);
       current.clock = event.expr.getSymbolReference();

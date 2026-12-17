@@ -1,0 +1,9 @@
+CORE
+ar.sv
+--frontend slang -D PAST --bound 5
+^file .*ar\.sv line \d+ column \d+: slang frontend: async-reset always_ff with an unsupported conflicting sampling event at .* not supported; using --frontend ebmc for this design$
+^\[main\.p\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+UNSUPPORTED
