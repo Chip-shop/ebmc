@@ -353,9 +353,43 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
     compilation->freeze();
     analysis.analyze(*compilation);
     compilation->unfreeze();
-    for(const auto &diag : analysis.getDiagnostics())
-      if(!clockless_invariant(diag, *compilation))
-        driver.diagEngine.issue(diag);
+    // Native reads an unclocked property once per transition. When it is the
+    // only analysis error, relaxed mode runs the whole design natively.
+    const auto analyzed = analysis.getDiagnostics();
+    const Diagnostic *unclocked = nullptr;
+    bool other = false;
+    for(const auto &d : analyzed)
+      if(
+        !clockless_invariant(d, *compilation) &&
+        driver.diagEngine.getSeverity(d.code, d.location) >=
+          DiagnosticSeverity::Error)
+      {
+        if(d.code != diag::AssertionNoClock)
+          other = true;
+        else if(!unclocked)
+          unclocked = &d;
+      }
+    const bool fallback = !strict && !other && unclocked;
+    for(const auto &d : analyzed)
+      if(
+        !clockless_invariant(d, *compilation) &&
+        !(fallback && d.code == diag::AssertionNoClock))
+        driver.diagEngine.issue(d);
+    if(fallback)
+    {
+      check_assertion_bindings(
+        *compilation, driver.sourceManager, assertion_checkt::retry);
+      const auto warnings = driver.textDiagClient->getString();
+      if(!warnings.empty())
+        message.warning() << warnings << messaget::eom;
+      auto &warning = message.warning();
+      warning.source_location =
+        location(driver.sourceManager, unclocked->location);
+      warning << "slang frontend: property without a clocking event "
+                 "(AssertionNoClock); using --frontend ebmc for this design"
+              << messaget::eom;
+      return {};
+    }
   }
   const auto diagnostics = driver.textDiagClient->getString();
   if(driver.diagEngine.getNumErrors() != 0)
