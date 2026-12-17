@@ -1,3 +1,4 @@
+#include <util/bitvector_types.h>
 #include <util/cmdline.h>
 #include <util/message.h>
 #include <util/tempfile.h>
@@ -11,8 +12,10 @@
 #include <testing-utils/use_catch.h>
 #include <verilog/verilog_expr.h>
 #include <verilog/verilog_language.h>
+#include <verilog/verilog_types.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -2959,4 +2962,206 @@ module main(input bit [1:0] i, input bit d, output logic [3:0] q);
 endmodule
 )",
     "nonconstant bit select");
+}
+
+TEST_CASE(
+  "Package-qualified enum base range uses evaluated bounds",
+  "[ebmc][verilog]")
+{
+  temporary_filet fixture{"enum-pkg-range", ".sv"};
+  const auto path = fixture();
+  std::ofstream(path) << R"(
+package p;
+  parameter int W = 6;
+endpackage
+parameter int UW = 6;
+
+typedef enum logic [p::W-1:0] { UA = 6'h00, UC = 6'h2A } u_op_t;
+
+module child #(parameter int K = 1) (input bit clk, output logic [7:0] o);
+  typedef enum logic [p::W+K-1:0] { PA = 0, PB = 1 } p_t;
+  p_t v;
+  assign v = PB;
+  assign o = v;
+endmodule
+
+module main #(parameter int MW = 6) (input bit clk, input bit d);
+  typedef enum logic [p::W-1:0] { MA = 6'h00, MB = 6'h01 } m_op_t;
+  typedef enum bit [0:p::W-1] { AA = 6'h02, AB = 6'h03 } asc_t;
+  typedef enum logic signed [p::W-1:0] { SN = -6'sd2, SP = 6'sd2 } sgn_t;
+  typedef enum logic [p::W+1:2] { OA = 6'h04, OB = 6'h05 } off_t;
+  typedef enum logic [p::W-3:-2] { NA = 6'h06, NB = 6'h07 } neg_t;
+  typedef enum logic [MW-1:0] { KA = 6'h00, KB = 6'h01 } mod_t;
+  typedef enum logic [UW-1:0] { QA = 6'h00, QB = 6'h01 } unit_t;
+  u_op_t u;
+  m_op_t m;
+  asc_t a;
+  sgn_t s;
+  off_t o;
+  neg_t n;
+  mod_t km;
+  unit_t ku;
+  wire [7:0] o1;
+  wire [7:0] o2;
+  child #(.K(1)) c1(.clk(clk), .o(o1));
+  child #(.K(2)) c2(.clk(clk), .o(o2));
+  assign u = d ? UC : UA;
+  assign m = d ? MB : MA;
+  assign a = d ? AB : AA;
+  assign s = d ? SP : SN;
+  assign o = d ? OB : OA;
+  assign n = d ? NB : NA;
+  assign km = d ? KB : KA;
+  assign ku = d ? QB : QA;
+endmodule
+)";
+  const char *argv[] = {
+    "ebmc", "--frontend", "slang-strict", "--top", "main", path.c_str()};
+  cmdlinet cmdline;
+  REQUIRE_FALSE(cmdline.parse(6, argv, "(frontend):(top):"));
+  std::ostringstream output;
+  stream_message_handlert messages{output};
+  const auto model = slang_elaborate(cmdline, messages);
+  REQUIRE(model.has_value());
+  const auto &symbols = model->symbol_table;
+
+  auto parse_bound = [](const exprt &e) -> int64_t
+  {
+    if(e.id() == ID_unary_minus)
+    {
+      REQUIRE(e.operands().size() == 1);
+      REQUIRE(e.operands()[0].id() == ID_constant);
+      return -std::stoll(id2string(e.operands()[0].get(ID_value)));
+    }
+    REQUIRE(e.id() == ID_constant);
+    return std::stoll(id2string(e.get(ID_value)));
+  };
+
+  auto check_evaluated = [&](
+                           const std::string &typedef_id,
+                           int64_t want_left,
+                           int64_t want_right,
+                           bool want_signed)
+  {
+    CAPTURE(typedef_id, want_left, want_right, want_signed);
+    const auto &t = symbols.lookup_ref(typedef_id).type;
+    REQUIRE(t.get(ID_C_verilog_type) == ID_verilog_enum);
+    const auto width = to_bitvector_type(t).get_width();
+    CHECK(t.id() == (want_signed ? ID_signedbv : ID_unsignedbv));
+    const auto &enum_sym = symbols.lookup_ref(t.get(ID_C_identifier));
+    const auto &raw_enum = to_verilog_enum_type(enum_sym.type);
+    REQUIRE(raw_enum.base_type().id() == ID_verilog_packed_array);
+    const auto &range =
+      static_cast<const exprt &>(raw_enum.base_type().find(ID_range));
+    REQUIRE(range.operands().size() == 2);
+    const auto left = parse_bound(range.operands()[0]);
+    const auto right = parse_bound(range.operands()[1]);
+    CHECK(left == want_left);
+    CHECK(right == want_right);
+    CHECK(static_cast<std::size_t>(std::llabs(left - right) + 1) == width);
+  };
+
+  check_evaluated("Verilog::$unit::u_op_t", 5, 0, false);
+  check_evaluated("Verilog::$root.main.m_op_t", 5, 0, false);
+  check_evaluated("Verilog::$root.main.asc_t", 0, 5, false);
+  check_evaluated("Verilog::$root.main.sgn_t", 5, 0, true);
+  check_evaluated("Verilog::$root.main.off_t", 7, 2, false);
+  check_evaluated("Verilog::$root.main.neg_t", 3, -2, false);
+  check_evaluated("Verilog::$root.main.c1.p_t", 6, 0, false);
+  check_evaluated("Verilog::$root.main.c2.p_t", 7, 0, false);
+
+  CHECK(symbols.lookup_ref("Verilog::$unit::UC").value.get(ID_value) == "2A");
+  CHECK(
+    symbols.lookup_ref("Verilog::$root.main.c1.PB").value.get(ID_value) == "1");
+  CHECK(
+    symbols.lookup_ref("Verilog::$root.main.c2.PB").value.get(ID_value) == "1");
+
+  // Accepted bases keep their written expressions rather than evaluated numbers.
+  for(const char *id : {"Verilog::$root.main.mod_t", "Verilog::$root.main.unit_t"})
+  {
+    const auto &t = symbols.lookup_ref(id).type;
+    const auto &raw_enum =
+      to_verilog_enum_type(symbols.lookup_ref(t.get(ID_C_identifier)).type);
+    const auto &range =
+      static_cast<const exprt &>(raw_enum.base_type().find(ID_range));
+    REQUIRE(range.operands().size() == 2);
+    CHECK(range.operands()[0].id() == ID_minus);
+  }
+
+  // No package symbol or package-scope node appears in the lowered table.
+  for(const auto &entry : symbols.symbols)
+  {
+    CHECK(id2string(entry.first).rfind("Verilog::p::", 0) != 0);
+    CHECK(entry.second.type.pretty().find("verilog_package_scope") ==
+          std::string::npos);
+    CHECK(entry.second.value.pretty().find("verilog_package_scope") ==
+          std::string::npos);
+  }
+
+  // No-loss: an evaluated enum base next to an unsupported property falls back
+  // whole in relaxed mode.
+  {
+    temporary_filet noloss{"enum-pkg-noloss", ".sv"};
+    const auto nl_path = noloss();
+    std::ofstream(nl_path) << R"(
+package p; parameter int W = 6; endpackage
+typedef enum logic [p::W-1:0] { UA = 6'h00, UB = 6'h01 } u_op_t;
+module main(input bit clk, input bit d);
+  u_op_t u;
+  assign u = d ? UB : UA;
+  p_enum: assert property (@(posedge clk) d ? (u == UB) : (u == UA));
+  cover property (@(posedge clk) u == UB);
+endmodule
+)";
+    const char *nl_argv[] = {
+      "ebmc", "--frontend", "slang", "--top", "main", nl_path.c_str()};
+    cmdlinet nl_cmd;
+    REQUIRE_FALSE(nl_cmd.parse(6, nl_argv, "(frontend):(top):"));
+    std::ostringstream nl_out;
+    stream_message_handlert nl_msgs{nl_out};
+    CHECK_FALSE(slang_elaborate(nl_cmd, nl_msgs).has_value());
+    CHECK(
+      nl_out.str().find(
+        "enum declaration with an unsupported unlabeled cover property") !=
+      std::string::npos);
+  }
+
+  // Property-local unregistered enum must not widen the design.
+  for(const bool reversed : {false, true})
+  {
+    CAPTURE(reversed);
+    temporary_filet prop_local{"enum-pkg-local", ".sv"};
+    const auto pl_path = prop_local();
+    const std::string used =
+      "  p_bad: assert property (@(posedge clk) bad);\n";
+    const std::string cover = "  cover property (@(posedge clk) a);\n";
+    std::ofstream(pl_path)
+      << "package p; parameter int W = 6; endpackage\n"
+      << "module main(input bit clk, input bit a);\n"
+      << "  property bad;\n"
+      << "    struct packed { enum logic [p::W-1:0] { X = 6'h00, Y } f; } s;\n"
+      << "    a |-> a;\n"
+      << "  endproperty\n"
+      << (reversed ? cover + used : used + cover)
+      << "  p_ok: assert property (@(posedge clk) a || !a);\n"
+      << "endmodule\n";
+    const char *pl_argv[] = {
+      "ebmc", "--frontend", "slang", "--top", "main", pl_path.c_str()};
+    cmdlinet pl_cmd;
+    REQUIRE_FALSE(pl_cmd.parse(6, pl_argv, "(frontend):(top):"));
+    std::ostringstream pl_out;
+    stream_message_handlert pl_msgs{pl_out};
+    const auto pl_model = slang_elaborate(pl_cmd, pl_msgs);
+    REQUIRE(pl_model.has_value());
+    CHECK(pl_out.str().find("using --frontend ebmc") == std::string::npos);
+    CHECK(pl_model->symbol_table.lookup_ref("Verilog::$root.main.p_ok")
+            .type.get("#slang_unsupported")
+            .empty());
+    CHECK(
+      pl_model->symbol_table.lookup_ref("Verilog::$root.main.p_bad")
+        .type.get("#slang_unsupported") == "unregistered enum type");
+    CHECK(
+      pl_model->symbol_table.lookup_ref("Verilog::$root.main.cover.1")
+        .type.get("#slang_unsupported") == "unlabeled cover property");
+  }
 }

@@ -869,11 +869,13 @@ void loweringt::declare_enum(const EnumType &enumeration)
   auto at = enumeration.location;
   if(!enumeration.getSyntax())
     gap(at, "enum without declaration");
+  const auto *spec = enumeration.getSyntax()->as_if<syntax::EnumTypeSyntax>();
+  if(spec)
+    enum_bases[{current.prefix, spec}] = &enumeration;
   for(const auto &member : enumeration.values())
     if(member.getSyntax())
       enumerators[{current.prefix, member.getSyntax()}] = &member;
-  auto raw =
-    declaration_type(enumeration.getSyntax()->as_if<syntax::EnumTypeSyntax>());
+  auto raw = declaration_type(spec);
   if(!raw)
     gap(at, "enum syntax");
   auto &decl = to_verilog_enum_type(*raw);
