@@ -303,6 +303,24 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
   const auto at = e.sourceRange.start();
   if(const auto *invocation = e.as_if<CallExpression>())
   {
+    const auto name = invocation->getSubroutineName();
+    if(invocation->isSystemCall() && (name == "$signed" || name == "$unsigned"))
+    {
+      // A same-width signedness cast (1800-2017 11.7). Native rejects a
+      // four-state operand.
+      const auto args = invocation->arguments();
+      if(args.size() != 1 || !args[0]->type->isIntegral())
+        gap(at, "signedness cast operand");
+      auto value = expression(*args[0]);
+      if(is_four_valued(value))
+        gap(at, "four-state signedness cast");
+      value = integral_operand(value);
+      const auto t = integral_type(type(*e.type, at));
+      if(verilog_bits(t) != verilog_bits(value.type()))
+        gap(at, "signedness cast width");
+      widen(at, "system or method call");
+      return typecast_exprt::conditional_cast(value, t);
+    }
     if(current.sampling && invocation->isSystemCall())
       return sampled_call(*invocation);
     return call(*invocation, false);
