@@ -244,8 +244,8 @@ verilog_function_callt loweringt::sampled_call(const CallExpression &call) const
     !past && name != "$rose" && name != "$fell" && name != "$changed" &&
     name != "$stable")
     gap(at, "system or method call");
-  // Separate instance bodies cannot establish a common sampling event.
-  if(!flat_scope)
+  // Separate instance bodies require a verified shared sampling clock.
+  if(!current.shared_sampling)
     gap(at, "sampled history across instances");
   auto args = call.arguments();
   if(

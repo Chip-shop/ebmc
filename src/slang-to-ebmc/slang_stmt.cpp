@@ -1,6 +1,7 @@
 #include <util/arith_tools.h>
 #include <util/mathematical_types.h>
 
+#include <slang/ast/EvalContext.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/util/ScopeGuard.h>
@@ -1747,8 +1748,10 @@ exprt loweringt::property_condition(
   const auto *simple = body.as_if<SimpleAssertionExpr>();
   // In a multi-module design a clocked temporal property without any disable
   // iff takes the flat path's terms when every sampling event in it is the
-  // recorded shared clock and every expression in it is two-state (no
-  // hierarchical reference, X/Z literal or user call).
+  // recorded shared clock and every four-state operand is an undriven
+  // top-level input port (free in both front ends), combined only through
+  // allow-listed operators that cannot synthesize X from two-valued inputs.
+  // Every unlisted node keeps E104's per-node four-state type veto.
   const auto widened = [&]
   {
     if(
@@ -1757,6 +1760,17 @@ exprt loweringt::property_condition(
       !shared_clock(clock))
       return false;
     bool ok = true;
+    const auto folded_int = [&](const Expression &e) -> std::optional<int64_t>
+    {
+      EvalContext context(current.scope->asSymbol());
+      const auto value = e.eval(context);
+      if(!value.isInteger() || value.integer().hasUnknown())
+        return {};
+      const auto result = value.integer().as<int64_t>();
+      if(!result || (!value.integer().isSigned() && *result < 0))
+        return {};
+      return result;
+    };
     const auto event = [&](const TimingControl &t)
     {
       const auto *s = process_edge(t);
@@ -1771,25 +1785,195 @@ exprt loweringt::property_condition(
       [&](auto &, const ClockingEventExpression &e) { event(e.timingControl); },
       // A declared disable keeps the property on the existing named rule.
       [&](auto &, const DisableIffAssertionExpr &) { ok = false; },
-      // Every other expression, leaf or intermediate (slang types / and %
-      // as four-state even on bit operands), must have a two-state type.
+      // Backstop: every unlisted expression node keeps E104's type veto.
       [&]<typename T>(auto &v, const T &e)
         requires std::is_base_of_v<Expression, T>
       {
         ok &= !e.type->isFourState();
         v.visitDefault(e);
       },
+      // Four-state symbols are admitted only for undriven top-level input
+      // ports; child ports, variables, outputs, inouts and nets stay vetoed.
+      [&](auto &, const NamedValueExpression &e)
+      { ok &= !e.type->isFourState() || top_inputs.count(&e.symbol) != 0; },
       // Hierarchical and other symbol references stay on the old rules.
       [&](auto &, const HierarchicalValueExpression &) { ok = false; },
       [&](auto &, const ArbitrarySymbolExpression &) { ok = false; },
       [&](auto &, const IntegerLiteral &l)
-      { ok &= !l.getValue().hasUnknown() && !l.type->isFourState(); },
+      { ok &= !l.getValue().hasUnknown(); },
       [&](auto &, const UnbasedUnsizedIntegerLiteral &l)
-      { ok &= !l.getLiteralValue().isUnknown() && !l.type->isFourState(); },
+      { ok &= !l.getLiteralValue().isUnknown(); },
+      [&](auto &v, const UnaryExpression &u)
+      {
+        using U = UnaryOperator;
+        switch(u.op)
+        {
+        case U::Plus:
+        case U::Minus:
+        case U::BitwiseNot:
+        case U::BitwiseAnd:
+        case U::BitwiseOr:
+        case U::BitwiseXor:
+        case U::BitwiseNand:
+        case U::BitwiseNor:
+        case U::BitwiseXnor:
+        case U::LogicalNot:
+          break;
+        default:
+          ok = false;
+          break;
+        }
+        u.operand().visit(v);
+      },
+      [&](auto &v, const BinaryExpression &b)
+      {
+        using B = BinaryOperator;
+        switch(b.op)
+        {
+        case B::Add:
+        case B::Subtract:
+        case B::Multiply:
+        case B::BinaryAnd:
+        case B::BinaryOr:
+        case B::BinaryXor:
+        case B::BinaryXnor:
+        case B::LogicalAnd:
+        case B::LogicalOr:
+        case B::LogicalImplication:
+        case B::LogicalEquivalence:
+        case B::Equality:
+        case B::Inequality:
+        case B::LessThan:
+        case B::LessThanEqual:
+        case B::GreaterThan:
+        case B::GreaterThanEqual:
+        case B::LogicalShiftLeft:
+        case B::LogicalShiftRight:
+        case B::ArithmeticShiftLeft:
+        case B::ArithmeticShiftRight:
+          break;
+        default:
+          // Divide, Mod, Power, case/wildcard equalities stay rejected.
+          ok = false;
+          break;
+        }
+        b.left().visit(v);
+        b.right().visit(v);
+      },
+      [&](auto &v, const ConversionExpression &c)
+      {
+        // Integral conversions (including logic'(x)) follow their operand.
+        ok &= c.type->isIntegral();
+        c.operand().visit(v);
+      },
+      [&](auto &v, const ConcatenationExpression &c)
+      {
+        for(const auto *op : c.operands())
+          op->visit(v);
+      },
+      [&](auto &v, const ReplicationExpression &r)
+      {
+        const auto count = folded_int(r.count());
+        ok &= count && *count > 0;
+        r.count().visit(v);
+        r.concat().visit(v);
+      },
+      [&](auto &v, const ConditionalExpression &c)
+      {
+        ok &= c.conditions.size() == 1 && !c.conditions.front().pattern;
+        v.visitDefault(c);
+      },
+      [&](auto &v, const ElementSelectExpression &s)
+      {
+        if(s.type->isFourState())
+        {
+          const auto idx = folded_int(s.selector());
+          const bool vec = s.value().type->isPackedArray() ||
+                           s.value().type->isPredefinedInteger();
+          if(!vec || !idx)
+            ok = false;
+          else
+          {
+            const auto range = s.value().type->getFixedRange();
+            ok &= *idx >= range.lower() && *idx <= range.upper();
+          }
+        }
+        s.value().visit(v);
+        s.selector().visit(v);
+      },
+      [&](auto &v, const RangeSelectExpression &s)
+      {
+        if(s.type->isFourState())
+        {
+          const auto left = folded_int(s.left());
+          const auto right = folded_int(s.right());
+          const bool vec = s.value().type->isPackedArray() ||
+                           s.value().type->isPredefinedInteger();
+          if(!vec || !left || !right)
+            ok = false;
+          else
+          {
+            const auto range = s.value().type->getFixedRange();
+            const auto in_bounds = [&](int64_t pt)
+            { return pt >= range.lower() && pt <= range.upper(); };
+            if(s.getSelectionKind() == RangeSelectionKind::Simple)
+              ok &= in_bounds(*left) && in_bounds(*right);
+            else
+            {
+              const bool up =
+                s.getSelectionKind() == RangeSelectionKind::IndexedUp;
+              ok &= *right > 0 && in_bounds(*left) &&
+                    *right - 1 <=
+                      (up ? range.upper() - *left : *left - range.lower());
+            }
+          }
+        }
+        s.value().visit(v);
+        s.left().visit(v);
+        s.right().visit(v);
+      },
+      [&](auto &v, const AssignmentExpression &a)
+      {
+        ok &= !a.isCompound() && !a.isNonBlocking();
+        a.left().visit(v);
+        a.right().visit(v);
+      },
       [&](auto &v, const CallExpression &c)
       {
-        ok &= c.isSystemCall() && !c.type->isFourState();
-        v.visitDefault(c);
+        // X-observing system functions ($isunknown, $countbits, $countones,
+        // etc.) must stay rejected on the multi-module route even if a later
+        // change admits non-sampled system calls in expression().
+        const auto name =
+          c.isSystemCall() ? c.getSubroutineName() : std::string_view{};
+        const bool x_observing = name == "$isunknown" || name == "$countbits" ||
+                                 name == "$countones" || name == "$onehot" ||
+                                 name == "$onehot0";
+        if(!c.isSystemCall() || x_observing)
+        {
+          ok = false;
+          return;
+        }
+        const bool sampled_fn = name == "$past" || name == "$rose" ||
+                                name == "$fell" || name == "$stable" ||
+                                name == "$changed";
+        if(sampled_fn)
+        {
+          for(const auto *arg : c.arguments())
+          {
+            if(arg->kind == ExpressionKind::EmptyArgument)
+              ok = false;
+            else
+              arg->visit(v);
+          }
+          return;
+        }
+        // Preserve E104 for constant system calls folded by elaboration
+        // (e.g. $clog2(N) in select bounds, $bits(x) in counts); SV types
+        // $clog2 and $bits as four-state integer, so admit those two when
+        // folded_int proves a known integer value.
+        const bool const_query = name == "$clog2" || name == "$bits";
+        ok &=
+          (const_query || !c.type->isFourState()) && folded_int(c).has_value();
       },
       [&](auto &v, const AssertionInstanceExpression &call)
       {
@@ -1948,11 +2132,18 @@ exprt loweringt::property_condition(
       gap(at, "conflicting sampling event");
   }
   current.sampling = clock != nullptr;
+  const bool no_mixed = std::none_of(
+    process_clocks.begin(),
+    process_clocks.end(),
+    [](const auto &entry) { return entry.second.mixed; });
+  current.shared_sampling =
+    current.sampling && (flat_scope || (shared_clock(clock) && no_mixed));
   current.sample_frames = history_frames(body);
   const ScopeGuard restore(
     [&]
     {
       current.sampling = false;
+      current.shared_sampling = false;
       current.sample_frames.clear();
     });
   auto result = dual ? boolean(expression(simple->expr))

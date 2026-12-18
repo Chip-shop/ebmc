@@ -1311,6 +1311,99 @@ loweringt::loweringt(
 {
 }
 
+// Record undriven top-level integral input ports (without default values).
+// A four-state top-level input is free in both front ends, whereas a port
+// driven inside the design (relaxed port coercion) or defaulted is not.
+void loweringt::index_top_inputs(const InstanceSymbol &top)
+{
+  for(const auto *p : top.body.getPortList())
+  {
+    const auto *port = p->as_if<PortSymbol>();
+    const auto *val =
+      port && port->internalSymbol
+        ? port->internalSymbol->as_if<ValueSymbol>()
+        : nullptr;
+    if(
+      port && port->direction == ArgumentDirection::In &&
+      !port->getInternalExpr() && !port->getInitializer() && val &&
+      !val->getInitializer() && port->getType().isIntegral())
+      top_inputs.insert(val);
+  }
+  if(top_inputs.empty())
+    return;
+
+  std::set<const Symbol *> driven;
+  std::map<const Symbol *, const Symbol *> parent_input;
+  const auto mark_refs = [&](const Expression &expr)
+  {
+    expr.visit(makeVisitor(
+      [&](auto &, const NamedValueExpression &n) { driven.insert(&n.symbol); },
+      [&](auto &, const HierarchicalValueExpression &h)
+      { driven.insert(&h.symbol); }));
+  };
+  top.visit(makeVisitor(
+    [&](auto &v, const GenerateBlockSymbol &block)
+    {
+      if(!block.isUninstantiated)
+        v.visitDefault(block);
+    },
+    [&](auto &v, const InstanceSymbol &instance)
+    {
+      for(const auto *c : instance.getPortConnections())
+      {
+        const auto *e = c->getExpression();
+        const auto *port = c->port.as_if<PortSymbol>();
+        if(!e)
+          continue;
+        const bool in = port && port->direction == ArgumentDirection::In;
+        if(in && port->internalSymbol)
+        {
+          if(
+            const auto *n =
+              e->unwrapImplicitConversions().as_if<NamedValueExpression>())
+            parent_input[port->internalSymbol] = &n->symbol;
+        }
+        if(!in)
+          mark_refs(*e);
+      }
+      v.visitDefault(instance);
+    },
+    [&](auto &v, const PrimitiveInstanceSymbol &primitive)
+    {
+      for(const auto *e : primitive.getPortConnections())
+        if(e)
+          mark_refs(*e);
+      v.visitDefault(primitive);
+    },
+    [&](auto &v, const AssignmentExpression &a)
+    {
+      mark_refs(a.left());
+      v.visitDefault(a);
+    },
+    [&](auto &v, const UnaryExpression &u)
+    {
+      using U = UnaryOperator;
+      if(
+        u.op == U::Preincrement || u.op == U::Postincrement ||
+        u.op == U::Predecrement || u.op == U::Postdecrement)
+        mark_refs(u.operand());
+      v.visitDefault(u);
+    }));
+
+  // Propagate internal drivers on coerced child input ports back to top inputs.
+  std::vector<const Symbol *> work(driven.begin(), driven.end());
+  while(!work.empty())
+  {
+    const Symbol *s = work.back();
+    work.pop_back();
+    if(auto it = parent_input.find(s);
+       it != parent_input.end() && driven.insert(it->second).second)
+      work.push_back(it->second);
+  }
+  for(const Symbol *s : driven)
+    top_inputs.erase(s);
+}
+
 symbol_tablet loweringt::run(
   const InstanceSymbol &top,
   const std::vector<std::string> &files,
@@ -1322,6 +1415,7 @@ symbol_tablet loweringt::run(
   index_blocks();
   index_assertion_locals(top);
   index_zero_delay(top);
+  index_top_inputs(top);
   declare_unit_types(top);
   std::vector<modulet> modules;
   declare_modules(top, modules);

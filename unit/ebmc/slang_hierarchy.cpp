@@ -669,11 +669,11 @@ TEST_CASE(
   "Four-state intermediate values stay off the multi-module route",
   "[ebmc][verilog]")
 {
-  // Frontend-only: slang types / and % as four-state even on bit operands,
-  // and a cast can make a value four-state; neither may reach the widened
-  // rule, whose two-valued lowering would hide the x.
+  // Frontend-only: slang types /, %, and ** as four-state even on bit
+  // operands, so they must stay off the widened route whose two-valued
+  // lowering would hide X.
   const std::string text = GENERATE(
-    "(x / y) == (x / y)", "(x % y) == (x % y)", "logic'(x[0]) == logic'(x[0])");
+    "(x / y) == (x / y)", "(x % y) == (x % y)", "(x ** y) == (x ** y)");
   temporary_filet file{"four-state-intermediate", ".sv"};
   const auto path = file();
   std::ofstream(path)
@@ -3164,4 +3164,170 @@ endmodule
       pl_model->symbol_table.lookup_ref("Verilog::$root.main.cover.1")
         .type.get("#slang_unsupported") == "unlabeled cover property");
   }
+}
+
+TEST_CASE(
+  "Top-level four-state inputs and shared-clock sampled calls enforce guards",
+  "[ebmc][verilog]")
+{
+  const auto expect_strict_gap =
+    [](const std::string &source, const std::string &needle)
+  {
+    temporary_filet file{"q5a-strict-gap", ".sv"};
+    const auto path = file();
+    std::ofstream(path) << source;
+    const char *argv[] = {
+      "ebmc", "--top", "main", "--frontend", "slang-strict", path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):"));
+    null_message_handlert messages;
+    try
+    {
+      (void)slang_elaborate(cmdline, messages);
+      FAIL("expected slang-strict gap: " << needle);
+    }
+    catch(const ebmc_errort &error)
+    {
+      CAPTURE(source, error.what());
+      CHECK(error.exit_code() == 2);
+      CHECK(error.what().find(needle) != std::string::npos);
+    }
+  };
+
+  // Explicit casts follow their operand: admitted for a 2-state or top-input
+  // operand, rejected for a child logic variable (even when cast to bit).
+  {
+    temporary_filet file{"q5a-cast-ok", ".sv"};
+    const auto path = file();
+    std::ofstream(path)
+      << "module child(input bit clk, input bit [3:0] x);\n"
+      << "  p: assert property (@(posedge clk) 1'b1 |=> "
+      << "logic'(x[0]) == logic'(x[0]));\n"
+      << "endmodule\n"
+      << "module main(input logic clk, input bit [3:0] x, input logic a);\n"
+      << "  child c(.clk(clk), .x(x));\n"
+      << "  q: assert property (@(posedge clk) 1'b1 |=> "
+      << "logic'(a) == logic'(a));\n"
+      << "endmodule\n";
+    const char *argv[] = {
+      "ebmc", "--top", "main", "--frontend", "slang-strict", path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):"));
+    null_message_handlert messages;
+    CHECK(slang_elaborate(cmdline, messages).has_value());
+  }
+  for(const std::string cast_expr : {"logic'(s)", "bit'(s)"})
+  {
+    expect_strict_gap(
+      "module child(input bit clk); logic s;\n"
+      "  p: assert property (@(posedge clk) 1'b1 |=> " +
+        cast_expr + " == " + cast_expr +
+        ");\n"
+        "endmodule\n"
+        "module main(input bit clk); child c(.clk(clk)); endmodule\n",
+      "slang frontend: property Assert not supported");
+  }
+
+  // X-observing system functions stay rejected by widened() itself (before
+  // expression() is reached), even on constant literals or if general system
+  // calls are later admitted.
+  for(const std::string call :
+      {"$isunknown(a)", "$isunknown(1'b0)", "$countbits(a, 1'b1)",
+       "$countones(a)", "$countones(4'd3)"})
+  {
+    expect_strict_gap(
+      "module child(input bit clk); endmodule\n"
+      "module main(input logic clk, input logic [3:0] a);\n"
+      "  child c(.clk(clk));\n"
+      "  p: assert property (@(posedge clk) 1'b1 |=> (a[0] || (" +
+        call +
+        " != 0)));\n"
+        "endmodule\n",
+      "slang frontend: property Assert not supported");
+  }
+
+  // Positive control: a dead-branch in-range constant select lowers on the
+  // widened route, pinning that the rejections below come from the select.
+  {
+    temporary_filet file{"q5a-dead-sel-ok", ".sv"};
+    const auto path = file();
+    std::ofstream(path)
+      << "module child(input bit clk); endmodule\n"
+      << "module main(input logic clk, input logic [3:0] v);\n"
+      << "  child c(.clk(clk));\n"
+      << "  p: assert property (@(posedge clk) 1'b1 |=> "
+      << "((1'b0 ? v[0] : v[0]) == (1'b0 ? v[0] : v[0])));\n"
+      << "endmodule\n";
+    const char *argv[] = {
+      "ebmc", "--top", "main", "--frontend", "slang-strict", path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):"));
+    null_message_handlert messages;
+    CHECK(slang_elaborate(cmdline, messages).has_value());
+  }
+
+  // Nonconstant and out-of-range selects on a four-state top input stay off
+  // the multi-module route; constant out-of-range selects reach widened()'s
+  // bounds guard only in dead branches (slang rejects live ones with -W*-oob).
+  for(const std::string sel :
+      {"v[idx]", "v[idx +: 2]", "(1'b0 ? v[7] : v[0])",
+       "(1'b0 ? v[4:3] : v[1:0])", "(1'b0 ? v[3 +: 2] : v[1:0])"})
+  {
+    expect_strict_gap(
+      "module child(input bit clk); endmodule\n"
+      "module main(input logic clk, input logic [3:0] v,\n"
+      "            input bit [1:0] idx);\n"
+      "  child c(.clk(clk));\n"
+      "  p: assert property (@(posedge clk) 1'b1 |=> (" +
+        sel + " == " + sel +
+        "));\n"
+        "endmodule\n",
+      "slang frontend: property Assert not supported");
+  }
+
+  // Coerced top input driven inside a child (relaxed mode) is removed from
+  // top_inputs and stays off the widened route.
+  {
+    temporary_filet file{"q5a-child-coerce", ".sv"};
+    const auto path = file();
+    std::ofstream(path)
+      << "module child(input wire clk, input wire p);\n"
+      << "  assign p = 1'b0;\n"
+      << "endmodule\n"
+      << "module main(input wire clk, input wire a);\n"
+      << "  child c(.clk(clk), .p(a));\n"
+      << "  p: assert property (@(posedge clk) a |=> a);\n"
+      << "endmodule\n";
+    const char *argv[] = {
+      "ebmc", "--top", "main", "--frontend", "slang", path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):"));
+    null_message_handlert messages;
+    const auto table = slang_elaborate(cmdline, messages);
+    REQUIRE(table.has_value());
+    const symbolt *prop = table->symbol_table.lookup("Verilog::$root.main.p");
+    REQUIRE(prop != nullptr);
+    CHECK(prop->type.get_string("#slang_unsupported") == "property Assert");
+  }
+
+  // Procedural $past remains rejected even under a shared clock.
+  expect_strict_gap(
+    "module child(input bit clk, input bit d, output bit q);\n"
+    "  always_ff @(posedge clk) q <= $past(d, 1);\n"
+    "endmodule\n"
+    "module main(input bit clk, input bit d); bit q;\n"
+    "  child c(.clk(clk), .d(d), .q(q));\n"
+    "endmodule\n",
+    "slang frontend: system or method call not supported");
+
+  // Named-property clock gate runs before sampled_call.
+  expect_strict_gap(
+    "module child(input bit clk, input bit clk2, input bit d);\n"
+    "  property p; @(posedge clk2) 1'b1 |=> $past(d, 1) == d; endproperty\n"
+    "  a: assert property (@(posedge clk) p);\n"
+    "endmodule\n"
+    "module main(input bit clk, input bit clk2, input bit d);\n"
+    "  child c(.clk(clk), .clk2(clk2), .d(d));\n"
+    "endmodule\n",
+    "slang frontend: conflicting named assertion clock not supported");
 }
