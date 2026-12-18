@@ -96,6 +96,7 @@ class loweringt
   };
   std::map<irep_idt, clock_domaint> process_clocks;
   std::map<const Symbol *, const Symbol *> input_origins;
+  std::set<const Symbol *> top_inputs;
   std::set<const Symbol *> assertion_clocks;
   std::map<std::filesystem::path, std::string> input_paths;
   const irep_idt root = verilog_module_symbol(verilog_root_module_name());
@@ -122,6 +123,7 @@ class loweringt
     std::map<const Expression *, lowering_gapt> invalid_defaults;
     const Symbol *process_clock = nullptr;
     bool sampling = false;
+    bool shared_sampling = false;
     // The earliest frame after an attempt's start at which each sampled call
     // in the current assertion is evaluated.
     std::map<const Expression *, uint32_t> sample_frames;
@@ -176,6 +178,7 @@ class loweringt
   // `#0 x = v;` statements of initial blocks that lower as the assignment.
   std::set<const Statement *> zero_delay;
   void index_zero_delay(const InstanceSymbol &);
+  void index_top_inputs(const InstanceSymbol &);
   void named_declaration(const Symbol &symbol);
   exprt declaration_body(const syntax::SyntaxNode &node) const;
   exprt named_call(
