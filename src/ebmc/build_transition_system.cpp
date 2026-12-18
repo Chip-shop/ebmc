@@ -60,6 +60,13 @@ std::optional<transition_systemt> ebmc_languagest::transition_system()
     frontend != "slang-strict")
     throw ebmc_errort{}.with_exit_code(2)
       << "--frontend expects ebmc, slang, or slang-strict";
+  // The option is a slang lowering choice; the native frontend has no use for
+  // it. A slang run that falls back to native ignores it.
+  if(
+    cmdline.isset("slang-default-clock") && frontend != "slang" &&
+    frontend != "slang-strict")
+    throw ebmc_errort{}.with_exit_code(2)
+      << "--slang-default-clock requires --frontend slang or slang-strict";
 #endif
 
   auto extensions = file_extensions(cmdline.args);

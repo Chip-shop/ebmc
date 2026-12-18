@@ -15,7 +15,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "ebmc_version.h"
 
 #ifdef HAVE_SLANG
-#  define EBMC_FRONTEND_OPTION "(frontend):"
+#  define EBMC_FRONTEND_OPTION "(frontend):(slang-default-clock):"
 #else
 #  define EBMC_FRONTEND_OPTION ""
 #endif

@@ -147,7 +147,6 @@ class loweringt
   // an attribute native ignores): its first location and name. Design-wide,
   // not per instance.
   mutable std::optional<std::pair<SourceLocation, std::string>> widened;
-  void widen(SourceLocation at, std::string what) const;
   // Inside property-local recovery (a named assertion declaration, an
   // assertion, a default disable): its gaps never send the design to native,
   // so nothing lowered there widens the design.
@@ -336,6 +335,8 @@ class loweringt
   void lower_module(const InstanceSymbol &instance, module_typet mt);
 
 public:
+  // Also the default clock injection (--slang-default-clock).
+  void widen(SourceLocation at, std::string what) const;
   loweringt(
     const driver::Driver &driver,
     const Compilation &c,
