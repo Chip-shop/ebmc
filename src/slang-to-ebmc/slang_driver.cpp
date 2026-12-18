@@ -7,6 +7,7 @@
 #include <slang/diagnostics/ExpressionsDiags.h>
 #include <slang/diagnostics/ParserDiags.h>
 #include <slang/diagnostics/TextDiagnosticClient.h>
+#include <slang/diagnostics/TypesDiags.h>
 #include <slang/parsing/ParserMetadata.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
@@ -179,9 +180,17 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
   const auto &collected = compilation->getAllDiagnostics();
   messaget message(handler);
   const bool oob_read = cmdline.isset("allow-constant-oob-read");
+  // Relaxed mode passes --allow-enum-literal-width-mismatch, so fitting
+  // mismatched-width literals lower directly and only out-of-range / overflow
+  // enum diagnostics reach this fallback check.
+  const auto is_enum_range = [](DiagCode code)
+  {
+    return code == diag::EnumValueOutOfRange ||
+           code == diag::EnumValueOverflow;
+  };
   const auto eligible = [&](DiagCode code)
   {
-    return code == diag::MaxGenerateStepsExceeded ||
+    return code == diag::MaxGenerateStepsExceeded || is_enum_range(code) ||
            (oob_read && (code == diag::IndexOOB || code == diag::RangeOOB));
   };
   // Classify by the driver's effective severity: slang counts issued errors
@@ -190,7 +199,7 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
     !strict && !driver.diagEngine.getNumErrors() &&
     !compilation->hasFatalErrors())
   {
-    SourceLocation limit, oob;
+    SourceLocation limit, oob, enum_range;
     bool other = false;
     for(const auto &d : collected)
     {
@@ -203,7 +212,9 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
         other = true;
         break;
       }
-      auto &at = d.code == diag::MaxGenerateStepsExceeded ? limit : oob;
+      auto &at = d.code == diag::MaxGenerateStepsExceeded ? limit
+                 : is_enum_range(d.code)                  ? enum_range
+                                                          : oob;
       if(!at)
         at = d.location;
     }
@@ -300,7 +311,7 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
           other = true;
     }
     // A complete compilation is analyzed first: its errors stay fatal.
-    if(!other && oob && !limit)
+    if(!other && (oob || enum_range) && !limit)
     {
       analysis::AnalysisManager analysis(
         driver.getAnalysisOptions(), driver.threadPool);
@@ -312,7 +323,7 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
                  driver.diagEngine.getSeverity(d.code, d.location) >=
                    DiagnosticSeverity::Error;
     }
-    if(!other && (limit || oob))
+    if(!other && (limit || oob || enum_range))
     {
       check_assertion_bindings(
         *compilation,
@@ -328,14 +339,18 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
         message.warning() << warnings << messaget::eom;
       auto &warning = message.warning();
       warning.source_location =
-        location(driver.sourceManager, limit ? limit : oob);
+        location(driver.sourceManager, limit ? limit : oob ? oob : enum_range);
       if(limit)
         warning << "slang frontend: maximum generate step limit exceeded "
                    "(MaxGenerateStepsExceeded); using --frontend ebmc for this "
                    "design";
-      else
+      else if(oob)
         warning << "slang frontend: constant out-of-range select "
                    "(IndexOOB/RangeOOB); using --frontend ebmc for this design";
+      else
+        warning << "slang frontend: enum value out of range or overflow "
+                   "(EnumValueOutOfRange/EnumValueOverflow); using --frontend "
+                   "ebmc for this design";
       warning << messaget::eom;
       return {};
     }
