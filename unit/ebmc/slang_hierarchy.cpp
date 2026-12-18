@@ -33,6 +33,9 @@ struct bounded_controlt
   // cannot evaluate a parameter, so it fails closed where the first pass
   // accepts.
   bool retry_only_rejects = false;
+  // When non-null, overrides `reason` on the first-pass path (where
+  // temporal_hazard screens nesting depth > 4096 before check_sequence).
+  const char *first_pass_reason = nullptr;
 };
 static const bounded_controlt bounded_controls[] = {
   {"a[*4096]", true, ""},
@@ -40,7 +43,11 @@ static const bounded_controlt bounded_controls[] = {
   {"a[*1:90]", true, ""},
   {"a[*1:91]", false, "repetition expansion exceeds 4096 terms"},
   {"(a[*64])[*64]", true, ""},
-  {"(a[*64])[*65]", false, "repetition expansion exceeds 4096 terms"},
+  {"(a[*64])[*65]",
+   false,
+   "repetition expansion exceeds 4096 terms",
+   false,
+   "temporal nesting deeper than 4096 cycles"},
   {"(a or b)[*12]", true, ""},
   {"(a or b)[*13]", false, "repetition expansion exceeds 4096 terms"},
   {"(a or b)[*7] ##1 (a or b)[*6]", false, "repetition expansion exceeds 4096 terms"},
@@ -55,14 +62,18 @@ static const bounded_controlt bounded_controls[] = {
   {"a[*4096] ##1 b", false, "repetition expansion exceeds 4096 terms"},
   {"(a[*64])[*64] ##1 b", false, "repetition expansion exceeds 4096 terms"},
   {"b throughout a[*4096]", true, ""},
-  {"a ##[4096:4097] b", true, ""},
+  {"a ##[4095:4096] b", true, ""},
   // the first pass rejects every unbounded delay; for ##[+] b[*1:$] it
   // stops at the star, which the retry admits, before the delay
   {"a ##[+] (b ##[+] c)", false, "unbounded or invalid sequence delay"},
   {"a ##[+] b ##[+] c", false, "unbounded or invalid sequence delay"},
   {"a ##[+] b[*1:$]", false, "unbounded or invalid"},
   {"a ##[N:$] b", false, "unbounded or invalid sequence delay"},
-  {"a ##[5000:$] b", false, "unbounded or invalid sequence delay"},
+  {"a ##[5000:$] b",
+   false,
+   "unbounded or invalid sequence delay",
+   false,
+   "temporal nesting deeper than 4096 cycles"},
   // within over a parameter delay: the retry saturates the unknown span
   {"b within (a ##N c)", true, "", true}};
 
@@ -280,13 +291,16 @@ TEST_CASE(
                            : named   ? "accept_on (stop) delayed"
                            : cover   ? "a ##1 b |-> d"
                                      : text;
-  // On a retry, native decides abort exactness (E23): the abort-only rows
-  // request a retry; the other hazards still block it.
+  // On a retry, native decides abort exactness: the abort-only rows and the
+  // single-clock cost-guard rows request a retry; the unsafe hazards still
+  // block it.
   const bool e16 = text.find("##[1:2] d") != std::string::npos;
   const bool abort_only =
     !e16 && text.find("[1+2]") == std::string::npos &&
     (text.find("_on") != std::string::npos ||
      text.find("disable iff") == 0 || inherited || named);
+  const bool cost_only = text.find("always[") == 0;
+  const bool allows_retry = abort_only || cost_only;
   const std::string reason =
     text.find("[1+2]") != std::string::npos || text == "s_nexttime[4097] b"
       ? "unsafe temporal bound"
@@ -325,14 +339,26 @@ TEST_CASE(
     cmdlinet cmdline;
     CAPTURE(text, mode);
     REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
-    null_message_handlert messages;
+    std::ostringstream output;
+    stream_message_handlert messages{output};
     try
     {
       auto model = slang_elaborate(cmdline, messages);
       if(retry)
       {
-        REQUIRE(abort_only);
+        REQUIRE(allows_retry);
         CHECK_FALSE(model.has_value());
+        if(cost_only)
+        {
+          CHECK(output.str().find(reason) != std::string::npos);
+          CHECK(
+            output.str().find("on retry; native decides") != std::string::npos);
+          CHECK(
+            output.str().find("using --frontend ebmc") != std::string::npos);
+        }
+        else
+          CHECK(
+            output.str().find("on retry; native decides") == std::string::npos);
         continue;
       }
       REQUIRE(test == "slang");
@@ -354,7 +380,7 @@ TEST_CASE(
     {
       CAPTURE(error.what());
       REQUIRE(test != "slang");
-      REQUIRE_FALSE((retry && abort_only));
+      REQUIRE_FALSE((retry && allows_retry));
       CHECK(error.exit_code() == 2);
       CHECK(
         error.what().find(
@@ -392,11 +418,12 @@ TEST_CASE(
     {"disable iff (stop) a ##1 (b)[*0:$] ##1 d |-> a", ""},
     {"a ##1 b[*1:$] ##1 d |-> a", ""},
     {"a ##1 b[*0:$] ##1 d ##1 (a)[*1:$] ##1 b |-> d", ""},
-    // a fixed delay only adds span, whatever its form
+    // a fixed delay only adds span, up to the 4096-cycle nesting cutoff
     {"a |-> ##D b", ""},
     {"a |-> ##(D + 1) b", ""},
     {"a |-> ##(2) b", ""},
-    {"a ##4097 b |-> d", ""}}));
+    {"a ##4096 b |-> d", ""},
+    {"a ##4097 b |-> d", "temporal nesting deeper than 4096 cycles on retry"}}));
   temporary_filet file{"retry-screen", ".sv"};
   const auto path = file();
   std::ofstream(path)
@@ -498,9 +525,10 @@ TEST_CASE(
     const bool first_pass = where == "first-pass";
     const bool retry_rejects = control.retry_only_rejects && !first_pass;
     const bool accepted = control.accepted && !retry_rejects;
-    const std::string reason = retry_rejects
-                                 ? "repetition expansion exceeds 4096 terms"
-                                 : control.reason;
+    const std::string reason =
+      retry_rejects ? "repetition expansion exceeds 4096 terms"
+      : first_pass && control.first_pass_reason ? control.first_pass_reason
+                                                : control.reason;
     if(!incomplete && !first_pass)
       src << "checker unused_chk; endchecker\n";
     src << "module main(input bit clk, a, b, c, d, stop);\n";
@@ -1136,7 +1164,8 @@ TEST_CASE(
     from_range(std::begin(bounded_controls), std::end(bounded_controls)));
   const std::string text = control.text;
   const bool accepted = control.accepted;
-  const std::string reason = control.reason;
+  const std::string reason =
+    control.first_pass_reason ? control.first_pass_reason : control.reason;
   temporary_filet file{"sequence-cost", ".sv"};
   const auto path = file();
   std::ofstream(path) << "module main(input wire clk, a, b, c);\n"
@@ -2703,47 +2732,50 @@ endmodule
   CHECK(slang_elaborate(cmdline, messages).has_value());
 }
 
+static void require_property_gap(
+  const std::string &source,
+  const std::string &prop,
+  const char *reason)
+{
+  temporary_filet fixture{"prop-gap", ".sv"};
+  const auto path = fixture();
+  std::ofstream(path) << source;
+  for(const auto *frontend : {"slang", "slang-strict"})
+  {
+    CAPTURE(frontend, prop, reason);
+    const char *argv[] = {"ebmc", "--frontend", frontend, path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    std::ostringstream output;
+    stream_message_handlert messages{output};
+    if(cmdline.get_value("frontend") == "slang")
+    {
+      const auto model = slang_elaborate(cmdline, messages);
+      REQUIRE(model.has_value());
+      CHECK(
+        model->symbol_table.lookup_ref("Verilog::$root.main." + prop)
+          .type.get("#slang_unsupported") == reason);
+    }
+    else
+    {
+      try
+      {
+        slang_elaborate(cmdline, messages);
+        FAIL("Strict mode must reject the unsupported property");
+      }
+      catch(const ebmc_errort &error)
+      {
+        CHECK(error.exit_code() == 2);
+        CHECK(error.what().find(reason) != std::string::npos);
+      }
+    }
+  }
+}
+
 TEST_CASE(
   "Named property clocking and ranged-delay temporal guards stay enforced",
   "[ebmc][verilog]")
 {
-  const auto require_property_gap =
-    [](const std::string &source, const std::string &prop, const char *reason)
-  {
-    temporary_filet fixture{"prop-gap", ".sv"};
-    const auto path = fixture();
-    std::ofstream(path) << source;
-    for(const auto *frontend : {"slang", "slang-strict"})
-    {
-      CAPTURE(frontend, prop, reason);
-      const char *argv[] = {"ebmc", "--frontend", frontend, path.c_str()};
-      cmdlinet cmdline;
-      REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
-      std::ostringstream output;
-      stream_message_handlert messages{output};
-      if(cmdline.get_value("frontend") == "slang")
-      {
-        const auto model = slang_elaborate(cmdline, messages);
-        REQUIRE(model.has_value());
-        CHECK(
-          model->symbol_table.lookup_ref("Verilog::$root.main." + prop)
-            .type.get("#slang_unsupported") == reason);
-      }
-      else
-      {
-        try
-        {
-          slang_elaborate(cmdline, messages);
-          FAIL("Strict mode must reject the unsupported property");
-        }
-        catch(const ebmc_errort &error)
-        {
-          CHECK(error.exit_code() == 2);
-          CHECK(error.what().find(reason) != std::string::npos);
-        }
-      }
-    }
-  };
   // Ranged delays with iff still trigger the compound-sequence guard.
   require_property_gap(
     R"(
@@ -3786,4 +3818,299 @@ module main(input bit clk, input logic [15:0] x);
 endmodule
 )",
     "packed array of typedef");
+}
+
+TEST_CASE(
+  "Temporal cost hazards downgrade only on safe single-clock retry",
+  "[ebmc][verilog]")
+{
+  const auto check_retry =
+    [](const std::string &sv, bool expect_retry, const std::string &expected)
+  {
+    temporary_filet file{"cost-retry", ".sv"};
+    const auto path = file();
+    std::ofstream(path) << sv;
+    const char *argv[] = {"ebmc", "--frontend", "slang", path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    std::ostringstream output;
+    stream_message_handlert messages{output};
+    CAPTURE(sv, expect_retry, expected);
+    if(expect_retry)
+    {
+      const auto model = slang_elaborate(cmdline, messages);
+      CHECK_FALSE(model.has_value());
+      CHECK(output.str().find(expected) != std::string::npos);
+      CHECK(output.str().find("on retry; native decides") != std::string::npos);
+      CHECK(output.str().find("using --frontend ebmc") != std::string::npos);
+      CHECK(output.str().find("warning: ignoring ") == std::string::npos);
+    }
+    else
+    {
+      try
+      {
+        slang_elaborate(cmdline, messages);
+        FAIL("Expected exit 2 blocking retry");
+      }
+      catch(const ebmc_errort &error)
+      {
+        CAPTURE(error.what());
+        CHECK(error.exit_code() == 2);
+        CHECK(error.what().find(expected) != std::string::npos);
+        CHECK(
+          output.str().find("on retry; native decides") == std::string::npos);
+        CHECK(output.str().find("using --frontend ebmc") == std::string::npos);
+      }
+    }
+  };
+
+  // Unsafe hazards dominate cost hazards in both orders, within one property
+  // and across separate assertions.
+  check_retry(
+    R"(
+checker unused_chk; endchecker
+module main(input bit clk, a, b, d);
+  p: assert property (@(posedge clk) (always[0:19] always[0:19] a) and (not (a ##1 b |-> d)));
+endmodule
+)",
+    false,
+    "negated timed implication on retry");
+  check_retry(
+    R"(
+checker unused_chk; endchecker
+module main(input bit clk, a, b, d);
+  p: assert property (@(posedge clk) (not (a ##1 b |-> d)) and (always[0:19] always[0:19] a));
+endmodule
+)",
+    false,
+    "negated timed implication on retry");
+  check_retry(
+    R"(
+checker unused_chk; endchecker
+module main(input bit clk, a, b, d);
+  p1: assert property (@(posedge clk) always[0:19] always[0:19] a);
+  p2: assert property (@(posedge clk) not (a ##1 b |-> d));
+endmodule
+)",
+    false,
+    "negated timed implication on retry");
+  check_retry(
+    R"(
+checker unused_chk; endchecker
+module main(input bit clk, a, b, d);
+  p1: assert property (@(posedge clk) not (a ##1 b |-> d));
+  p2: assert property (@(posedge clk) always[0:19] always[0:19] a);
+endmodule
+)",
+    false,
+    "negated timed implication on retry");
+
+  // Large bounds (> 4096) and path-summed deep nesting (> 4096 cycles) stay
+  // unsafe on retry, including nested nexttime, chained implications, ranged
+  // delays, and named-sequence propagation.
+  check_retry(
+    R"(
+checker unused_chk; endchecker
+module main(input bit clk, b);
+  p: assert property (@(posedge clk) s_nexttime[65536] b);
+endmodule
+)",
+    false,
+    "unsafe temporal bound on retry");
+
+  auto nest_op = [](const std::string &op, unsigned k, unsigned depth)
+  {
+    std::string e = "b";
+    for(unsigned i = 0; i < depth; ++i)
+      e = op + "[" + std::to_string(k) + "] (" + e + ")";
+    return e;
+  };
+  check_retry(
+    "checker unused_chk; endchecker\nmodule main(input bit clk, b);\n"
+    "  p: assert property (@(posedge clk) " +
+      nest_op("s_nexttime", 2000, 33) + ");\nendmodule\n",
+    false,
+    "temporal nesting deeper than 4096 cycles on retry");
+  check_retry(
+    "checker unused_chk; endchecker\nmodule main(input bit clk, b);\n"
+    "  p: assert property (@(posedge clk) " +
+      nest_op("nexttime", 4000, 17) + ");\nendmodule\n",
+    false,
+    "temporal nesting deeper than 4096 cycles on retry");
+
+  auto nest_impl = [](const std::string &delay, unsigned depth)
+  {
+    std::string e = "b";
+    for(unsigned i = 0; i < depth; ++i)
+      e = "(a " + delay + " b |=> " + e + ")";
+    return "(always[0:19] always[0:19] a) and " + e;
+  };
+  check_retry(
+    "checker unused_chk; endchecker\nmodule main(input bit clk, a, b);\n"
+    "  p: assert property (@(posedge clk) " +
+      nest_impl("##4000", 17) + ");\nendmodule\n",
+    false,
+    "temporal nesting deeper than 4096 cycles on retry");
+  check_retry(
+    "checker unused_chk; endchecker\nmodule main(input bit clk, a, b);\n"
+    "  p: assert property (@(posedge clk) " +
+      nest_impl("##[3999:4000]", 2) + ");\nendmodule\n",
+    false,
+    "temporal nesting deeper than 4096 cycles on retry");
+  check_retry(
+    R"(
+checker unused_chk; endchecker
+module main(input bit clk, a, b);
+  sequence long_s; a ##4000 b; endsequence
+  p: assert property (@(posedge clk) (always[0:19] always[0:19] a) and (long_s |=> long_s |=> b));
+endmodule
+)",
+    false,
+    "temporal nesting deeper than 4096 cycles on retry");
+
+  // Few-term deep nesting (including the 4097-cycle boundary) also rejects
+  // on the first pass (strict exit 2, relaxed local unsupported).
+  require_property_gap(
+    R"(
+module main(input bit clk, a, b);
+  deep: assert property (@(posedge clk) a ##4000 b |=> a ##4000 b |=> b);
+endmodule
+)",
+    "deep",
+    "temporal nesting deeper than 4096 cycles");
+  require_property_gap(
+    R"(
+module main(input bit clk, a, b);
+  deep: assert property (@(posedge clk) a ##[4096:4097] b);
+endmodule
+)",
+    "deep",
+    "temporal nesting deeper than 4096 cycles");
+  check_retry(
+    R"(
+checker unused_chk; endchecker
+module main(input bit clk, a, b);
+  p: assert property (@(posedge clk) a ##[4096:4097] b |-> a);
+endmodule
+)",
+    false,
+    "temporal nesting deeper than 4096 cycles on retry");
+
+  // Single-clock gate: multi-clock, cross-module second clock, explicit-clock
+  // $past on a second clock, initial-block edge on a second clock, derived
+  // clock, and negedge clock all keep cost hazards fatal on retry.
+  check_retry(
+    R"(
+checker unused_chk; endchecker
+module main(input bit clk1, clk2, a, b);
+  logic r1, r2;
+  always @(posedge clk1) r1 <= a;
+  always @(posedge clk2) r2 <= b;
+  p: assert property (@(posedge clk1) always[0:19] always[0:19] (r1 == r2));
+endmodule
+)",
+    false,
+    "temporal expansion exceeds 4096 terms on retry");
+  check_retry(
+    R"(
+checker unused_chk; endchecker
+module child(input bit c, d, output logic q);
+  always @(posedge c) q <= d;
+endmodule
+module main(input bit clk1, clk2, a);
+  logic q1, q2;
+  always @(posedge clk1) q1 <= a;
+  child u(.c(clk2), .d(a), .q(q2));
+  p: assert property (@(posedge clk1) always[0:19] always[0:19] (q1 == q2));
+endmodule
+)",
+    false,
+    "temporal expansion exceeds 4096 terms on retry");
+  check_retry(
+    R"(
+checker unused_chk; endchecker
+module main(input bit clk, clk2, a);
+  p: assert property (@(posedge clk) always[0:19] always[0:19] (a == $past(a, 1, , @(posedge clk2))));
+endmodule
+)",
+    false,
+    "temporal expansion exceeds 4096 terms on retry");
+  check_retry(
+    R"(
+checker unused_chk; endchecker
+module main(input bit clk, clk2, a);
+  logic q;
+  always @(posedge clk) q <= a;
+  initial @(posedge clk2) q = 1'b0;
+  p: assert property (@(posedge clk) always[0:19] always[0:19] q);
+endmodule
+)",
+    false,
+    "temporal expansion exceeds 4096 terms on retry");
+  check_retry(
+    R"(
+checker unused_chk; endchecker
+module main(input bit clk, a);
+  wire gclk = clk & a;
+  logic q;
+  always @(posedge gclk) q <= a;
+  p: assert property (@(posedge clk) always[0:19] always[0:19] q);
+endmodule
+)",
+    false,
+    "temporal expansion exceeds 4096 terms on retry");
+  check_retry(
+    R"(
+checker unused_chk; endchecker
+module main(input bit clk, a);
+  logic q;
+  always @(negedge clk) q <= a;
+  p: assert property (@(posedge clk) always[0:19] always[0:19] q);
+endmodule
+)",
+    false,
+    "temporal expansion exceeds 4096 terms on retry");
+  check_retry(
+    R"(
+checker unused_chk; endchecker
+module main(input bit clk1, clk2, a);
+  logic q;
+  always @(posedge clk1) q <= a;
+  property p_other; @(posedge clk2) q; endproperty
+  p1: assert property (p_other);
+  p2: assert property (@(posedge clk1) always[0:19] always[0:19] q);
+endmodule
+)",
+    false,
+    "temporal expansion exceeds 4096 terms on retry");
+
+  // Single-clock designs (including recognized async reset and cross-module
+  // direct port aliasing) downgrade cost hazards with the retry warning.
+  check_retry(
+    R"(
+checker unused_chk; endchecker
+module main(input bit clk, rst_n, a);
+  logic q;
+  always_ff @(posedge clk or negedge rst_n)
+    if(!rst_n) q <= 1'b0;
+    else q <= a;
+  p: assert property (@(posedge clk) always[0:19] always[0:19] q);
+endmodule
+)",
+    true,
+    "temporal expansion exceeds 4096 terms");
+  check_retry(
+    R"(
+checker unused_chk; endchecker
+module child(input bit c, d, output logic q);
+  always @(posedge c) q <= d;
+endmodule
+module main(input bit clk, a);
+  logic q;
+  child u(.c(clk), .d(a), .q(q));
+  p: assert property (@(posedge clk) always[0:1] strong(q[*3]));
+endmodule
+)",
+    true,
+    "temporal expansion with compound sequence");
 }
