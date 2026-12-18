@@ -3485,3 +3485,285 @@ TEST_CASE(
     }
   }
 }
+#include <ebmc/build_transition_system.h>
+
+TEST_CASE("Module-level non-aggregate typedefs match native", "[ebmc][verilog]")
+{
+  register_language(new_verilog_language);
+  format_hooks();
+
+  const auto strip_locations = [](auto &self, irept &node) -> void
+  {
+    node.remove(ID_C_source_location);
+    for(auto &sub : node.get_sub())
+      self(self, sub);
+    for(auto &named : node.get_named_sub())
+      self(self, named.second);
+  };
+
+  // Parity: compare slang-lowered typedef symbols (width, signedness, packing,
+  // ranges, attributes) directly against native elaboration across scalar,
+  // vector, signed, predefined, packed/unpacked array, chained, shadowed,
+  // generate-scoped, genvar-ranged, and non-ANSI port aliases.
+  {
+    temporary_filet fixture{"module-typedef-parity", ".sv"};
+    const auto path = fixture();
+    std::ofstream(path) << R"(
+typedef logic [3:0] shad_t;
+
+module child #(parameter int W = 8) (a, b, c, o);
+  typedef logic [7:0] cbyte_t;
+  typedef cbyte_t calias_t;
+  typedef calias_t calias2_t;
+  typedef logic [W-1:0] cw_t;
+  input cbyte_t a;
+  input calias2_t b;
+  input cw_t c;
+  output logic [7:0] o;
+  assign o = a ^ b ^ c;
+endmodule
+
+module main(input bit clk, input logic [7:0] x, output logic [7:0] y);
+  typedef logic [7:0] byte_t;
+  typedef byte_t alias2_t;
+  typedef bit signed [7:0] sbyte_t;
+  typedef logic [7:0] shad_t;
+  typedef byte_t [1:0] pair_t;
+  typedef logic [7:0] mem_t [0:1];
+  typedef int myint_t;
+  typedef byte mybyte_t;
+  typedef logic flag_t;
+  typedef bit bflag_t;
+  typedef logic [1:0] w_t;
+
+  byte_t v = 8'h00;
+  alias2_t v2 = 8'h00;
+  sbyte_t sv = 8'sh00;
+  shad_t sh = 8'h00;
+  pair_t pr = 16'h0000;
+  mem_t m;
+  myint_t mi = 0;
+  mybyte_t mb = 0;
+  flag_t fl = 1'b0;
+  bflag_t bf = 1'b0;
+  w_t ov = 2'd0;
+
+  child #(.W(8)) u(.a(x), .b(x), .c(x), .o(y));
+
+  if(1) begin : g
+    typedef logic [5:0] w_t;
+    w_t iv = 6'd0;
+    always @(posedge clk) iv <= x[5:0];
+  end
+
+  for(genvar i = 0; i < 2; ++i) begin : gi
+    typedef logic [i+3:0] w_t;
+    w_t lv = '0;
+    always @(posedge clk) lv <= x[i+3:0];
+  end
+
+  always @(posedge clk) begin
+    v <= byte_t'(x);
+    v2 <= x;
+    sv <= sbyte_t'(x);
+    sh <= x;
+    pr <= {x, x};
+    m[0] <= x;
+    m[1] <= x;
+    mi <= 32'd1;
+    mb <= 8'd2;
+    fl <= x[0];
+    bf <= x[1];
+    ov <= x[1:0];
+  end
+  p: assert property (@(posedge clk) y == y);
+endmodule
+)";
+    const char *slang_argv[] = {
+      "ebmc", "--frontend", "slang-strict", "--top", "main", path.c_str()};
+    cmdlinet slang_cmd;
+    REQUIRE_FALSE(slang_cmd.parse(6, slang_argv, "(frontend):(top):"));
+    std::ostringstream slang_out;
+    stream_message_handlert slang_msg{slang_out};
+    const auto slang_model = slang_elaborate(slang_cmd, slang_msg);
+    REQUIRE(slang_model.has_value());
+
+    const char *native_argv[] = {
+      "ebmc", "--frontend", "ebmc", "--top", "main", path.c_str()};
+    cmdlinet native_cmd;
+    REQUIRE_FALSE(native_cmd.parse(6, native_argv, "(frontend):(top):"));
+    std::ostringstream native_out;
+    stream_message_handlert native_msg{native_out};
+    verilog_ebmc_languaget native_lang{native_cmd, native_msg};
+    const auto native_ts = native_lang.transition_system();
+    REQUIRE(native_ts.has_value());
+
+    for(const std::string name : {
+          "Verilog::$unit::shad_t",
+          "Verilog::$root.main.byte_t",
+          "Verilog::$root.main.alias2_t",
+          "Verilog::$root.main.sbyte_t",
+          "Verilog::$root.main.shad_t",
+          "Verilog::$root.main.pair_t",
+          "Verilog::$root.main.mem_t",
+          "Verilog::$root.main.myint_t",
+          "Verilog::$root.main.mybyte_t",
+          "Verilog::$root.main.flag_t",
+          "Verilog::$root.main.bflag_t",
+          "Verilog::$root.main.w_t",
+          "Verilog::$root.main.u.cbyte_t",
+          "Verilog::$root.main.u.calias_t",
+          "Verilog::$root.main.u.calias2_t",
+          "Verilog::$root.main.u.b",
+          "Verilog::$root.main.u.cw_t",
+          "Verilog::$root.main.g.w_t",
+          "Verilog::$root.main.gi[0].w_t",
+          "Verilog::$root.main.gi[1].w_t"})
+    {
+      CAPTURE(name);
+      const auto *s_sym = slang_model->symbol_table.lookup(name);
+      const auto *n_sym = native_ts->symbol_table.lookup(name);
+      REQUIRE(s_sym != nullptr);
+      REQUIRE(n_sym != nullptr);
+      CHECK(s_sym->is_type == n_sym->is_type);
+      CHECK(s_sym->is_macro == n_sym->is_macro);
+      irept s_type = s_sym->type;
+      irept n_type = n_sym->type;
+      strip_locations(strip_locations, s_type);
+      strip_locations(strip_locations, n_type);
+      CHECK(s_type == n_type);
+    }
+  }
+
+  // No-loss fallback: a non-aggregate module typedef next to an unsupported
+  // property (unlabeled cover) still falls back whole in relaxed mode.
+  {
+    temporary_filet fixture{"module-typedef-noloss", ".sv"};
+    const auto path = fixture();
+    std::ofstream(path) << R"(
+module main(input bit clk, input logic [7:0] x);
+  typedef logic [7:0] byte_t;
+  byte_t v = 8'h00;
+  always @(posedge clk) v <= x;
+  p_ok: assert property (@(posedge clk) v == v);
+  cover property (@(posedge clk) v == x);
+endmodule
+)";
+    const char *argv[] = {"ebmc", "--frontend", "slang", "--top", "main", path.c_str()};
+    cmdlinet cmd;
+    REQUIRE_FALSE(cmd.parse(6, argv, "(frontend):(top):"));
+    std::ostringstream out;
+    stream_message_handlert msg{out};
+    const auto model = slang_elaborate(cmd, msg);
+    CHECK_FALSE(model.has_value());
+    CHECK(out.str().find("using --frontend ebmc") != std::string::npos);
+  }
+
+  // Kept gaps: forward typedef, typedef type(expr), type parameter, qualified
+  // typedef, non-ANSI port with aggregate-containing alias, and typedef inside
+  // a function body all stay rejected in strict mode.
+  const auto require_strict_gap =
+    [](const std::string &sv, const std::string &reason)
+  {
+    temporary_filet fixture{"typedef-gap", ".sv"};
+    const auto path = fixture();
+    std::ofstream(path) << sv;
+    const char *argv[] = {
+      "ebmc", "--frontend", "slang-strict", "--top", "main", path.c_str()};
+    cmdlinet cmd;
+    REQUIRE_FALSE(cmd.parse(6, argv, "(frontend):(top):"));
+    std::ostringstream out;
+    stream_message_handlert msg{out};
+    CAPTURE(sv, reason);
+    try
+    {
+      slang_elaborate(cmd, msg);
+      FAIL("Expected strict mode to reject unsupported typedef shape");
+    }
+    catch(const ebmc_errort &error)
+    {
+      CAPTURE(error.what());
+      CHECK(error.exit_code() == 2);
+      CHECK(error.what().find(reason) != std::string::npos);
+    }
+  };
+  require_strict_gap(
+    R"(
+module main(input bit clk, a);
+  typedef struct s_t;
+  typedef struct packed { logic x; } s_t;
+  s_t v;
+  always @(posedge clk) v.x <= a;
+endmodule
+)",
+    "typedef");
+  require_strict_gap(
+    R"(
+module main(input bit clk, input logic [7:0] x);
+  typedef type(x) t_t;
+  t_t v;
+  always @(posedge clk) v <= x;
+endmodule
+)",
+    "typedef");
+  require_strict_gap(
+    R"(
+module main #(parameter type T = logic [7:0]) (input bit clk, input T x);
+  T v;
+  always @(posedge clk) v <= x;
+endmodule
+)",
+    "unregistered typedef");
+  require_strict_gap(
+    R"(
+package p;
+  typedef logic [7:0] word_t;
+endpackage
+module main(input bit clk, input logic [7:0] x);
+  typedef p::word_t my_t;
+  my_t v;
+  always @(posedge clk) v <= x;
+endmodule
+)",
+    "unregistered typedef");
+  require_strict_gap(
+    R"(
+module child(p, o);
+  typedef struct packed { logic [3:0] lo; logic [3:0] hi; } pair_s;
+  typedef pair_s [1:0] arr_t;
+  input arr_t p;
+  output logic o;
+  assign o = p[0].lo[0];
+endmodule
+module main(input bit clk, input logic [15:0] x, output logic y);
+  child u(.p(x), .o(y));
+endmodule
+)",
+    "unregistered typedef");
+  require_strict_gap(
+    R"(
+module main(input bit clk, input logic [7:0] x, output logic [7:0] y);
+  function automatic logic [7:0] f(input logic [7:0] a);
+    typedef logic [7:0] local_t;
+    local_t t;
+    t = a;
+    return t;
+  endfunction
+  assign y = f(x);
+endmodule
+)",
+    "subroutine member TypeAlias");
+  require_strict_gap(
+    R"(
+package p;
+  parameter int W = 2;
+endpackage
+module main(input bit clk, input logic [15:0] x);
+  typedef logic [7:0] byte_t;
+  typedef byte_t [p::W-1:0] pkg_pair_t;
+  pkg_pair_t v;
+  always @(posedge clk) v <= x;
+endmodule
+)",
+    "packed array of typedef");
+}

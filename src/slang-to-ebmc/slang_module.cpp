@@ -65,6 +65,18 @@ bool native_active(std::string_view name)
   return name == "anyconst" || name == "anyseq" || name == "allconst" ||
          name == "allseq";
 }
+
+bool contains_aggregate_or_enum(const Type &t)
+{
+  const auto &c = t.getCanonicalType();
+  if(c.isStruct() || c.isUnion() || c.isEnum())
+    return true;
+  if(const auto *packed = c.as_if<PackedArrayType>())
+    return contains_aggregate_or_enum(packed->elementType);
+  if(const auto *unpacked = c.as_if<FixedSizeUnpackedArrayType>())
+    return contains_aggregate_or_enum(unpacked->elementType);
+  return false;
+}
 } // namespace
 
 void loweringt::widen(SourceLocation at, std::string what) const
@@ -531,6 +543,11 @@ void loweringt::declare_modules(
   add(std::move(symbol));
 
   module_typet mt;
+  // Pre-register aggregate-free module-scope typedefs so non-ANSI ports can
+  // reference them; aggregate and enum aliases stay in the members() pass.
+  for(const auto &alias : instance.body.membersOfType<TypeAliasType>())
+    if(!contains_aggregate_or_enum(alias.targetType.getType()))
+      declare_typedef(alias);
   // The native module type retains the port list even when it is empty.
   auto &ports = mt.ports();
   ports.reserve(instance.body.getPortList().size());
@@ -917,6 +934,45 @@ void loweringt::declare_enum(const EnumType &enumeration)
   add(std::move(symbol));
 }
 
+void loweringt::declare_typedef(const TypeAliasType &alias)
+{
+  if(identifiers.count(&alias))
+    return;
+  const auto *decl_syntax = alias.getSyntax();
+  const auto *written = alias.targetType.getTypeSyntax();
+  if(
+    !written || !decl_syntax ||
+    decl_syntax->kind != syntax::SyntaxKind::TypedefDeclaration ||
+    written->kind == syntax::SyntaxKind::TypeReference ||
+    alias.getFirstForwardDecl())
+    gap(alias.location, "typedef");
+  check_attributes(alias);
+  // Resolve same-scope chained aliases target-first regardless of visit order.
+  const auto ensure_target_typedef = [&](auto &self, const Type &t) -> void
+  {
+    if(const auto *ta = t.as_if<TypeAliasType>())
+    {
+      if(ta->getParentScope() == current.scope && !identifiers.count(ta))
+        declare_typedef(*ta);
+    }
+    else if(const auto *packed = t.as_if<PackedArrayType>())
+      self(self, packed->elementType);
+    else if(const auto *unpacked = t.as_if<FixedSizeUnpackedArrayType>())
+      self(self, unpacked->elementType);
+  };
+  const auto &target = alias.targetType.getType();
+  ensure_target_typedef(ensure_target_typedef, target);
+  auto lowered = type(target, alias.location, nullptr, false, written);
+  if(!alias.isStruct() && !alias.isUnion() && !alias.isEnum())
+    widen(alias.location, "typedef");
+  auto symbol =
+    named_symbol(std::string(alias.name), std::move(lowered), alias.location);
+  symbol.is_type = true;
+  symbol.is_macro = true;
+  identifiers.emplace(&alias, symbol.name);
+  add(std::move(symbol));
+}
+
 // Compilation-unit typedefs (1800-2017 3.12.1). Native names them
 // Verilog::$unit::<name> and resolves a type name in the module first, then
 // in $unit. Each value keeps the type slang bound to it; the symbol serves
@@ -1104,29 +1160,15 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     }
     if(const auto *alias = s.as_if<TypeAliasType>())
     {
-      const auto *written = alias->targetType.getTypeSyntax();
-      if(
-        !written ||
-        (!alias->isStruct() && !alias->isUnion() && !alias->isEnum()))
-        gap(alias->location, "typedef");
       if(declarations)
-      {
-        auto symbol = named_symbol(
-          std::string(alias->name),
-          type(alias->targetType.getType(), alias->location, nullptr, false),
-          alias->location);
-        symbol.is_type = true;
-        symbol.is_macro = true;
-        identifiers.emplace(alias, symbol.name);
-        add(std::move(symbol));
-      }
+        declare_typedef(*alias);
       else
         declaration(
           symbols.lookup_ref(identifiers.at(alias)),
           ID_typedef,
           nullptr,
           alias->getSyntax(),
-          written);
+          alias->targetType.getTypeSyntax());
       continue;
     }
     if(declarations)
