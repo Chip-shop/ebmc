@@ -3331,3 +3331,157 @@ TEST_CASE(
     "endmodule\n",
     "slang frontend: conflicting named assertion clock not supported");
 }
+
+TEST_CASE(
+  "Relaxed mode falls back on enum value out-of-range or overflow",
+  "[ebmc][verilog]")
+{
+  const std::string body = GENERATE(
+    "typedef enum logic [5:0] { A = 7'h7F } e_t;",
+    "typedef enum logic [5:0] { A = 64 } e_t;",
+    "typedef enum logic [5:0] { A = 6'h3F, B } e_t;");
+  CAPTURE(body);
+  temporary_filet fixture{"enum-range-fb", ".sv"};
+  const auto path = fixture();
+  std::ofstream(path)
+    << "module main(input bit clk);\n  " << body << "\n"
+    << "  e_t x;\n  assign x = A;\n"
+    << "  p: assert property (@(posedge clk) x == A);\nendmodule\n";
+  // Strict mode keeps the IEEE 6.19 error fatal.
+  {
+    const char *argv[] = {
+      "ebmc", "--frontend", "slang-strict", "--top", "main", path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(6, argv, "(frontend):(top):"));
+    null_message_handlert quiet;
+    try
+    {
+      slang_elaborate(cmdline, quiet);
+      FAIL("strict accepted enum out-of-range or overflow");
+    }
+    catch(const ebmc_errort &error)
+    {
+      CHECK(error.exit_code() == 2);
+    }
+  }
+  // Relaxed mode falls back whole to native.
+  {
+    const char *argv[] = {
+      "ebmc", "--frontend", "slang", "--top", "main", path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(6, argv, "(frontend):(top):"));
+    std::ostringstream output;
+    stream_message_handlert messages{output};
+    CHECK_FALSE(slang_elaborate(cmdline, messages).has_value());
+    CHECK(
+      output.str().find(
+        "enum value out of range or overflow "
+        "(EnumValueOutOfRange/EnumValueOverflow); "
+        "using --frontend ebmc for this design") != std::string::npos);
+  }
+  // A fitting narrower literal (5'h01 in logic [5:0]) is rejected in strict
+  // mode, lowered directly in relaxed mode (no fallback), and matches native.
+  {
+    temporary_filet narrow{"enum-narrow-fit", ".sv"};
+    const auto n_path = narrow();
+    std::ofstream(n_path)
+      << "module main(input bit clk);\n"
+      << "  typedef enum logic [5:0] { A = 5'h01 } e_t;\n"
+      << "  e_t x;\n  assign x = A;\n"
+      << "  p: assert property (@(posedge clk) x == 6'h01);\nendmodule\n";
+    {
+      const char *argv[] = {
+        "ebmc", "--frontend", "slang-strict", "--top", "main", n_path.c_str()};
+      cmdlinet cmdline;
+      REQUIRE_FALSE(cmdline.parse(6, argv, "(frontend):(top):"));
+      null_message_handlert quiet;
+      try
+      {
+        slang_elaborate(cmdline, quiet);
+        FAIL("strict accepted narrower enum literal");
+      }
+      catch(const ebmc_errort &error)
+      {
+        CHECK(error.exit_code() == 2);
+      }
+    }
+    const char *slang_argv[] = {
+      "ebmc", "--frontend", "slang", "--top", "main", n_path.c_str()};
+    cmdlinet slang_cmd;
+    REQUIRE_FALSE(slang_cmd.parse(6, slang_argv, "(frontend):(top):"));
+    std::ostringstream slang_out;
+    stream_message_handlert slang_msgs{slang_out};
+    const auto model = slang_elaborate(slang_cmd, slang_msgs);
+    REQUIRE(model.has_value());
+    CHECK(slang_out.str().find("using --frontend ebmc") == std::string::npos);
+
+    const char *native_argv[] = {
+      "ebmc", "--frontend", "ebmc", "--top", "main", n_path.c_str()};
+    cmdlinet native_cmd;
+    REQUIRE_FALSE(native_cmd.parse(6, native_argv, "(frontend):(top):"));
+    null_message_handlert quiet;
+    verilog_ebmc_languaget native_lang{native_cmd, quiet};
+    const auto native_sys = native_lang.transition_system();
+    REQUIRE(native_sys.has_value());
+
+    const auto &s_sym = model->symbol_table.lookup_ref("Verilog::$root.main.A");
+    const auto &n_sym =
+      native_sys->symbol_table.lookup_ref("Verilog::$root.main.A");
+    CHECK(to_unsignedbv_type(s_sym.type).get_width() == 6);
+    CHECK(
+      to_unsignedbv_type(s_sym.type).get_width() ==
+      to_unsignedbv_type(n_sym.type).get_width());
+    CHECK(
+      to_constant_expr(s_sym.value).get_value() ==
+      to_constant_expr(n_sym.value).get_value());
+  }
+  // Mixed with a non-eligible error, relaxed mode stays fatal.
+  {
+    temporary_filet dup{"enum-range-dup", ".sv"};
+    const auto dup_path = dup();
+    std::ofstream(dup_path)
+      << "module main(input bit clk);\n"
+      << "  typedef enum logic [5:0] { A = 7'h7F, X = 6'h01, Y = 6'h01 } e_t;\n"
+      << "  e_t v;\n  assign v = A;\nendmodule\n";
+    const char *argv[] = {
+      "ebmc", "--frontend", "slang", "--top", "main", dup_path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(6, argv, "(frontend):(top):"));
+    null_message_handlert quiet;
+    try
+    {
+      slang_elaborate(cmdline, quiet);
+      FAIL("relaxed fell back despite duplicate enum value error");
+    }
+    catch(const ebmc_errort &error)
+    {
+      CHECK(error.exit_code() == 2);
+    }
+  }
+  // Retry safety: followed-by on retry still stays rejected.
+  {
+    temporary_filet retry{"enum-range-retry", ".sv"};
+    const auto r_path = retry();
+    std::ofstream(r_path)
+      << "module main(input bit clk, a, b, d);\n"
+      << "  typedef enum logic [5:0] { A = 7'h7F } e_t;\n"
+      << "  e_t v;\n  assign v = A;\n"
+      << "  p: assert property (@(posedge clk) a |-> ((a ##[1:2] b) #-# d));\n"
+      << "endmodule\n";
+    const char *argv[] = {
+      "ebmc", "--frontend", "slang", "--top", "main", r_path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(6, argv, "(frontend):(top):"));
+    null_message_handlert quiet;
+    try
+    {
+      slang_elaborate(cmdline, quiet);
+      FAIL("relaxed retried despite followed-by");
+    }
+    catch(const ebmc_errort &error)
+    {
+      CHECK(error.exit_code() == 2);
+      CHECK(error.what().find("followed-by on retry") != std::string::npos);
+    }
+  }
+}
