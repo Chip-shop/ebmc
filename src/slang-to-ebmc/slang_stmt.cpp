@@ -1080,8 +1080,7 @@ bool direct_input(const Symbol &signal)
 // edges, the reset being the direct input that the leading if tests with the
 // edge's polarity, the other a posedge clock. The body is lowered unchanged
 // under both edge terms, as native's RTL builder does.
-std::optional<loweringt::async_resett>
-loweringt::async_reset(const TimedStatement &timed)
+std::optional<async_resett> async_reset(const TimedStatement &timed)
 {
   const auto *list = timed.timing.as_if<EventListControl>();
   if(!list || list->events.size() != 2)
@@ -1172,7 +1171,7 @@ bool loweringt::same_tick(
          state_predicate(b->left) && state_predicate(b->right);
 }
 
-const Symbol *loweringt::process_edge(const TimingControl &timing)
+const Symbol *process_edge(const TimingControl &timing)
 {
   const auto *event = timing.as_if<SignalEventControl>();
   if(
@@ -2099,9 +2098,9 @@ exprt loweringt::property_condition(
   const ScopeGuard clear_locals([&] { current.assertion_locals.clear(); });
   body.visit(check_calls);
   if(
-    auto *reason = temporal_hazard(
+    const auto hazard = temporal_hazard(
       body, disable || inherited, kind == AssertionKind::CoverProperty))
-    gap(at, reason);
+    gap(at, hazard.reason);
   if(check_domain)
   {
     auto domain = process_clocks.find(current.module);

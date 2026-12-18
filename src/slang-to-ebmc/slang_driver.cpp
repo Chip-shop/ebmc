@@ -473,7 +473,8 @@ static std::optional<verilog_elaborationt> elaborate(
       check_assertion_bindings(
         *compilation,
         driver.sourceManager,
-        limit ? assertion_checkt::incomplete : assertion_checkt::retry);
+        limit ? assertion_checkt::incomplete : assertion_checkt::retry,
+        message);
       // Report independent warnings once. Do not issue the retried errors
       // themselves, which would also suppress later diagnostics.
       for(const auto &d : collected)
@@ -555,7 +556,7 @@ static std::optional<verilog_elaborationt> elaborate(
     if(fallback)
     {
       check_assertion_bindings(
-        *compilation, driver.sourceManager, assertion_checkt::retry);
+        *compilation, driver.sourceManager, assertion_checkt::retry, message);
       const auto warnings = driver.textDiagClient->getString();
       if(!warnings.empty())
         message.warning() << warnings << messaget::eom;
@@ -577,7 +578,7 @@ static std::optional<verilog_elaborationt> elaborate(
     message.warning() << diagnostics << messaget::eom;
 
   check_assertion_bindings(
-    *compilation, driver.sourceManager, assertion_checkt::elaborated);
+    *compilation, driver.sourceManager, assertion_checkt::elaborated, message);
   try
   {
     const auto tops = compilation->getRoot().topInstances;
@@ -628,7 +629,7 @@ static std::optional<verilog_elaborationt> elaborate(
       throw ebmc_errort{}.with_exit_code(2).with_location(e.location)
         << "slang frontend: " << e.construct << " not supported";
     check_assertion_bindings(
-      *compilation, driver.sourceManager, assertion_checkt::retry);
+      *compilation, driver.sourceManager, assertion_checkt::retry, message);
     auto &warning = message.warning();
     warning.source_location = e.location;
     warning << "slang frontend: " << e.construct << " at "

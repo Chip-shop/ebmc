@@ -43,8 +43,57 @@ const ConcurrentAssertionStatement *
 module_assertion(const ProceduralBlockSymbol &);
 const SimpleAssertionExpr *state_predicate(const AssertionExpr &);
 bool declared_disable(const AssertionExpr &);
+// Dominance order: none < cost < unsafe. Any unsafe hazard overrides a
+// cost hazard during whole-design retry; do not reorder these enumerators.
+enum class temporal_hazard_kindt
+{
+  none,
+  cost,
+  unsafe
+};
+static_assert(
+  temporal_hazard_kindt::none < temporal_hazard_kindt::cost &&
+  temporal_hazard_kindt::cost < temporal_hazard_kindt::unsafe);
+
+struct temporal_hazardt
+{
+  temporal_hazard_kindt kind = temporal_hazard_kindt::none;
+  const char *reason = nullptr;
+  explicit operator bool() const
+  {
+    return kind != temporal_hazard_kindt::none;
+  }
+};
+
+struct async_resett
+{
+  const Symbol *clock, *reset;
+};
+
+struct clock_auditt
+{
+  struct clockt
+  {
+    EdgeKind edge = EdgeKind::PosEdge;
+    const Symbol *symbol = nullptr;
+    std::string label;
+    SourceLocation location;
+  };
+  std::vector<clockt> clocks;
+  bool unrecognized = false;
+  SourceLocation unrecognized_at;
+  bool single_clock() const
+  {
+    return !unrecognized && clocks.size() <= 1;
+  }
+};
+
+const Symbol *process_edge(const TimingControl &timing);
+std::optional<async_resett> async_reset(const TimedStatement &);
+clock_auditt audit_clock_domains(Compilation &compilation);
+
 // On a retry, native decides abort exactness; the other hazards stay.
-const char *temporal_hazard(
+temporal_hazardt temporal_hazard(
   const AssertionExpr &,
   bool disabled,
   bool cover,
@@ -53,7 +102,8 @@ std::map<const Expression *, uint32_t> history_frames(const AssertionExpr &);
 struct temporal_retryt
 {
   std::set<const syntax::SyntaxNode *> checked;
-  void bind(Compilation &, const SourceManager &);
+  std::optional<std::pair<SourceLocation, const char *>> cost_warning;
+  void bind(Compilation &, const SourceManager &, bool single_clock);
   // The reason a statement or node cannot be handed to native, or nullptr.
   const char *
   unsafe(const syntax::SyntaxNode &, const std::set<std::string_view> &) const;
@@ -62,7 +112,8 @@ struct temporal_retryt
 void check_assertion_bindings(
   Compilation &compilation,
   const SourceManager &sources,
-  assertion_checkt mode);
+  assertion_checkt mode,
+  messaget &message);
 exprt node(irep_idt id, typet type, exprt::operandst operands);
 exprt boolean(exprt value);
 
@@ -89,10 +140,6 @@ class loweringt
     // the two. mixed stays set for an async-reset process.
     const Symbol *reset_clock = nullptr, *plain = nullptr;
     bool reset_only = true;
-  };
-  struct async_resett
-  {
-    const Symbol *clock, *reset;
   };
   std::map<irep_idt, clock_domaint> process_clocks;
   std::map<const Symbol *, const Symbol *> input_origins;
@@ -259,7 +306,6 @@ class loweringt
   verilog_statementt
   statement(const Statement &s, bool interface_scope = false);
   const SignalEventControl &posedge(const TimingControl &timing);
-  static const Symbol *process_edge(const TimingControl &timing);
   const Symbol *clocking_block(const ClockingBlockSymbol &, bool implicit);
   const Symbol *assertion_clock(const TimingControl &timing);
   bool shared_clock(const Symbol *) const;
@@ -270,7 +316,6 @@ class loweringt
   temporal_property(const AssertionExpr &, AssertionKind, SourceLocation) const;
   exprt event_term(const TimingControl &timing) const;
   exprt legacy_event(const TimingControl &timing) const;
-  static std::optional<async_resett> async_reset(const TimedStatement &);
   bool reset_domain(const Symbol *clock) const;
   bool same_tick(
     const AssertionExpr &,

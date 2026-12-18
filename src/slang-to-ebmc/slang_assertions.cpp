@@ -70,7 +70,8 @@ static bool widened_operation(const Expression &source)
 void check_assertion_bindings(
   Compilation &compilation,
   const SourceManager &sources,
-  assertion_checkt mode)
+  assertion_checkt mode,
+  messaget &message)
 {
   const auto reject = [&](SourceLocation at, const char *what)
   {
@@ -78,6 +79,7 @@ void check_assertion_bindings(
       << "slang frontend: " << what << " not supported";
   };
   const auto tops = compilation.getRoot().topInstances;
+  std::optional<std::pair<SourceLocation, const char *>> cost_warning;
   if(mode != assertion_checkt::elaborated)
   {
     // A generate limit may leave entire iterations (including child
@@ -102,7 +104,12 @@ void check_assertion_bindings(
     // children from all arms when auditing a whole-design retry.
     temporal_retryt risk;
     if(mode == assertion_checkt::retry)
-      risk.bind(compilation, sources);
+    {
+      const bool single_clock =
+        tops.size() == 1 && audit_clock_domains(compilation).single_clock();
+      risk.bind(compilation, sources, single_clock);
+      cost_warning = risk.cost_warning;
+    }
     std::set<const SyntaxNode *> seen;
     while(!pending.empty())
     {
@@ -233,6 +240,13 @@ void check_assertion_bindings(
     });
   for(const auto *top : tops)
     top->visit(visitor);
+  if(cost_warning)
+  {
+    auto &warning = message.warning();
+    warning.source_location = location(sources, cost_warning->first);
+    warning << "slang frontend: " << cost_warning->second
+            << " on retry; native decides" << messaget::eom;
+  }
 }
 
 // Check executable effects before any property-local recovery. A call

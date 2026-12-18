@@ -574,29 +574,73 @@ bool declared_disable(const AssertionExpr &body)
 
 // A negated timed implication is rewritten as followed-by. Iff uses each
 // arm in both polarities, while not and an implies antecedent invert it.
-const char *
+// Track both term expansion and path-summed delay depth so deep nesting
+// stays classified as unsafe while shallow expansion/compound-sequence cost
+// guards can be distinguished on retry.
+temporal_hazardt
 temporal_hazard(const AssertionExpr &a, bool disabled, bool cover, bool retry)
 {
   if(disabled && !retry && !safe_disable(a))
-    return "variable completion under disable iff";
-  const char *problem = nullptr;
+    return {
+      temporal_hazard_kindt::unsafe, "variable completion under disable iff"};
+  temporal_hazardt result;
+  const auto record = [&](temporal_hazard_kindt kind, const char *why)
+  {
+    if(kind > result.kind)
+      result = {kind, why};
+  };
   constexpr size_t limit = 4096;
+  const auto sat_add = [](size_t x, size_t y) -> size_t
+  {
+    return x > limit || y > limit || x + y > limit ? limit + 1 : x + y;
+  };
+  const auto sat_mul = [](size_t x, size_t y) -> size_t
+  {
+    if(x == 0 || y == 0)
+      return 0;
+    return x > limit || y > limit || x > limit / y ? limit + 1 : x * y;
+  };
+  const auto repeat_depth =
+    [&](size_t elem_depth, const SequenceRepetition &rep) -> size_t
+  {
+    // Nonconsecutive/goto and unbounded repetitions do not build a finite
+    // chain of next operators in SVA_to_LTL (and sequence_hazard screens
+    // their bounds independently).
+    if(rep.kind != SequenceRepetition::Consecutive || !rep.range.max)
+      return elem_depth;
+    if(*rep.range.max == 0)
+      return 0;
+    return sat_add(
+      elem_depth, sat_mul(*rep.range.max - 1, sat_add(elem_depth, 1)));
+  };
+  struct costt
+  {
+    size_t terms = 1;
+    size_t depth = 0;
+  };
   bool expands = false, compound_sequence = false;
   const auto visit =
-    [&](auto &&self, const AssertionExpr &expr, bool neg, bool both) -> size_t
+    [&](auto &&self, const AssertionExpr &expr, bool neg, bool both) -> costt
   {
-    if(problem)
-      return 0;
-    size_t terms = 1;
+    if(result.kind == temporal_hazard_kindt::unsafe)
+      return {0, 0};
+    costt c{1, 0};
     if(auto *s = expr.as_if<SimpleAssertionExpr>())
     {
       compound_sequence |= s->repetition.has_value();
       if(auto *call = s->expr.as_if<AssertionInstanceExpression>())
-        terms = self(self, call->body, neg, both);
+      {
+        if(call->isRecursiveProperty)
+          c.depth = limit + 1;
+        else
+          c = self(self, call->body, neg, both);
+      }
+      if(s->repetition)
+        c.depth = repeat_depth(c.depth, *s->repetition);
     }
     else if(auto *u = expr.as_if<UnaryAssertionExpr>())
     {
-      terms = self(self, u->expr, neg != (u->op == U::Not), both);
+      c = self(self, u->expr, neg != (u->op == U::Not), both);
       if(u->range)
       {
         const auto *syntax =
@@ -606,96 +650,160 @@ temporal_hazard(const AssertionExpr &a, bool disabled, bool cover, bool retry)
           !syntax || !syntax->selector || !safe_selector(*syntax->selector) ||
           !u->range->max || lo > *u->range->max || *u->range->max > limit)
         {
-          problem = "unsafe temporal bound";
-          return 0;
+          record(temporal_hazard_kindt::unsafe, "unsafe temporal bound");
+          return {0, 0};
         }
         expands = true;
-        terms = interval_cost(terms, lo, *u->range->max);
+        c.terms = interval_cost(c.terms, lo, *u->range->max);
+        c.depth = sat_add(c.depth, *u->range->max);
       }
       else if(u->op == U::NextTime || u->op == U::SNextTime)
-        ++terms;
+      {
+        ++c.terms;
+        c.depth = sat_add(c.depth, 1);
+      }
     }
     else if(auto *b = expr.as_if<BinaryAssertionExpr>())
     {
       if(
         b->op == B::OverlappedFollowedBy || b->op == B::NonOverlappedFollowedBy)
-        problem = "followed-by";
+        record(temporal_hazard_kindt::unsafe, "followed-by");
       if(
         (neg || both) &&
         (b->op == B::OverlappedImplication ||
          b->op == B::NonOverlappedImplication) &&
         !is_state(b->left))
-        problem = "negated timed implication";
+        record(temporal_hazard_kindt::unsafe, "negated timed implication");
       const bool iff = both || b->op == B::Iff;
-      terms = self(self, b->left, neg != (b->op == B::Implies), iff);
-      terms += self(self, b->right, neg, iff);
+      const auto left = self(self, b->left, neg != (b->op == B::Implies), iff);
+      const auto right = self(self, b->right, neg, iff);
+      c.terms = std::min(limit + 1, left.terms + right.terms);
+      if(
+        b->op == B::OverlappedImplication || b->op == B::OverlappedFollowedBy)
+        c.depth = sat_add(left.depth, right.depth);
+      else if(
+        b->op == B::NonOverlappedImplication ||
+        b->op == B::NonOverlappedFollowedBy)
+        c.depth = sat_add(sat_add(left.depth, right.depth), 1);
+      else
+        c.depth = std::max(left.depth, right.depth);
       if(b->op == B::Iff)
       {
         expands = true;
-        terms *= 2;
+        c.terms = std::min(limit + 1, c.terms * 2);
       }
     }
     else if(auto *cond = expr.as_if<ConditionalAssertionExpr>())
     {
-      terms = self(self, cond->ifExpr, neg, both);
+      c = self(self, cond->ifExpr, neg, both);
       if(cond->elseExpr)
-        terms += self(self, *cond->elseExpr, neg, both);
+      {
+        const auto other = self(self, *cond->elseExpr, neg, both);
+        c.terms = std::min(limit + 1, c.terms + other.terms);
+        c.depth = std::max(c.depth, other.depth);
+      }
     }
     else if(auto *cases = expr.as_if<CaseAssertionExpr>())
     {
-      terms = case_cost;
+      c = {case_cost, 0};
       for(auto &item : cases->items)
-        terms += self(self, *item.body, neg, both);
+      {
+        const auto arm = self(self, *item.body, neg, both);
+        c.terms = std::min(limit + 1, c.terms + arm.terms);
+        c.depth = std::max(c.depth, arm.depth);
+      }
       if(cases->defaultCase)
-        terms += self(self, *cases->defaultCase, neg, both);
+      {
+        const auto arm = self(self, *cases->defaultCase, neg, both);
+        c.terms = std::min(limit + 1, c.terms + arm.terms);
+        c.depth = std::max(c.depth, arm.depth);
+      }
     }
     else if(auto *ab = expr.as_if<AbortAssertionExpr>())
     {
       if(!retry && !safe_disable(ab->expr))
-        problem = "variable completion under assertion abort";
-      terms = self(self, ab->expr, neg, both);
+        record(
+          temporal_hazard_kindt::unsafe,
+          "variable completion under assertion abort");
+      c = self(self, ab->expr, neg, both);
     }
-    else if(auto *c = expr.as_if<ClockingAssertionExpr>())
-      terms = self(self, c->expr, neg, both);
+    else if(auto *clk = expr.as_if<ClockingAssertionExpr>())
+      c = self(self, clk->expr, neg, both);
     else if(auto *d = expr.as_if<DisableIffAssertionExpr>())
     {
       if(!retry && !safe_disable(d->expr))
-        problem = "variable completion under disable iff";
-      terms = self(self, d->expr, neg, both);
+        record(
+          temporal_hazard_kindt::unsafe,
+          "variable completion under disable iff");
+      c = self(self, d->expr, neg, both);
     }
-    else if(auto *c = expr.as_if<SequenceConcatExpr>())
+    else if(auto *concat = expr.as_if<SequenceConcatExpr>())
     {
       // A concatenation of fixed delays and state predicates has at most one
       // match point and linear cost; count its elements without marking it an
-      // independently expanding sequence.
-      bool fixed = !c->elements.empty();
-      for(const auto &e : c->elements)
+      // independently expanding sequence. Sum maximum delay and element span
+      // along both fixed and compound concatenations.
+      bool fixed = !concat->elements.empty();
+      size_t span = 0;
+      for(const auto &e : concat->elements)
+      {
         if(
           !e.delay.max || e.delay.min != *e.delay.max || !is_state(*e.sequence))
-        {
           fixed = false;
-          break;
-        }
+        const auto elem = self(self, *e.sequence, neg, both);
+        const size_t delay = e.delay.max ? *e.delay.max : e.delay.min;
+        span = sat_add(span, sat_add(delay, elem.depth));
+      }
+      c.depth = span;
       if(fixed)
-        terms = c->elements.size();
+        c.terms = concat->elements.size();
       else
         compound_sequence = true;
     }
-    else
-      compound_sequence = true;
-    if(terms > limit)
+    else if(auto *match = expr.as_if<SequenceWithMatchExpr>())
     {
-      problem = "temporal expansion exceeds 4096 terms";
-      return 0;
+      compound_sequence = true;
+      c = self(self, match->expr, neg, both);
+      if(match->repetition)
+        c.depth = repeat_depth(c.depth, *match->repetition);
     }
-    return terms;
+    else if(auto *first = expr.as_if<FirstMatchAssertionExpr>())
+    {
+      compound_sequence = true;
+      c = self(self, first->seq, neg, both);
+    }
+    else if(auto *sw = expr.as_if<StrongWeakAssertionExpr>())
+    {
+      compound_sequence = true;
+      c = self(self, sw->expr, neg, both);
+    }
+    else
+    {
+      compound_sequence = true;
+      c.depth = limit + 1;
+    }
+    if(c.depth > limit)
+    {
+      record(
+        temporal_hazard_kindt::unsafe,
+        "temporal nesting deeper than 4096 cycles");
+      return {0, 0};
+    }
+    if(c.terms > limit)
+    {
+      record(
+        temporal_hazard_kindt::cost, "temporal expansion exceeds 4096 terms");
+      return {limit + 1, c.depth};
+    }
+    return c;
   };
   visit(visit, a, cover, false);
   // The sequence rewriter has its own budget. Decline a temporal
   // expansion that could replicate an independently expanding sequence.
-  if(!problem && expands && compound_sequence)
-    return "temporal expansion with compound sequence";
-  return problem;
+  if(expands && compound_sequence)
+    record(
+      temporal_hazard_kindt::cost, "temporal expansion with compound sequence");
+  return result;
 }
 
 namespace
@@ -817,11 +925,214 @@ std::map<const Expression *, uint32_t> history_frames(const AssertionExpr &a)
   return frames;
 }
 
+// Audit every timing control and clocking event across the elaborated design
+// with an allow-list of recognized single-clock forms. Anything outside the
+// allow-list sets `unrecognized` so callers fail closed.
+clock_auditt audit_clock_domains(Compilation &compilation)
+{
+  std::map<const Symbol *, const Symbol *> input_origins;
+  auto origin_visitor = makeVisitor(
+    [&](auto &v, const GenerateBlockSymbol &s)
+    {
+      if(!s.isUninstantiated)
+        v.visitDefault(s);
+    },
+    [&](auto &v, const InstanceSymbol &instance)
+    {
+      for(const auto *p : instance.body.getPortList())
+        if(const auto *port = p->as_if<PortSymbol>();
+           port && port->internalSymbol &&
+           port->direction == ArgumentDirection::In &&
+           port->getType().getBitWidth() == 1)
+        {
+          const auto *input = port->internalSymbol;
+          if(instance.isTopLevel())
+            input_origins.emplace(input, input);
+          else if(const auto *binding = instance.getPortConnection(*port))
+            if(const auto *actual = binding->getExpression())
+              if(
+                const auto *ref = actual->unwrapImplicitConversions()
+                                    .as_if<NamedValueExpression>())
+                if(auto it = input_origins.find(&ref->symbol);
+                   it != input_origins.end())
+                  input_origins.emplace(input, it->second);
+        }
+      v.visitDefault(instance);
+    });
+  for(const auto *top : compilation.getRoot().topInstances)
+    top->visit(origin_visitor);
+
+  clock_auditt result;
+  const auto mark_unrecognized = [&](SourceLocation at)
+  {
+    if(!result.unrecognized)
+    {
+      result.unrecognized = true;
+      result.unrecognized_at = at;
+    }
+  };
+  const auto record_edge =
+    [&](EdgeKind edge, const Symbol *sig, SourceLocation at, bool require_origin)
+  {
+    if(!sig)
+    {
+      mark_unrecognized(at);
+      return;
+    }
+    const auto it = input_origins.find(sig);
+    const Symbol *resolved = it != input_origins.end() ? it->second : sig;
+    if(require_origin && (edge != EdgeKind::PosEdge || it == input_origins.end()))
+      mark_unrecognized(at);
+    for(const auto &existing : result.clocks)
+      if(existing.edge == edge && existing.symbol == resolved)
+        return;
+    result.clocks.push_back({edge, resolved, std::string(resolved->name), at});
+  };
+  const auto record_clock_event = [&](const TimingControl &timing)
+  {
+    if(const auto *sig = process_edge(timing))
+    {
+      record_edge(EdgeKind::PosEdge, sig, timing.sourceRange.start(), true);
+      return;
+    }
+    mark_unrecognized(timing.sourceRange.start());
+    if(const auto *ev = timing.as_if<SignalEventControl>();
+       ev && ev->edge != EdgeKind::None)
+      record_edge(
+        ev->edge, ev->expr.getSymbolReference(), ev->sourceRange.start(), true);
+    else if(const auto *list = timing.as_if<EventListControl>())
+      for(const auto *item : list->events)
+        if(const auto *sev = item->as_if<SignalEventControl>();
+           sev && sev->edge != EdgeKind::None)
+          record_edge(
+            sev->edge,
+            sev->expr.getSymbolReference(),
+            sev->sourceRange.start(),
+            true);
+  };
+
+  std::set<const SubroutineSymbol *> visited_subs;
+  auto audit_visitor = makeVisitor(
+    [&](auto &v, const GenerateBlockSymbol &s)
+    {
+      if(!s.isUninstantiated)
+        v.visitDefault(s);
+    },
+    [&](auto &v, const TimedStatement &s)
+    {
+      if(const auto reset = async_reset(s))
+      {
+        record_edge(
+          EdgeKind::PosEdge, reset->clock, s.timing.sourceRange.start(), true);
+        s.stmt.visit(v);
+        return;
+      }
+      v.visitDefault(s);
+    },
+    [&](auto &, const ImplicitEventControl &) {},
+    [&](auto &v, const DelayControl &t) { v.visitDefault(t); },
+    [&](auto &v, const Delay3Control &t) { v.visitDefault(t); },
+    [&](auto &v, const SignalEventControl &ev)
+    {
+      if(ev.edge == EdgeKind::None)
+      {
+        v.visitDefault(ev);
+        return;
+      }
+      if(const auto *sig = process_edge(ev))
+        record_edge(EdgeKind::PosEdge, sig, ev.sourceRange.start(), true);
+      else
+      {
+        mark_unrecognized(ev.sourceRange.start());
+        record_edge(
+          ev.edge, ev.expr.getSymbolReference(), ev.sourceRange.start(), true);
+      }
+      v.visitDefault(ev);
+    },
+    [&](auto &v, const EventListControl &list)
+    {
+      bool all_level = true;
+      for(const auto *item : list.events)
+      {
+        const auto *sev = item->as_if<SignalEventControl>();
+        if(!sev || sev->edge != EdgeKind::None)
+          all_level = false;
+      }
+      if(!all_level)
+        mark_unrecognized(list.sourceRange.start());
+      v.visitDefault(list);
+    },
+    [&](auto &v, const std::derived_from<TimingControl> auto &t)
+    {
+      mark_unrecognized(t.sourceRange.start());
+      v.visitDefault(t);
+    },
+    [&](auto &v, const ClockingAssertionExpr &c)
+    {
+      record_clock_event(c.clocking);
+      c.expr.visit(v);
+    },
+    [&](auto &, const ClockingEventExpression &e)
+    { record_clock_event(e.timingControl); },
+    [&](auto &, const ClockingBlockSymbol &b)
+    {
+      if(b.isGlobal || !b.isDefault)
+        mark_unrecognized(b.location);
+      record_clock_event(b.getEvent());
+    },
+    [&](auto &v, const CheckerInstanceSymbol &c)
+    {
+      mark_unrecognized(c.location);
+      v.visitDefault(c);
+    },
+    [&](auto &v, const ProceduralCheckerStatement &s)
+    {
+      mark_unrecognized(s.sourceRange.start());
+      v.visitDefault(s);
+    },
+    [&](auto &v, const CallExpression &call)
+    {
+      if(call.isSystemCall())
+      {
+        const auto name = call.getSubroutineName();
+        if(
+          name == "$global_clock" ||
+          (name.size() >= 5 && name.substr(name.size() - 5) == "_gclk"))
+          mark_unrecognized(call.sourceRange.start());
+      }
+      else if(const auto *sub = std::get<const SubroutineSymbol *>(call.subroutine))
+        if(visited_subs.insert(sub).second)
+          sub->visit(v);
+      v.visitDefault(call);
+    });
+  for(const auto *top : compilation.getRoot().topInstances)
+    top->visit(audit_visitor);
+
+  // Prefix opposite edges on the same signal name so labels stay distinct.
+  std::set<std::string> multi_edge_names;
+  for(std::size_t i = 0; i < result.clocks.size(); ++i)
+    for(std::size_t j = i + 1; j < result.clocks.size(); ++j)
+      if(
+        result.clocks[i].label == result.clocks[j].label &&
+        result.clocks[i].edge != result.clocks[j].edge)
+        multi_edge_names.insert(result.clocks[i].label);
+  for(auto &c : result.clocks)
+    if(multi_edge_names.count(c.label))
+    {
+      const char *prefix = c.edge == EdgeKind::PosEdge   ? "posedge "
+                           : c.edge == EdgeKind::NegEdge ? "negedge "
+                                                         : "edge ";
+      c.label = prefix + c.label;
+    }
+  return result;
+}
+
 // On a whole-design retry, recheck each bound property in its own
 // clocking scope even if the original gap preceded its declaration.
 void temporal_retryt::bind(
   Compilation &compilation,
-  const SourceManager &sources)
+  const SourceManager &sources,
+  bool single_clock)
 {
   const Scope *scope = nullptr;
   auto visit_scope = [&](auto &v, const auto &s)
@@ -840,22 +1151,6 @@ void temporal_retryt::bind(
     },
     [&](auto &v, const ConcurrentAssertionStatement &s)
     {
-      const auto &spec = s.propertySpec;
-      const bool cover = s.assertionKind == AssertionKind::CoverProperty ||
-                         s.assertionKind == AssertionKind::CoverSequence;
-      const auto *clock = spec.as_if<ClockingAssertionExpr>();
-      const auto &body = clock ? clock->expr : spec;
-      const auto *dis = body.as_if<DisableIffAssertionExpr>();
-      if(
-        auto *reason = temporal_hazard(
-          dis ? dis->expr : body,
-          dis || (scope && compilation.getDefaultDisable(*scope) &&
-                  !declared_disable(body)),
-          cover,
-          true))
-        throw ebmc_errort{}.with_exit_code(2).with_location(
-          location(sources, s.sourceRange.start()))
-          << "slang frontend: " << reason << " on retry";
       bodiest bodies;
       auto named = makeVisitor(
         [&](auto &self, const AssertionInstanceExpression &call)
@@ -886,6 +1181,30 @@ void temporal_retryt::bind(
           throw ebmc_errort{}.with_exit_code(2).with_location(
             location(sources, s.sourceRange.start()))
             << "slang frontend: " << reason << " not supported";
+      const auto &spec = s.propertySpec;
+      const bool cover = s.assertionKind == AssertionKind::CoverProperty ||
+                         s.assertionKind == AssertionKind::CoverSequence;
+      const auto *clock = spec.as_if<ClockingAssertionExpr>();
+      const auto &body = clock ? clock->expr : spec;
+      const auto *dis = body.as_if<DisableIffAssertionExpr>();
+      if(
+        const auto hazard = temporal_hazard(
+          dis ? dis->expr : body,
+          dis || (scope && compilation.getDefaultDisable(*scope) &&
+                  !declared_disable(body)),
+          cover,
+          true))
+      {
+        if(hazard.kind == temporal_hazard_kindt::cost && single_clock)
+        {
+          if(!cost_warning)
+            cost_warning = {s.sourceRange.start(), hazard.reason};
+        }
+        else
+          throw ebmc_errort{}.with_exit_code(2).with_location(
+            location(sources, s.sourceRange.start()))
+            << "slang frontend: " << hazard.reason << " on retry";
+      }
       if(s.syntax)
         checked.insert(s.syntax);
       v.visitDefault(s);
