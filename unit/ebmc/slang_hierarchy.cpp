@@ -2619,11 +2619,31 @@ endmodule
     "power base type");
 }
 
+TEST_CASE("A signedness cast needs a two-state operand", "[ebmc][verilog]")
+{
+  require_lowering_gap(
+    R"(
+module main;
+  wire signed [3:0] y = $signed(4'b1x01);
+endmodule
+)",
+    "four-state signedness cast");
+  require_lowering_gap(
+    R"(
+module main(input bit [3:0] a);
+  wire [2:0] y = $countones(a);
+endmodule
+)",
+    "system or method call");
+}
+
 TEST_CASE("Property-local lowering never widens the design", "[ebmc][verilog]")
 {
-  // p keeps its property-local gap. A power or a zero replication lowered in
-  // another property or in a default disable must not retry the design.
-  const std::string use = GENERATE("(v ** 2) == 8'd1", "{{0{v}}, v} == 8'd1");
+  // p keeps its property-local gap. A power, a zero replication or a
+  // signedness cast lowered in another property or in a default disable must
+  // not retry the design.
+  const std::string use = GENERATE(
+    "(v ** 2) == 8'd1", "{{0{v}}, v} == 8'd1", "$signed(v) < 0");
   const bool in_property = GENERATE(true, false);
   const bool use_first = GENERATE(true, false);
   CAPTURE(use, in_property, use_first);
