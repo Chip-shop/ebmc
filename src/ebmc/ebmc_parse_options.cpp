@@ -653,6 +653,7 @@ void ebmc_parse_optionst::help()
     " {y--systemverilog}             \t force SystemVerilog instead of Verilog\n"
 #ifdef HAVE_SLANG
     " {y--frontend} {uebmc|slang|slang-strict}\t select the Verilog/SV frontend (default: ebmc)\n"
+    " {y--slang-default-clock} {uname}\t slang: clock unclocked properties of a single-module design by posedge of its 1-bit input name\n"
 #endif
     " {y--reset} {uexpr}             \t set up module reset\n"
     " {y--cutpoint} {unet}           \t replace the net's driver by a fresh input in every frame\n"

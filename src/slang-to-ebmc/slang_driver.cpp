@@ -10,6 +10,7 @@
 #include <slang/diagnostics/TypesDiags.h>
 #include <slang/parsing/ParserMetadata.h>
 #include <slang/syntax/AllSyntax.h>
+#include <slang/syntax/SyntaxRewriter.h>
 #include <slang/syntax/SyntaxTree.h>
 
 #include "slang_frontend.h"
@@ -89,8 +90,102 @@ static bool clockless_invariant(const Diagnostic &d, Compilation &compilation)
   return s && s->syntax && s->syntax->sourceRange() == d.ranges.front();
 }
 
-std::optional<verilog_elaborationt>
-slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
+// --slang-default-clock NAME may clock the unclocked properties of a
+// single-module design whose only sampling event is posedge NAME, a 1-bit scalar
+// input of the top: every timing control in the top is @(posedge NAME) (at least
+// one); none outside it; no wait, clocking block, generate, instance, bind or
+// nested declaration; no other declaration of NAME (property and sequence
+// formals are rejected by check_assertion_bindings). Counts the events in
+// WITNESSES, a plain identifier token NAME each.
+static bool posedge_only(
+  const syntax::SyntaxNode &node,
+  std::string_view name,
+  int *witnesses)
+{
+  using namespace syntax;
+  using K = SyntaxKind;
+  const auto k = node.kind;
+  if(k == K::EventControlWithExpression && witnesses)
+  {
+    // slang wraps every @(...) event in parentheses (as slang_inject.cpp).
+    const auto *e = node.as<EventControlWithExpressionSyntax>().expr.get();
+    while(e->kind == K::ParenthesizedEventExpression)
+      e = e->as<ParenthesizedEventExpressionSyntax>().expr.get();
+    const auto *s = e->as_if<SignalEventExpressionSyntax>();
+    const auto *id = s ? s->expr->as_if<IdentifierNameSyntax>() : nullptr;
+    if(
+      !id || s->edge.kind != parsing::TokenKind::PosEdgeKeyword ||
+      s->iffClause || id->identifier.kind != parsing::TokenKind::Identifier ||
+      id->identifier.rawText() != name || id->identifier.valueText() != name)
+      return false;
+    return ++*witnesses, true;
+  }
+  if(
+    TimingControlSyntax::isKind(k) || k == K::WaitStatement ||
+    k == K::WaitForkStatement || k == K::WaitOrderStatement ||
+    k == K::ClockingDeclaration || k == K::DefaultClockingReference ||
+    k == K::HierarchyInstantiation || k == K::CheckerInstantiation ||
+    k == K::BindDirective || k == K::GenerateRegion || k == K::LoopGenerate ||
+    k == K::IfGenerate || k == K::CaseGenerate || k == K::GenerateBlock ||
+    ModuleDeclarationSyntax::isKind(k) || k == K::ClassDeclaration ||
+    (k == K::Declarator &&
+     node.as<DeclaratorSyntax>().name.valueText() == name))
+    return false;
+  if(k == K::ImplicitAnsiPort || k == K::PortDeclaration)
+    return true;
+  for(std::size_t i = 0; i < node.getChildCount(); ++i)
+    if(const auto *c = node.childNode(i);
+       c && !posedge_only(*c, name, witnesses))
+      return false;
+  return true;
+}
+
+static bool
+default_clock_applies(Compilation &compilation, const std::string &name)
+{
+  const auto tops = compilation.getRoot().topInstances;
+  if(tops.size() != 1 || compilation.getDefaultClocking(tops.front()->body))
+    return false;
+  const auto &body = tops.front()->body;
+  const Symbol *clock = nullptr;
+  for(const auto *port : body.getPortList())
+    if(const auto *p = port->as_if<PortSymbol>())
+      if(
+        p->name == name && p->direction == ArgumentDirection::In &&
+        !p->getInternalExpr())
+        clock = p->internalSymbol;
+  if(
+    !clock || !clock->as_if<ValueSymbol>() ||
+    !clock->as<ValueSymbol>().getType().isScalar())
+    return false;
+  // Witnesses (NAME becomes source text) only from the top module's own items;
+  // other modules are not elaborated, anything else has no timing control.
+  const auto *top = body.getDefinition().getSyntax();
+  int witnesses = 0;
+  for(const auto &tree : compilation.getSyntaxTrees())
+    for(const auto *member :
+        tree->root().as<syntax::CompilationUnitSyntax>().members)
+      if(member == top)
+      {
+        for(const auto *item :
+            member->as<syntax::ModuleDeclarationSyntax>().members)
+          if(!posedge_only(*item, name, &witnesses))
+            return false;
+      }
+      else if(
+        member->kind != syntax::SyntaxKind::ModuleDeclaration &&
+        !posedge_only(*member, name, nullptr))
+        return false;
+  return witnesses > 0;
+}
+
+// INJECT: the top module that gets the default clocking, in the one retry. That
+// run returns nothing on any error or gap, and the original run resumes at its
+// AssertionNoClock site: the outcome is exactly the one without the option.
+static std::optional<verilog_elaborationt> elaborate(
+  const cmdlinet &cmdline,
+  message_handlert &handler,
+  const std::optional<std::string> &inject)
 {
   const auto strict = cmdline.get_value("frontend") == "slang-strict";
   for(const auto *unsupported :
@@ -173,12 +268,62 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
   if(!driver.parseAllSources())
     throw ebmc_errort{}.with_exit_code(2)
       << "slang frontend could not read the input files";
+  const auto clock_name = cmdline.get_value("slang-default-clock");
+  struct rewritert : syntax::SyntaxRewriter<rewritert>
+  {
+    std::string_view top;
+    std::string text;
+    void handle(const syntax::ModuleDeclarationSyntax &module)
+    {
+      if(module.header->name.valueText() == top)
+        insertAtFront(module.members, parse(text));
+    }
+  };
+  const auto top_of = [&](syntax::SyntaxTree &tree)
+  {
+    syntax::ModuleDeclarationSyntax *top = nullptr;
+    for(auto *member : tree.root().as<syntax::CompilationUnitSyntax>().members)
+      if(auto *m = member->as_if<syntax::ModuleDeclarationSyntax>();
+         m && m->header->name.valueText() == *inject)
+        top = m;
+    return top;
+  };
+  // The rewritten tree's nodes are shallow clones whose parent and preview
+  // links stay in the original tree: it lives as long as this run.
+  std::vector<std::shared_ptr<syntax::SyntaxTree>> originals;
+  for(auto &tree : driver.syntaxTrees)
+    if(inject && top_of(*tree))
+    {
+      originals.push_back(tree);
+      rewritert rewriter;
+      rewriter.top = *inject;
+      rewriter.text = "default clocking __ebmc_slang_default_clock @(posedge " +
+                      clock_name + "); endclocking\n";
+      tree = rewriter.transform(tree);
+      // The transform drops the parse diagnostics (DeclarationsAtStart).
+      tree->diagnostics() = originals.back()->diagnostics();
+      // The inserted node keeps the parent of its temporary tree.
+      auto *top = top_of(*tree);
+      top->members[0]->parent = top;
+    }
   auto compilation = driver.createCompilation();
   // Inspect the compilation diagnostics, including any beyond the reporting
   // limit. Native EBMC can retry the generate step limit and, when it is
   // allowed to read them, constant out-of-range selects.
   const auto &collected = compilation->getAllDiagnostics();
   messaget message(handler);
+  // The injected clock may only remove the AssertionNoClock errors.
+  if(
+    inject && (compilation->hasFatalErrors() ||
+               std::any_of(
+                 collected.begin(),
+                 collected.end(),
+                 [&](const Diagnostic &d)
+                 {
+                   return driver.diagEngine.getSeverity(d.code, d.location) >=
+                          DiagnosticSeverity::Error;
+                 })))
+    return {};
   const bool oob_read = cmdline.isset("allow-constant-oob-read");
   // Relaxed mode passes --allow-enum-literal-width-mismatch, so fitting
   // mismatched-width literals lower directly and only out-of-range / overflow
@@ -384,6 +529,23 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
         else if(!unclocked)
           unclocked = &d;
       }
+    if(inject && (other || unclocked))
+      return {};
+    if(
+      !inject && !clock_name.empty() && !other && unclocked &&
+      default_clock_applies(*compilation, clock_name))
+      try
+      {
+        if(
+          auto result = elaborate(
+            cmdline,
+            handler,
+            std::string(compilation->getRoot().topInstances.front()->name)))
+          return result;
+      }
+      catch(const ebmc_errort &)
+      {
+      }
     const bool fallback = !strict && !other && unclocked;
     for(const auto &d : analyzed)
       if(
@@ -409,7 +571,9 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
   const auto diagnostics = driver.textDiagClient->getString();
   if(driver.diagEngine.getNumErrors() != 0)
     throw ebmc_errort{}.with_exit_code(2) << diagnostics;
-  if(!diagnostics.empty())
+  // An injected run reports its warnings only once its lowering succeeded: a
+  // retry of the original would otherwise report them twice.
+  if(!diagnostics.empty() && !inject)
     message.warning() << diagnostics << messaget::eom;
 
   check_assertion_bindings(
@@ -436,14 +600,30 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
 
     const auto *open = dynamic_cast<const slang_open_cmdlinet *>(&cmdline);
     slang_scopest scopes;
-    result.symbol_table = loweringt{driver, *compilation, handler, strict}.run(
-      *tops.front(), cmdline.args, open ? &scopes : nullptr);
+    loweringt lowering{driver, *compilation, handler, strict};
+    // No lost native verdict: an unsupported property still sends the
+    // injected design to native as a whole, as the AssertionNoClock fallback.
+    if(inject)
+      lowering.widen(tops.front()->location, "default clock injection");
+    result.symbol_table =
+      lowering.run(*tops.front(), cmdline.args, open ? &scopes : nullptr);
     if(open)
       open->scopes = std::move(scopes);
+    if(inject)
+    {
+      if(!diagnostics.empty())
+        message.warning() << diagnostics << messaget::eom;
+      message.status() << "slang frontend: unclocked properties use default "
+                          "clocking @(posedge "
+                       << clock_name << ") (--slang-default-clock)"
+                       << messaget::eom;
+    }
     return result;
   }
   catch(const lowering_gapt &e)
   {
+    if(inject)
+      return {};
     if(strict)
       throw ebmc_errort{}.with_exit_code(2).with_location(e.location)
         << "slang frontend: " << e.construct << " not supported";
@@ -457,4 +637,10 @@ slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
             << messaget::eom;
     return {};
   }
+}
+
+std::optional<verilog_elaborationt>
+slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
+{
+  return elaborate(cmdline, handler, std::nullopt);
 }

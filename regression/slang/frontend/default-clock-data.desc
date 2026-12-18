@@ -1,0 +1,9 @@
+CORE
+default-clock-data.sv
+--frontend slang --slang-default-clock clk --bound 5
+^slang frontend: unclocked properties use default clocking @\(posedge clk\) \(--slang-default-clock\)$
+^\[main\.p\] always \(main\.clk \|-> main\.x\): REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
