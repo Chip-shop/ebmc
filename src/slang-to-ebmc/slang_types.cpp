@@ -420,15 +420,38 @@ std::optional<typet> loweringt::declaration_type(
   if(const auto *named = written->as_if<syntax::NamedTypeSyntax>())
   {
     const auto *id = named->name->as_if<syntax::IdentifierNameSyntax>();
-    if(!id)
+    const auto *sel = named->name->as_if<syntax::IdentifierSelectNameSyntax>();
+    if(!id && !sel)
       gap(written->sourceRange().start(), "qualified typedef");
     // A typedef can be used in a nested generate scope. Resolve its
     // declaration just as for an identifier in a written range.
-    const auto ref = written_constant(*id);
+    const auto ref =
+      id ? written_constant(*id) : written_identifier(*sel, false);
     if(!ref)
       gap(written->sourceRange().start(), "unresolved typedef");
-    verilog_typedef_typet result{ref->get(ID_base_name)};
+    typet result = verilog_typedef_typet{ref->get(ID_base_name)};
     result.set(ID_scope, ref->get(ID_scope));
+    if(sel)
+    {
+      for(auto i = sel->selectors.size(); i != 0; --i)
+      {
+        const auto *selector = sel->selectors[i - 1]->selector;
+        if(!selector || selector->kind != syntax::SyntaxKind::SimpleRangeSelect)
+          gap(written->sourceRange().start(), "packed array of typedef");
+        const auto &bounds = selector->as<syntax::RangeSelectSyntax>();
+        exprt values;
+        for(const auto *bound : {bounds.left.get(), bounds.right.get()})
+        {
+          auto value = written_constant(*bound);
+          if(!value)
+            gap(written->sourceRange().start(), "packed array of typedef");
+          values.add_to_operands(std::move(*value));
+        }
+        result = typet{ID_verilog_packed_array, std::move(result)};
+        result.add(ID_range) = std::move(values);
+      }
+      widen(written->sourceRange().start(), "packed array of typedef");
+    }
     return result;
   }
   if(const auto *record = written->as_if<syntax::StructUnionTypeSyntax>())

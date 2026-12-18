@@ -201,6 +201,7 @@ class loweringt
   void check_attributes(const Symbol &s) const;
   void mark_any(const ValueSymbol &, symbolt &);
   void declare_enum(const EnumType &);
+  void declare_typedef(const TypeAliasType &);
   void declare_unit_types(const InstanceSymbol &top);
 
   std::optional<int64_t>
