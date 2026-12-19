@@ -1,0 +1,12 @@
+CORE
+qualified.sv
+--frontend slang-strict --bound 2
+^\[main\.branches\] .*: PROVED up to bound 2$
+^\[main\.items\] .*: PROVED up to bound 2$
+^\[main\.overlap\] .*: REFUTED$
+^\[main\.missing\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+slang frontend: unsupported
