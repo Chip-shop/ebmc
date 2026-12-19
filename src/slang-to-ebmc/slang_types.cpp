@@ -86,19 +86,29 @@ typet type_lowerert::type(
   if(c.isStruct() || c.isUnion())
   {
     const auto *u = c.as_if<PackedUnionType>();
-    if(c.isUnpackedUnion() || (u && (u->isTagged || u->isSoft)))
+    if(c.isTaggedUnion() || (u && u->isSoft))
       ctx.gap(at, "unsupported aggregate");
     struct_union_typet::componentst fields;
+    bitwidth_t widest = 0;
     for(const auto &field : c.as<Scope>().membersOfType<FieldSymbol>())
     {
       ctx.check_attributes(field);
       if(field.getInitializer())
         ctx.gap(field.location, "field initializer");
+      if(c.isUnpackedUnion() && !field.getType().isIntegral())
+        ctx.gap(field.location, "nonintegral unpacked union field");
       auto &component = fields.emplace_back();
       component.set_name(std::string(field.name));
       component.set_base_name(component.get_name());
       component.type() = type(field.getType(), field.location, &field, false);
       component.add_source_location() = location(ctx.sources, field.location);
+      // Native bit-vector conversion uses the first member as storage.
+      // Keep every bit even when a narrower alias was declared first.
+      if(c.isUnpackedUnion() && field.getType().getBitWidth() > widest)
+      {
+        widest = field.getType().getBitWidth();
+        std::swap(fields.front(), fields.back());
+      }
     }
     struct_union_typet result{
       c.isStruct() ? ID_struct : ID_union, std::move(fields)};
