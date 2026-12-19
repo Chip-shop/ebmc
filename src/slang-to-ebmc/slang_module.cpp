@@ -747,32 +747,25 @@ void loweringt::instance_item(
   item.instance_array() = typet{ID_nil};
   item.add_source_location() = location(ctx.sources, child.location);
 
-  const auto ports = child.body.getPortList();
-  std::size_t index = 0;
+  bool named = false;
   for(const auto *connection : instance->connections)
   {
     if(!connection->attributes.empty())
       ctx.gap(connection->sourceRange().start(), "port connection attributes");
-    const auto *named = connection->as_if<syntax::NamedPortConnectionSyntax>();
-    if(
-      !named && !connection->as_if<syntax::OrderedPortConnectionSyntax>() &&
-      !connection->as_if<syntax::EmptyPortConnectionSyntax>())
-      ctx.gap(child.location, "wildcard port connection");
-    const auto formal = [&]() -> const Symbol *
-    {
-      if(!named)
-        return index < ports.size() ? ports[index++] : nullptr;
-      const auto found = std::find_if(
-        ports.begin(),
-        ports.end(),
-        [&](const Symbol *p) { return p->name == named->name.valueText(); });
-      return found == ports.end() ? nullptr : *found;
-    }();
-    const auto *port = formal ? formal->as_if<PortSymbol>() : nullptr;
+    if(connection->kind == syntax::SyntaxKind::WildcardPortConnection)
+      ctx.recovery.widen(child.location, "wildcard port connection");
+    named |= connection->kind == syntax::SyntaxKind::NamedPortConnection ||
+             connection->kind == syntax::SyntaxKind::WildcardPortConnection;
+  }
+
+  // Slang returns one binding per formal in declaration order, including
+  // open ports. Explicit .name and .name(expr) take precedence over .*.
+  for(const auto *binding : child.getPortConnections())
+  {
+    const auto *port = binding->port.as_if<PortSymbol>();
     if(!port || !port->internalSymbol)
       ctx.gap(child.location, "unbound port");
-    const auto *binding = child.getPortConnection(*port);
-    const auto *actual = binding ? binding->getExpression() : nullptr;
+    const auto *actual = binding->getExpression();
     const auto formal_symbol =
       ctx.symbols.lookup_ref(ctx.identifiers.at(port->internalSymbol))
         .symbol_expr();
