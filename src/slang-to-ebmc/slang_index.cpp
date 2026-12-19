@@ -8,6 +8,16 @@ const Symbol *design_indext::canonical(const Symbol *signal) const
   return clocks ? clocks->canonical(signal) : signal;
 }
 
+// A modport clock and a local input can refer to the same top-level port.
+bool design_indext::same_clock(const Symbol *a, const Symbol *b) const
+{
+  if(a == b)
+    return a != nullptr;
+  const auto first = input_origins.find(a), second = input_origins.find(b);
+  return first != input_origins.end() && second != input_origins.end() &&
+         first->second == second->second;
+}
+
 // Record undriven top-level integral input ports (without default values).
 // A four-state top-level input is free in both front ends, whereas a port
 // driven inside the design (relaxed port coercion) or defaulted is not.
@@ -136,6 +146,16 @@ bool level_sensitive(const TimingControl &timing)
   return timing.kind == TimingControlKind::ImplicitEvent;
 }
 
+// Slang resolves a modport clocking view to the interface block itself.
+const ClockingBlockSymbol *clocking_reference(const TimingControl &timing)
+{
+  const auto *event = timing.as_if<SignalEventControl>();
+  if(!event || event->edge != EdgeKind::None || event->iffCondition)
+    return nullptr;
+  const auto *ref = event->expr.getSymbolReference();
+  return ref ? ref->as_if<ClockingBlockSymbol>() : nullptr;
+}
+
 void design_indext::index_process(
   const irep_idt &module,
   const ProceduralBlockSymbol &p)
@@ -149,13 +169,22 @@ void design_indext::index_process(
     auto events = makeVisitor(
       [&](auto &v, const ClockingAssertionExpr &c)
       {
-        assertion_clocks.insert(canonical(process_edge(c.clocking)));
+        const auto *block = clocking_reference(c.clocking);
+        assertion_clocks.insert(
+          canonical(process_edge(block ? block->getEvent() : c.clocking)));
         v.visitDefault(c);
       },
       [&](auto &, const ClockingEventExpression &e)
       { assertion_clocks.insert(canonical(process_edge(e.timingControl))); });
     if(auto *a = module_assertion(p))
+    {
+      const auto &scope = *p.getParentScope();
+      if(!a->propertySpec.as_if<ClockingAssertionExpr>())
+        if(const auto *block = scope.getCompilation().getDefaultClocking(scope))
+          assertion_clocks.insert(canonical(
+            process_edge(block->as<ClockingBlockSymbol>().getEvent())));
       a->propertySpec.visit(events);
+    }
   }
   else if(
     p.procedureKind == ProceduralBlockKind::AlwaysFF ||
@@ -177,7 +206,7 @@ void design_indext::index_process(
           : reset && p.procedureKind == ProceduralBlockKind::AlwaysFF
             ? reset->clock
             : process_edge(stmt->timing);
-        if(!signal || (domain.signal && domain.signal != signal))
+        if(!signal || (domain.signal && !same_clock(domain.signal, signal)))
           domain.mixed = true;
         else
           domain.signal = signal;

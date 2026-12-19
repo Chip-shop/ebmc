@@ -100,6 +100,7 @@ inline bool interface_member(const Symbol &s)
 }
 
 bool direct_input(const Symbol &signal);
+const ClockingBlockSymbol *clocking_reference(const TimingControl &);
 const Symbol *process_edge(const TimingControl &timing);
 std::optional<async_resett> async_reset(const TimedStatement &);
 clock_auditt audit_clock_domains(Compilation &compilation);

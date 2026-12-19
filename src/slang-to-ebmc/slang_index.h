@@ -35,6 +35,7 @@ struct design_indext
   const clock_passt *clocks = nullptr;
   diagnostic_taskst diagnostics;
   const Symbol *canonical(const Symbol *) const;
+  bool same_clock(const Symbol *, const Symbol *) const;
   struct clock_domaint
   {
     const Symbol *signal = nullptr;
