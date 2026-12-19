@@ -83,7 +83,10 @@ OBJ += $(CPROVER_LIBS)
 # Match the optional libraries of the EBMC objects linked above.
 ifneq ($(wildcard ../src/ebmc/.slang-enabled),)
   CXXFLAGS += -DHAVE_SLANG
-  SRC += ebmc/slang_hierarchy.cpp ebmc/slang_unsupported_assumption.cpp
+  # common already read the dependency files for the unconditional sources.
+  SLANG_TESTS := ebmc/slang_hierarchy.cpp ebmc/slang_unsupported_assumption.cpp
+  SRC += $(SLANG_TESTS)
+  -include $(SLANG_TESTS:.cpp=$(DEPEXT))
   OBJ += $(shell cat ../src/ebmc/.slang-enabled)
   LIBS += -pthread
 endif

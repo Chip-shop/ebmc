@@ -73,6 +73,20 @@ std::optional<transition_systemt> ebmc_languagest::transition_system()
   auto ext_used = [&extensions](const char *ext)
   { return extensions.find(ext) != extensions.end(); };
 
+#ifdef HAVE_SLANG
+  if(slang_requires_lowering(cmdline))
+  {
+    if(frontend != "slang" && frontend != "slang-strict")
+      throw ebmc_errort{}.with_exit_code(2)
+        << "clock and diagnostic options require --frontend slang or "
+           "slang-strict";
+    for(const auto &ext : extensions)
+      if(ext != "v" && ext != "sv")
+        throw ebmc_errort{}.with_exit_code(2)
+          << "clock and diagnostic options require Verilog sources";
+  }
+#endif
+
   if(ext_used("vv"))
   {
     if(cmdline.args.size()!=1) throw ebmc_errort{} << "expected a single goto-vv object";

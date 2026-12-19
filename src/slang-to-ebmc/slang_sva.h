@@ -24,6 +24,7 @@ struct sva_lowerert
   const expr_lowerert &exprs;
   const Scope *flat_scope = nullptr;
 
+  verilog_statementt diagnostic_assertion(const CallExpression &);
   void index_assertion_locals(const InstanceSymbol &, design_indext &);
   void named_declaration(const Symbol &symbol);
   verilog_statementt
@@ -53,6 +54,11 @@ private:
   exprt assertion_value(const Expression &source, const typet &target) const;
   symbolt
   new_property(AssertionKind kind, std::string label, SourceLocation at);
+  verilog_statementt property_statement(
+    symbolt,
+    irep_idt id,
+    const std::string &label,
+    exprt condition);
   constant_exprt delay_bound(const syntax::ExpressionSyntax &, uint32_t) const;
   exprt repeat_sequence(
     const SequenceRepetition &,

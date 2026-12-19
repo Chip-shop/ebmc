@@ -7,6 +7,7 @@
 #include <verilog/convert_literals.h>
 #include <verilog/sva_expr.h>
 
+#include "slang_clock.h"
 #include "slang_sva.h"
 
 #include <algorithm>
@@ -72,7 +73,7 @@ bool sva_lowerert::same_tick(
   {
     if(const auto *timed = e->as_if<ClockingAssertionExpr>())
     {
-      if(process_edge(timed->clocking) != clock)
+      if(ctx.design.canonical(process_edge(timed->clocking)) != clock)
         return false;
       e = &timed->expr;
       continue;
@@ -134,7 +135,10 @@ sva_lowerert::clocking_block(const ClockingBlockSymbol &block, bool implicit)
                   ctx.compilation.getDefaultClocking(*flat_scope) == &block)) &&
     decl->globalOrDefault.kind != parsing::TokenKind::DefaultKeyword)
     ctx.gap(block.location, "default clocking reference");
-  return current.posedge(ctx, block.getEvent()).expr.getSymbolReference();
+  const auto &event = current.posedge(ctx, block.getEvent());
+  if(ctx.design.clocks && ctx.design.clocks->data_use(event.expr))
+    ctx.gap(block.location, "gated clocking block");
+  return ctx.design.canonical(event.expr.getSymbolReference());
 }
 
 const Symbol *sva_lowerert::assertion_clock(const TimingControl &timing)
@@ -146,7 +150,10 @@ const Symbol *sva_lowerert::assertion_clock(const TimingControl &timing)
     if(ref && ref->kind == SymbolKind::ClockingBlock)
       return clocking_block(ref->as<ClockingBlockSymbol>(), false);
   }
-  return current.posedge(ctx, timing).expr.getSymbolReference();
+  const auto &event = current.posedge(ctx, timing);
+  if(ctx.design.clocks && ctx.design.clocks->data_use(event.expr))
+    ctx.gap(timing.sourceRange.start(), "nested gated assertion clock");
+  return ctx.design.canonical(event.expr.getSymbolReference());
 }
 
 const ConcurrentAssertionStatement *
@@ -670,8 +677,15 @@ exprt sva_lowerert::property_condition(
   const auto *event =
     timing ? timing->clocking.as_if<SignalEventControl>() : nullptr;
   const bool named_clock = event && event->edge == EdgeKind::None;
-  const bool flat = module_level && timing && !named_clock &&
-                    current.names.scope == flat_scope && !disable && !fallback;
+  // A contract certifies all process edges before lowering. A property on
+  // its root uses the ordinary SVA checks including history and cost bounds.
+  const bool contract_root = ctx.design.clocks &&
+                             ctx.design.clocks->has_contract() &&
+                             current.names.top && module_level && timing &&
+                             !named_clock && !disable && !fallback;
+  const bool flat = contract_root || (module_level && timing && !named_clock &&
+                                      current.names.scope == flat_scope &&
+                                      !disable && !fallback);
   // A procedural guard becomes an implication in the RTL builder. A
   // disabled check would therefore satisfy a cover without a match.
   if(
@@ -745,9 +759,10 @@ exprt sva_lowerert::property_condition(
     };
     const auto event = [&](const TimingControl &t)
     {
-      const auto *s = process_edge(t);
+      const auto *s = ctx.design.canonical(process_edge(t));
       ok &= s && ctx.design.assertion_clocks.count(s) != 0;
     };
+    bool checking_wire = false;
     auto check = makeVisitor(
       [&](auto &v, const ClockingAssertionExpr &c)
       {
@@ -764,12 +779,24 @@ exprt sva_lowerert::property_condition(
         ok &= !e.type->isFourState();
         v.visitDefault(e);
       },
-      // Four-state symbols are admitted only for undriven top-level input
-      // ports; child ports, variables, outputs, inouts and nets stay vetoed.
-      [&](auto &, const NamedValueExpression &e)
+      // A checked clock hierarchy may also read a directly initialized
+      // top wire. Apply the same two-state proof to its sole driver, with
+      // no recursion through further nets or across instance boundaries.
+      [&](auto &v, const NamedValueExpression &e)
       {
-        ok &=
-          !e.type->isFourState() || ctx.design.top_inputs.count(&e.symbol) != 0;
+        if(!e.type->isFourState() || ctx.design.top_inputs.count(&e.symbol))
+          return;
+        if(
+          ctx.design.clocks && !checking_wire && current.names.top &&
+          e.symbol.getParentScope() == current.names.scope)
+          if(const auto *init = ctx.design.clocks->wire_initializer(e.symbol))
+          {
+            checking_wire = true;
+            init->visit(v);
+            checking_wire = false;
+            return;
+          }
+        ok = false;
       },
       // Hierarchical and other symbol references stay on the old rules.
       [&](auto &, const HierarchicalValueExpression &) { ok = false; },
@@ -971,9 +998,11 @@ exprt sva_lowerert::property_condition(
   }
   if(!simple || simple->repetition)
   {
-    if(kind == AssertionKind::CoverProperty)
+    if(
+      kind == AssertionKind::CoverProperty &&
+      !(contract_root && body.as_if<SequenceConcatExpr>()))
       ctx.gap(at, "property " + std::string(toString(kind)));
-    if((!clock || !flat_scope) && !widened())
+    if((!clock || (!flat_scope && !contract_root)) && !widened())
     {
       const auto *u = body.as_if<UnaryAssertionExpr>();
       if(
@@ -1149,7 +1178,10 @@ verilog_statementt sva_lowerert::assertion(
   const auto *fail = immediate ? immediate->ifFalse : concurrent->ifFalse;
   // Reject actions before any property-local recovery. They may write RTL
   // or contain another assertion, even when the outer check is unsupported.
-  if((pass && pass->kind != StatementKind::Empty) || fail)
+  auto gated = concurrent && module_level && ctx.design.clocks
+                 ? ctx.design.clocks->gated_assertion(*concurrent, *this)
+                 : std::nullopt;
+  if((pass && pass->kind != StatementKind::Empty) || (fail && !gated))
     ctx.gap(at, "assertion action");
   if(site == assertion_sitet::restricted || kind == AssertionKind::Expect)
     ctx.gap(at, "assertion in an unsupported procedural context");
@@ -1188,7 +1220,8 @@ verilog_statementt sva_lowerert::assertion(
     {
       if(kind == AssertionKind::CoverProperty && label.empty())
         ctx.gap(at, "unlabeled cover property");
-      condition = property_condition(*concurrent, module_level);
+      condition = gated ? std::move(*gated)
+                        : property_condition(*concurrent, module_level);
     }
   }
   catch(const lowering_gapt &e)
@@ -1203,16 +1236,8 @@ verilog_statementt sva_lowerert::assertion(
     : kind == AssertionKind::Assume
       ? (immediate ? ID_verilog_immediate_assume : ID_verilog_assume_property)
       : (immediate ? ID_verilog_immediate_assert : ID_verilog_assert_property);
-  verilog_assert_assume_cover_statementt item{id};
-  item.condition() = std::move(condition);
-  if(kind != AssertionKind::Restrict)
-    item.operands()[1] =
-      verilog_statementt{ID_verilog_action_then, {verilog_statementt{ID_skip}}};
-  item.identifier(symbol.name);
-  if(!label.empty())
-    item.base_name(label);
-  item.add_source_location() = symbol.location;
-  ctx.add(std::move(symbol));
+  auto item =
+    property_statement(std::move(symbol), id, label, std::move(condition));
   if(module_level || label.empty())
     return item;
   verilog_label_statementt wrapper;
@@ -1220,6 +1245,25 @@ verilog_statementt sva_lowerert::assertion(
   wrapper.statement() = std::move(item);
   wrapper.add_source_location() = location(ctx.sources, at);
   return wrapper;
+}
+
+verilog_statementt sva_lowerert::property_statement(
+  symbolt symbol,
+  irep_idt id,
+  const std::string &label,
+  exprt condition)
+{
+  verilog_assert_assume_cover_statementt item{id};
+  item.condition() = std::move(condition);
+  if(id != ID_verilog_restrict_property)
+    item.operands()[1] =
+      verilog_statementt{ID_verilog_action_then, {verilog_statementt{ID_skip}}};
+  item.identifier(symbol.name);
+  if(!label.empty())
+    item.base_name(label);
+  item.add_source_location() = symbol.location;
+  ctx.add(std::move(symbol));
+  return item;
 }
 
 void sva_lowerert::assertion_item(const Statement &body, SourceLocation at)

@@ -2,6 +2,7 @@
 #include <slang/syntax/SyntaxTree.h>
 #include <verilog/aval_bval_encoding.h>
 
+#include "slang_clock.h"
 #include "slang_lowering.h"
 
 #include <algorithm>
@@ -99,6 +100,8 @@ verilog_statementt statement_lowerert::assignment(const Expression &e)
     current.compound_lhs = &a->left();
   }
   auto rhs = exprs.assignment_value(a->right(), lhs.type());
+  if(procedure.gated_writes)
+    procedure.gated_writes->record(*this, *a, lhs, rhs);
   current.compound_lhs = nullptr;
   // Check the RHS before marking a local written. Neither a partial
   // update nor a scheduled write initializes the whole variable here.
@@ -422,7 +425,15 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
   else if(const auto *st = s.as_if<ExpressionStatement>())
   {
     if(const auto *invocation = st->expr.as_if<CallExpression>())
+    {
+      if(ctx.design.diagnostics.enabled && invocation->isSystemCall())
+      {
+        const auto task = invocation->getSubroutineName();
+        if(task == "$warning" || task == "$error" || task == "$info")
+          return diagnostic(*invocation);
+      }
       return exprs.call(*invocation, true);
+    }
     return assignment(st->expr);
   }
   else if(const auto *ret = s.as_if<ReturnStatement>())
@@ -942,12 +953,15 @@ const SignalEventControl &module_contextt::posedge(
   if(
     !event || event->edge != EdgeKind::PosEdge || event->iffCondition ||
     !signal || signal->kind == SymbolKind::Parameter ||
-    event->expr.type->getBitWidth() != 1 || (clock && clock != signal))
+    event->expr.type->getBitWidth() != 1 ||
+    (clock && clock != ctx.design.canonical(signal)))
     ctx.gap(timing.sourceRange.start(), "non-single-clock posedge");
   return *event;
 }
 
-exprt statement_lowerert::event_term(const TimingControl &timing) const
+exprt statement_lowerert::event_term(
+  const TimingControl &timing,
+  const Symbol *reset) const
 {
   const auto *event = timing.as_if<SignalEventControl>();
   if(!event)
@@ -957,6 +971,18 @@ exprt statement_lowerert::event_term(const TimingControl &timing) const
   if(event->iffCondition || event->edge == EdgeKind::BothEdges)
     ctx.gap(timing.sourceRange.start(), "qualified sensitivity event");
 
+  if(const auto *clock = process_edge(timing);
+     ctx.design.clocks && clock && clock != reset)
+  {
+    // A gated edge must have been lowered with its enable by gated_statement.
+    if(ctx.design.clocks->data_use(event->expr))
+      ctx.gap(timing.sourceRange.start(), "unsupported gated clock event");
+    const auto *source = ctx.design.canonical(clock);
+    return node(
+      ID_posedge,
+      bool_typet{},
+      {ctx.symbols.lookup_ref(ctx.identifiers.at(source)).symbol_expr()});
+  }
   auto signal = exprs.expression(event->expr);
   if(event->edge == EdgeKind::None)
     return signal;
@@ -966,7 +992,9 @@ exprt statement_lowerert::event_term(const TimingControl &timing) const
     {std::move(signal)});
 }
 
-exprt statement_lowerert::legacy_event(const TimingControl &timing) const
+exprt statement_lowerert::legacy_event(
+  const TimingControl &timing,
+  const Symbol *reset) const
 {
   if(timing.kind == TimingControlKind::ImplicitEvent)
     return typecast_exprt{exprt{ID_verilog_star_event, typet{}}, bool_typet{}};
@@ -977,7 +1005,7 @@ exprt statement_lowerert::legacy_event(const TimingControl &timing) const
   if(const auto *list = timing.as_if<EventListControl>())
   {
     for(const auto *event : list->events)
-      terms.push_back(event_term(*event));
+      terms.push_back(event_term(*event, reset));
   }
   else
     terms.push_back(event_term(timing));
@@ -1126,29 +1154,39 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
         at,
         ff ? "always_ff without event control"
            : "always without event control");
+    if(ctx.design.clocks)
+      if(auto gated = ctx.design.clocks->gated_statement(*this, p, *timed))
+      {
+        item.operands().push_back(std::move(*gated));
+        item.add_source_location() = location(ctx.sources, at);
+        current.items.module_items().push_back(std::move(item));
+        return;
+      }
     exprt guard;
-    if(const auto reset = ff ? async_reset(*timed) : std::nullopt;
-       reset && current.reset_domain(ctx.design, reset->clock))
+    const auto reset =
+      ff || ctx.design.clocks ? async_reset(*timed) : std::nullopt;
+    const auto *reset_clock =
+      ff && reset ? ctx.design.canonical(reset->clock) : nullptr;
+    if(reset_clock && current.reset_domain(ctx.design, reset_clock))
     {
-      if(current.clock && current.clock != reset->clock)
+      if(current.clock && current.clock != reset_clock)
         ctx.gap(timed->timing.sourceRange.start(), "non-single-clock posedge");
-      current.clock = reset->clock;
+      current.clock = reset_clock;
       // Both edge terms; native commits the body once per transition.
-      guard = legacy_event(timed->timing);
+      guard = legacy_event(timed->timing, reset->reset);
       ctx.recovery.widen(at, "async-reset always_ff");
     }
     else if(ff)
     {
       const auto &event = current.posedge(ctx, timed->timing);
-      current.clock = event.expr.getSymbolReference();
-      auto edge =
-        node(ID_posedge, bool_typet{}, {exprs.expression(event.expr)});
+      current.clock = ctx.design.canonical(event.expr.getSymbolReference());
+      auto edge = event_term(timed->timing);
       guard = node(ID_verilog_event, bool_typet{}, {std::move(edge)});
     }
     else
     {
-      current.process_clock = process_edge(timed->timing);
-      guard = legacy_event(timed->timing);
+      current.process_clock = ctx.design.canonical(process_edge(timed->timing));
+      guard = legacy_event(timed->timing, reset ? reset->reset : nullptr);
     }
     if(ff)
       current.process_clock = current.clock;

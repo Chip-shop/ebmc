@@ -19,13 +19,17 @@ struct statement_lowerert
   void subroutine_item(const SubroutineSymbol &sub);
 
 private:
+  friend class clock_passt;
+  verilog_statementt diagnostic(const CallExpression &);
   verilog_statementt assignment(const Expression &e);
   verilog_statementt local_variable(const VariableSymbol &var, bool loop);
   verilog_statementt for_loop(const ForLoopStatement &loop);
   verilog_statementt
   statement(const Statement &s, bool interface_scope = false);
-  exprt event_term(const TimingControl &timing) const;
-  exprt legacy_event(const TimingControl &timing) const;
+  exprt
+  event_term(const TimingControl &timing, const Symbol *reset = nullptr) const;
+  exprt legacy_event(const TimingControl &timing, const Symbol *reset = nullptr)
+    const;
   void check_recursion(const SubroutineSymbol &sub) const;
   void check_subroutine_exit(SourceLocation at) const;
   static irep_idt local_lifetime(const VariableSymbol &var);
@@ -125,6 +129,9 @@ public:
     bool inject,
     const InstanceSymbol &top,
     const std::vector<std::string> &files,
+    const cmdlinet &,
+    analysis::AnalysisManager &,
+    verilog_elaborationt &,
     slang_scopest * = nullptr);
   std::vector<verilog_assert_assume_cover_module_itemt> inject(
     const InstanceSymbol &,
