@@ -89,7 +89,9 @@ verilog_statementt statement_lowerert::assignment(const Expression &e)
   if(const auto *unary = e.as_if<UnaryExpression>();
      unary && OpInfo::isLValue(unary->op))
     return verilog_statementt{
-      exprs.unary_id(unary->op), {exprs.expression(unary->operand())}, loc};
+      exprs.unary_id(unary->op),
+      {exprs.expression(unary->operand(), true)},
+      loc};
   const auto *a = e.as_if<AssignmentExpression>();
   if(!a || a->timingControl)
     ctx.gap(at, "procedural assignment");
@@ -1272,8 +1274,7 @@ bool direct_input(const Symbol &signal)
 
 // An edge-triggered process with an asynchronous reset: exactly two plain
 // edges, the reset being the direct input that the leading if tests with the
-// edge's polarity, the other a posedge clock. The body is lowered unchanged
-// under both edge terms, as native's RTL builder does.
+// edge's polarity, the other a posedge clock.
 std::optional<async_resett> async_reset(const TimedStatement &timed)
 {
   const auto *list = timed.timing.as_if<EventListControl>();
@@ -1307,7 +1308,7 @@ std::optional<async_resett> async_reset(const TimedStatement &timed)
       rst)
       continue;
     if(direct_input(*rst))
-      return async_resett{clk, rst};
+      return async_resett{clk, rst, clock, test};
     return {};
   }
   return {};
@@ -1380,6 +1381,8 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
     !ff && !legacy && !initial &&
     p.procedureKind != ProceduralBlockKind::AlwaysComb)
     ctx.gap(at, "procedure " + std::string(toString(p.procedureKind)));
+  procedure.process = &p;
+  const ScopeGuard clear_process([&] { procedure.process = nullptr; });
   verilog_module_itemt item{
     initial  ? ID_initial
     : ff     ? ID_verilog_always_ff
@@ -1411,9 +1414,7 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
       if(current.clock && current.clock != reset_clock)
         ctx.gap(timed->timing.sourceRange.start(), "non-single-clock posedge");
       current.clock = reset_clock;
-      // Both edge terms; native commits the body once per transition.
-      guard = legacy_event(timed->timing, reset->reset);
-      ctx.recovery.widen(at, "async-reset always_ff");
+      guard = node(ID_verilog_event, bool_typet{}, {event_term(*reset->edge)});
     }
     else if(ff)
     {

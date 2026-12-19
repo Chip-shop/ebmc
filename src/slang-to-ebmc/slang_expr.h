@@ -84,7 +84,7 @@ private:
     exprt value,
     const typet &target,
     SourceLocation at) const;
-  verilog_function_callt sampled_call(const CallExpression &) const;
+  exprt sampled_call(const CallExpression &) const;
 };
 } // namespace slang_to_ebmc
 

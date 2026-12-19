@@ -1,8 +1,6 @@
 CORE
 hier-sampled-async-reset.sv
 --frontend slang-strict --top main --bound 3
-slang frontend: sampled history across instances not supported
-^EXIT=2$
+^\[main\.p\] .*: REFUTED$
+^EXIT=10$
 ^SIGNAL=0$
---
-^\[

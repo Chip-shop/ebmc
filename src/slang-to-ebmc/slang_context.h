@@ -69,6 +69,8 @@ struct temporal_hazardt
 struct async_resett
 {
   const Symbol *clock, *reset;
+  const SignalEventControl *edge;
+  const ConditionalStatement *test;
 };
 
 struct clock_auditt
@@ -165,6 +167,13 @@ struct lowering_contextt
   const irep_idt root = verilog_module_symbol(verilog_root_module_name());
   std::map<const Symbol *, irep_idt> identifiers{};
   symbol_tablet symbols{};
+  struct reset_targett
+  {
+    const ProceduralBlockSymbol *owner;
+    const Expression *condition, *value;
+    irep_idt backing;
+  };
+  std::map<const Symbol *, reset_targett> reset_targets{};
 
   [[noreturn]] void gap(SourceLocation at, std::string what) const;
   void add(symbolt symbol);
@@ -212,6 +221,7 @@ enum class assertion_sitet
 
 struct procedure_statet
 {
+  const ProceduralBlockSymbol *process = nullptr;
   const SubroutineSymbol *subroutine = nullptr;
   std::set<const Symbol *> unwritten_locals;
   std::map<const Symbol *, exprt> iterators;

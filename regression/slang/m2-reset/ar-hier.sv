@@ -1,6 +1,4 @@
-// An asynchronous-reset child below a top module: not a flat design, so the
-// same-tick exception does not apply. The property gap sends the whole
-// design to native (no native verdict lost).
+// The child property remains unsupported locally.
 module child(input clk, rst, a, output reg b);
   always_ff @(posedge clk or posedge rst) if (rst) b <= 0; else b <= a;
   p: assert property(@(posedge clk) b |-> a);

@@ -324,8 +324,7 @@ exprt expr_lowerert::bit_vector_call(const CallExpression &call) const
     minus_exprt{from_integer(width, result), std::move(zeros)}};
 }
 
-verilog_function_callt
-expr_lowerert::sampled_call(const CallExpression &call) const
+exprt expr_lowerert::sampled_call(const CallExpression &call) const
 {
   const auto at = call.sourceRange.start();
   const auto name = call.getSubroutineName();
@@ -344,7 +343,31 @@ expr_lowerert::sampled_call(const CallExpression &call) const
   const auto &input = *args[0];
   if(!input.type->isIntegral())
     ctx.gap(at, "non-two-state sample");
-  if(!samples.active || input.type->isFourState())
+  // The observable async-reset wire has no declaration initializer of its
+  // own. For cold history use the declared default, never the reset mux.
+  std::optional<exprt> cold;
+  if(const auto *ref = input.as_if<NamedValueExpression>();
+     past && samples.active && ref && !ctx.reset_targets.empty() &&
+     (ctx.reset_targets.contains(&ref->symbol) ||
+      ctx.design.top_inputs.contains(&ref->symbol)))
+  {
+    const auto &symbol =
+      ctx.symbols.lookup_ref(ctx.identifiers.at(&ref->symbol));
+    if(const auto *init = ref->symbol.getInitializer())
+    {
+      EvalContext eval(current.names.scope->asSymbol());
+      const auto value = init->eval(eval);
+      if(
+        !value.isInteger() || value.integer().hasUnknown() ||
+        !eval.getAllDiagnostics().empty())
+        ctx.gap(at, "nonconstant cold sample");
+      cold = types.literal(value.integer(), symbol.type, at);
+    }
+    else if(input.type->isFourState())
+      cold =
+        nondet_symbol_exprt{id2string(symbol.name) + "::cold", symbol.type};
+  }
+  if(!samples.active || (input.type->isFourState() && !cold))
   {
     const auto frame = samples.frames.find(&call);
     const auto depth =
@@ -388,6 +411,13 @@ expr_lowerert::sampled_call(const CallExpression &call) const
     result.arguments().push_back(std::move(n));
   }
   result.add_source_location() = location(ctx.sources, at);
+  if(cold)
+  {
+    auto valid = result;
+    valid.arguments().front() = true_exprt{};
+    valid.type() = bool_typet{};
+    return if_exprt{valid, result, *cold};
+  }
   return result;
 }
 
@@ -661,6 +691,20 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     const auto found = ctx.identifiers.find(&ref->symbol);
     if(found == ctx.identifiers.end())
       ctx.gap(at, "reference " + std::string(ref->symbol.name));
+    if(as_lvalue)
+      if(auto it = ctx.reset_targets.find(&ref->symbol);
+         it != ctx.reset_targets.end())
+      {
+        const auto *writer = procedure.process;
+        if(
+          !writer || procedure.subroutine ||
+          (writer != it->second.owner &&
+           (writer->procedureKind != ProceduralBlockKind::Initial ||
+            writer->getParentScope()->getContainingInstance() !=
+              ref->symbol.getParentScope())))
+          ctx.gap(at, "outside write to async-reset variable");
+        return ctx.symbols.lookup_ref(it->second.backing).symbol_expr();
+      }
     return ctx.symbols.lookup_ref(found->second).symbol_expr();
   }
   if(const auto *access = e.as_if<MemberAccessExpression>())

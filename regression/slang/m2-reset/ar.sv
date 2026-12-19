@@ -1,6 +1,4 @@
-// Processes with an asynchronous reset: a posedge clock and a reset edge
-// that the leading if tests. Both routes use the cycle-based transition
-// model (the body runs once per transition with an edge in the guard).
+// Canonical always_ff has immediate reset visibility. Legacy always keeps both edges.
 `ifdef LEGACY
 `define FF always
 `else

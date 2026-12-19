@@ -50,3 +50,9 @@ We can then invoke the BMC engine in EBMC as follows:
 This sets the unwinding bound to `3` and the top-level module to `main`.
 
 For more information see [EBMC Manual](http://www.cprover.org/ebmc/manual/).
+
+The slang frontends assume that asynchronous resets change only at clock
+edges. For a canonical `always_ff` with a top-level reset input and constant
+nonblocking reset assignments, the observable value is `rst ? R : q_reg`
+and the next state is `rst ? R : d` (with polarity reversed for active-low
+reset). EBMC does not prove this timing assumption.
