@@ -488,10 +488,61 @@ void loweringt::declare_reset(
   collect(collect, reset->test->ifTrue);
 }
 
+void loweringt::declare_latch(const ProceduralBlockSymbol &p)
+{
+  ctx.recovery.widen(p.location, "always_latch");
+  auto &targets = latches[&p];
+  p.getBody().visit(makeVisitor(
+    [&](auto &, const ExpressionStatement &stmt)
+    {
+      const auto *a = stmt.expr.as_if<AssignmentExpression>();
+      const auto *lhs = a ? a->left().as_if<NamedValueExpression>() : nullptr;
+      if(
+        !lhs || lhs->symbol.kind != SymbolKind::Variable ||
+        !ctx.identifiers.contains(&lhs->symbol) ||
+        lhs->symbol.getParentScope() != p.getParentScope())
+        ctx.gap(stmt.sourceRange.start(), "always_latch assignment target");
+      const auto &q = ctx.symbols.lookup_ref(ctx.identifiers.at(&lhs->symbol));
+      if(targets.contains(q.name))
+        return;
+      if(
+        !q.is_lvalue || aggregate(q.type) ||
+        latch_storage.contains(&lhs->symbol))
+        ctx.gap(p.location, "aggregate or multiply driven latch");
+      auto saved = current.named_symbol(
+        ctx, id2string(q.base_name) + "$held", q.type, p.location);
+      saved.is_lvalue = true;
+      latch_storage.emplace(&lhs->symbol, saved.name);
+      targets.emplace(q.name, saved.name);
+      ctx.add(std::move(saved));
+    },
+    [&](auto &, const std::derived_from<Statement> auto &stmt)
+    {
+      if(stmt.kind != StatementKind::Empty)
+        ctx.gap(stmt.sourceRange.start(), "always_latch statement");
+    },
+    [&](auto &v, const BlockStatement &s) { v.visitDefault(s); },
+    [&](auto &v, const StatementList &s) { v.visitDefault(s); },
+    [&](auto &v, const ConditionalStatement &s) { v.visitDefault(s); },
+    [&](auto &v, const CaseStatement &s) { v.visitDefault(s); }));
+  if(targets.empty())
+    ctx.gap(p.location, "always_latch without assignments");
+}
+
 void loweringt::declaration_item(const ValueSymbol &s)
 {
   const auto &symbol = ctx.symbols.lookup_ref(ctx.identifiers.at(&s));
   auto *initializer = s.getInitializer();
+  if(auto it = latch_storage.find(&s); it != latch_storage.end())
+  {
+    declaration(
+      ctx.symbols.lookup_ref(it->second),
+      ID_reg,
+      initializer,
+      nullptr,
+      nullptr);
+    initializer = nullptr;
+  }
   if(auto it = ctx.reset_targets.find(&s); it != ctx.reset_targets.end())
   {
     // The public symbol remains the read path for ports, SVA and injection.
@@ -1424,6 +1475,8 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
       else if(const auto *p = s.as_if<ProceduralBlockSymbol>())
       {
         declarations->builder.index_process(current.names.module, *p);
+        if(p->procedureKind == ProceduralBlockKind::AlwaysLatch)
+          declare_latch(*p);
         if(
           !p->isFromAssertion &&
           p->procedureKind == ProceduralBlockKind::AlwaysFF)
@@ -1512,7 +1565,11 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
       break;
     }
     case SymbolKind::ProceduralBlock:
-      rtl.process(s.as<ProceduralBlockSymbol>());
+      if(auto it = latches.find(&s.as<ProceduralBlockSymbol>());
+         it != latches.end())
+        rtl.latch(*it->first, it->second);
+      else
+        rtl.process(s.as<ProceduralBlockSymbol>());
       break;
     case SymbolKind::Instance:
       instance_item(s.as<InstanceSymbol>(), groups);
