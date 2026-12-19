@@ -1,3 +1,4 @@
+#include <util/arith_tools.h>
 #include <util/mathematical_types.h>
 
 #include <ebmc/ebmc_error.h>
@@ -1047,6 +1048,18 @@ void loweringt::instance_item(
           value.type().id() == ID_array || formal_symbol.type().id() == ID_array
             ? "array output port conversion"
             : "aggregate or enum output port conversion");
+    }
+    else if(
+      port->direction == ArgumentDirection::In &&
+      child.getDefinition().unconnectedDrive != UnconnectedDrive::None)
+    {
+      // The directive applies at the module definition (IEEE 1800 22.9).
+      const auto &type = formal_symbol.type();
+      if(aggregate(type) || type.get(ID_C_verilog_type) == ID_verilog_enum)
+        ctx.gap(child.location, "unconnected drive on aggregate or enum input");
+      const bool high =
+        child.getDefinition().unconnectedDrive == UnconnectedDrive::Pull1;
+      value = from_integer(high ? (type.id() == ID_bool ? 1 : -1) : 0, type);
     }
     if(named)
     {

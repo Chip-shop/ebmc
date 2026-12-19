@@ -862,14 +862,13 @@ exprt aval_bval(const typecast_exprt &expr)
   }
   else if(dest_type.id() == ID_unsignedbv || dest_type.id() == ID_signedbv)
   {
-    // Four-valued to two-valued.
-    // We use aval_underlying (not aval) so that the operand carries the
-    // signedness of the source type. This ensures that a subsequent
-    // widening is a proper zero/sign extension (1800-2017 11.8.3) rather
-    // than an extension of a plain bv, which the flattening back-end
-    // refuses ("cannot extend bv-typed bitvector").
+    // IEEE 1800 6.11.2: X and Z become zero. Mask before resizing
+    // and retain the source signedness for sign extension.
+    const auto &op = expr.op();
+    auto known = bitand_exprt{aval(op), bitnot_exprt{bval(op)}};
     return typecast_exprt::conditional_cast(
-      aval_underlying(expr.op()), dest_type);
+      typecast_exprt{std::move(known), aval_bval_underlying(op.type())},
+      dest_type);
   }
   else
     PRECONDITION(false);
