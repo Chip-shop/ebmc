@@ -1,8 +1,0 @@
-CORE
-reject-typedef-typeref.sv
---frontend slang-strict --bound 3
-slang frontend: typedef not supported
-^EXIT=2$
-^SIGNAL=0$
---
-using --frontend ebmc

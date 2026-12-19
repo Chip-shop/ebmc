@@ -86,8 +86,8 @@ typet type_lowerert::type(
   if(c.isStruct() || c.isUnion())
   {
     const auto *u = c.as_if<PackedUnionType>();
-    if(c.isUnpackedUnion() || (u && (u->isTagged || u->isSoft)) || c.isSigned())
-      ctx.gap(at, "signed or unsupported aggregate");
+    if(c.isUnpackedUnion() || (u && (u->isTagged || u->isSoft)))
+      ctx.gap(at, "unsupported aggregate");
     struct_union_typet::componentst fields;
     for(const auto &field : c.as<Scope>().membersOfType<FieldSymbol>())
     {
@@ -104,6 +104,11 @@ typet type_lowerert::type(
       c.isStruct() ? ID_struct : ID_union, std::move(fields)};
     if(c.isIntegral())
       result.set(ID_packed, true);
+    if(c.isSigned())
+    {
+      ctx.recovery.widen(at, "signed packed aggregate");
+      result.set(ID_signed, true);
+    }
     return storage ? make_two_valued(std::move(result)) : typet{result};
   }
   const auto *packed = c.as_if<PackedArrayType>();
@@ -492,12 +497,14 @@ std::optional<typet> type_lowerert::declaration_type(
   }
   if(const auto *record = written->as_if<syntax::StructUnionTypeSyntax>())
   {
-    if(record->taggedOrSoft || record->signing || !record->dimensions.empty())
+    if(record->taggedOrSoft || !record->dimensions.empty())
       ctx.gap(record->sourceRange().start(), "aggregate declaration");
     typet result{
       record->kind == syntax::SyntaxKind::StructType ? ID_struct : ID_union};
     if(record->packed)
       result.set(ID_packed, true);
+    if(record->signing.kind == parsing::TokenKind::SignedKeyword)
+      result.set(ID_signed, true);
     auto &fields = result.add(ID_declaration_list).get_sub();
     for(const auto *group : record->members)
     {

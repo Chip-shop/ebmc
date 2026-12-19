@@ -150,7 +150,8 @@ static typet integral_type(const typet &type)
      type.get_bool(ID_packed)))
   {
     const auto width = numeric_cast_v<std::size_t>(verilog_bits(type));
-    if(packed_base(type).id() == ID_signedbv)
+    const auto &base = packed_base(type);
+    if(base.id() == ID_signedbv || base.get_bool(ID_signed))
       return signedbv_typet{width};
     return unsignedbv_typet{width};
   }
@@ -187,6 +188,7 @@ bool expr_lowerert::same_layout(const typet &lhs, const typet &rhs)
     const auto &b = to_struct_union_type(rhs).components();
     if(
       lhs.get_bool(ID_packed) != rhs.get_bool(ID_packed) ||
+      lhs.get_bool(ID_signed) != rhs.get_bool(ID_signed) ||
       a.size() != b.size())
       return false;
     for(size_t i = 0; i < a.size(); ++i)
@@ -908,9 +910,10 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     if(
       c->conversionKind == ConversionKind::Propagated &&
       c->type->getBitWidth() > verilog_bits(value.type()) &&
-      (packed_base(value.type()).id() == ID_signedbv ||
+      (integral_type(value.type()).id() == ID_signedbv ||
        value.type().id() == ID_verilog_signedbv) &&
-      (packed_base(t).id() == ID_unsignedbv || t.id() == ID_verilog_unsignedbv))
+      (integral_type(t).id() == ID_unsignedbv ||
+       t.id() == ID_verilog_unsignedbv))
     {
       // A propagated unsigned context zero-extends a signed arm, whereas
       // a direct assignment extends according to the RHS signedness.
@@ -1001,6 +1004,15 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   if(const auto *b = e.as_if<BinaryExpression>())
   {
     using B = BinaryOperator;
+    if(b->left().type->isTypeRefType() && b->right().type->isTypeRefType())
+    {
+      // Type matching is an elaboration-time operation, including the
+      // nominal identity of enum types. Never compare the storage types.
+      ctx.recovery.widen(at, "type comparison");
+      if(auto match = integer_constant(e))
+        return from_integer(*match, t);
+      ctx.gap(at, "nonconstant type comparison");
+    }
     if(b->op == B::WildcardEquality || b->op == B::WildcardInequality)
     {
       const auto *pattern = &b->right();
@@ -1300,7 +1312,12 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     if(is_four_valued(src))
       ctx.gap(at, "four-state bit select");
     if(src.type().id() == ID_struct || src.type().id() == ID_union)
-      ctx.gap(at, "direct aggregate bit select");
+    {
+      if(as_lvalue || !src.type().get_bool(ID_packed))
+        ctx.gap(at, "direct aggregate bit select");
+      ctx.recovery.widen(at, "packed record select");
+      src = integral_operand(src);
+    }
     const auto index = integer_constant(s->selector());
     auto selector = expression(s->selector());
     if(is_four_valued(selector))
@@ -1366,7 +1383,12 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     if(is_four_valued(src))
       ctx.gap(at, "four-state part select");
     if(src.type().id() == ID_struct || src.type().id() == ID_union)
-      ctx.gap(at, "direct aggregate part select");
+    {
+      if(as_lvalue || !src.type().get_bool(ID_packed))
+        ctx.gap(at, "direct aggregate part select");
+      ctx.recovery.widen(at, "packed record select");
+      src = integral_operand(src);
+    }
     auto right = part_select_bound(s->right());
     if(src.type().id() == ID_array)
     {

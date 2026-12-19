@@ -3746,8 +3746,31 @@ endmodule
     CHECK(out.str().find("using --frontend ebmc") != std::string::npos);
   }
 
-  // Kept gaps: forward typedef, typedef type(expr), non-ANSI port with
-  // aggregate-containing alias, and function-local typedef.
+  // Both aliases must denote the completed record, including when the
+  // referenced variable precedes the full definition.
+  {
+    temporary_filet fixture{"typedef-completion", ".sv"};
+    const auto path = fixture();
+    std::ofstream(path) << R"(
+module main;
+  typedef struct s_t;
+  s_t v;
+  typedef struct packed signed { logic [7:0] x; } s_t;
+  typedef type(v) t_t;
+endmodule
+)";
+    const char *argv[] = {"ebmc", "--frontend", "slang-strict", path.c_str()};
+    cmdlinet cmd;
+    REQUIRE_FALSE(cmd.parse(4, argv, "(frontend):"));
+    null_message_handlert quiet;
+    const auto model = slang_elaborate(cmd, quiet);
+    REQUIRE(model.has_value());
+    const auto &symbols = model->symbol_table;
+    const auto &record = symbols.lookup_ref("Verilog::$root.main.s_t").type;
+    CHECK(record.get_bool(ID_signed));
+    CHECK(symbols.lookup_ref("Verilog::$root.main.t_t").type == record);
+  }
+
   const auto require_strict_gap =
     [](const std::string &sv, const std::string &reason)
   {
@@ -3773,25 +3796,6 @@ endmodule
       CHECK(error.what().find(reason) != std::string::npos);
     }
   };
-  require_strict_gap(
-    R"(
-module main(input bit clk, a);
-  typedef struct s_t;
-  typedef struct packed { logic x; } s_t;
-  s_t v;
-  always @(posedge clk) v.x <= a;
-endmodule
-)",
-    "typedef");
-  require_strict_gap(
-    R"(
-module main(input bit clk, input logic [7:0] x);
-  typedef type(x) t_t;
-  t_t v;
-  always @(posedge clk) v <= x;
-endmodule
-)",
-    "typedef");
   require_strict_gap(
     R"(
 module child(p, o);
