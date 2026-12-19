@@ -4190,7 +4190,8 @@ void verilog_rtl_buildert::build_for(
   const std::size_t returns_before =
     frames.tf == nullptr ? 0 : frames.tf->return_states.size();
 
-  while(true)
+  const auto bound = statement.get_size_t(ID_C_bound);
+  for(std::size_t iteration = 0;; ++iteration)
   {
     loop_frame.continue_states.clear();
 
@@ -4199,7 +4200,12 @@ void verilog_rtl_buildert::build_for(
     if(is_dead(state))
       break;
 
-    auto guard = fold_and_simplify(substitute(statement.condition(), state));
+    // A post-test loop enters once without evaluating its guard. Continue
+    // still rejoins at the step, before the next guard evaluation.
+    auto guard =
+      iteration == 0 && statement.get_bool(ID_dowhile)
+        ? true_exprt{}
+        : fold_and_simplify(substitute(statement.condition(), state));
 
     if(guard.is_false())
       break;
@@ -4210,6 +4216,11 @@ void verilog_rtl_buildert::build_for(
         << "RTL construction failed to evaluate loop guard: `"
         << to_string(statement.condition()) << '\'';
     }
+
+    // A frontend-supplied bound limits work, never the modeled behavior.
+    if(bound && iteration >= bound)
+      throw errort().with_location(statement.source_location())
+        << "loop exceeds the unrolling limit of " << bound << " iterations";
 
     // execute the body
     build_statement(statement.body(), state, body_frames);

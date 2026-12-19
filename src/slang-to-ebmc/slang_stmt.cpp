@@ -1,3 +1,5 @@
+#include <util/arith_tools.h>
+
 #include <ebmc/ebmc_error.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
@@ -165,6 +167,110 @@ statement_lowerert::local_variable(const VariableSymbol &var, bool loop)
   return result;
 }
 
+static constexpr unsigned loop_limit = 4096;
+
+verilog_statementt statement_lowerert::loop_body(const Statement &body)
+{
+  const auto entry = procedure.unwritten_locals;
+  ++procedure.loop_depth;
+  auto result = statement(body);
+  --procedure.loop_depth;
+  procedure.unwritten_locals = entry;
+  return result;
+}
+
+verilog_statementt statement_lowerert::counted_loop(const Statement &s)
+{
+  const auto at = s.sourceRange.start();
+  ctx.recovery.widen(at, "statement " + std::string(toString(s.kind)));
+  const auto *repeat = s.as_if<RepeatLoopStatement>();
+  const auto *each = s.as_if<ForeachLoopStatement>();
+  verilog_fort result;
+  const signedbv_typet integer{32};
+  auto counter = current.named_symbol(
+    ctx, "$loop$" + std::to_string(ctx.symbols.symbols.size()), integer, at);
+  counter.is_lvalue = true;
+  const auto index = counter.symbol_expr();
+  ctx.add(std::move(counter));
+
+  uint64_t count = 1;
+  if(repeat)
+  {
+    const auto n = exprs.integer_constant(repeat->count);
+    if(!n || *n < 0 || *n > loop_limit || has_effect(repeat->count, false))
+      ctx.gap(at, "repeat count outside constant range 0..4096");
+    count = *n;
+  }
+  else
+  {
+    // Use one loop frame even for multiple dimensions: break exits the
+    // entire foreach. The rightmost non-skipped index changes fastest.
+    if(has_effect(each->arrayRef, false))
+      ctx.gap(at, "effectful foreach array");
+    for(auto it = each->loopDims.rbegin(); it != each->loopDims.rend(); ++it)
+    {
+      if(!it->range)
+        ctx.gap(at, "dynamic foreach dimension");
+      if(!it->loopVar)
+        continue;
+      const auto width = it->range->fullWidth();
+      if(width > loop_limit / count)
+        ctx.gap(at, "foreach exceeding 4096 iterations");
+      auto offset = mod_exprt{
+        div_exprt{index, from_integer(count, integer)},
+        from_integer(width, integer)};
+      procedure.iterators.emplace(
+        it->loopVar,
+        node(
+          it->range->isDescending() ? ID_minus : ID_plus,
+          integer,
+          {from_integer(it->range->left, integer), std::move(offset)}));
+      count *= width;
+    }
+  }
+
+  verilog_declaratort d;
+  d.id(ID_declarator);
+  d.identifier(index.identifier());
+  d.type() = integer;
+  d.value() = from_integer(0, integer);
+  auto &init = result.initialization().emplace_back(ID_decl);
+  auto &decl = to_verilog_decl(init);
+  decl.set_class(ID_var);
+  decl.type() = integer;
+  decl.declarators().push_back(std::move(d));
+  result.condition() =
+    binary_relation_exprt{index, ID_lt, from_integer(count, integer)};
+  result.inc_statement() = verilog_statementt{ID_preincrement, {index}};
+  result.body() = loop_body(repeat ? repeat->body : each->body);
+  if(each)
+    for(const auto &dim : each->loopDims)
+      procedure.iterators.erase(dim.loopVar);
+  result.add_source_location() = location(ctx.sources, at);
+  return result;
+}
+
+verilog_statementt statement_lowerert::while_loop(
+  const Statement &s,
+  const Expression &cond,
+  const Statement &body)
+{
+  const auto at = s.sourceRange.start();
+  ctx.recovery.widen(at, "statement " + std::string(toString(s.kind)));
+  if(has_effect(cond, false))
+    ctx.gap(at, "effectful while condition");
+  verilog_fort result;
+  result.set(ID_C_bound, loop_limit);
+  result.set(ID_dowhile, s.kind == StatementKind::DoWhileLoop);
+  result.condition() = boolean(exprs.expression(cond));
+  result.condition().add_source_location() =
+    location(ctx.sources, cond.sourceRange.start());
+  result.inc_statement().id(ID_skip);
+  result.body() = loop_body(body);
+  result.add_source_location() = location(ctx.sources, at);
+  return result;
+}
+
 verilog_statementt statement_lowerert::for_loop(const ForLoopStatement &loop)
 {
   const auto at = loop.sourceRange.start();
@@ -176,6 +282,7 @@ verilog_statementt statement_lowerert::for_loop(const ForLoopStatement &loop)
     ctx.gap(at, "for loop header");
   verilog_fort result;
   result.set(ID_block_id, id->second);
+  result.set(ID_C_bound, loop_limit);
   const auto length = current.names.prefix.size();
   if(!loop.loopVars.empty())
     current.names.prefix += id2string(id->second) + ".";
@@ -189,10 +296,7 @@ verilog_statementt statement_lowerert::for_loop(const ForLoopStatement &loop)
   const auto entry = procedure.unwritten_locals;
   result.inc_statement() = assignment(*loop.steps.front());
   procedure.unwritten_locals = entry;
-  ++procedure.loop_depth;
-  result.body() = statement(loop.body);
-  --procedure.loop_depth;
-  procedure.unwritten_locals = entry;
+  result.body() = loop_body(loop.body);
   result.add_source_location() = location(ctx.sources, at);
   current.names.prefix.resize(length);
   return result;
@@ -209,6 +313,12 @@ static bool open_assertion(const Statement &s)
   if(const auto *cond = s.as_if<ConditionalStatement>())
     return open_assertion(cond->ifFalse ? *cond->ifFalse : cond->ifTrue);
   if(const auto *loop = s.as_if<ForLoopStatement>())
+    return open_assertion(loop->body);
+  if(const auto *loop = s.as_if<RepeatLoopStatement>())
+    return open_assertion(loop->body);
+  if(const auto *loop = s.as_if<ForeachLoopStatement>())
+    return open_assertion(loop->body);
+  if(const auto *loop = s.as_if<WhileLoopStatement>())
     return open_assertion(loop->body);
   return s.as_if<ImmediateAssertionStatement>() ||
          s.as_if<ConcurrentAssertionStatement>();
@@ -256,6 +366,12 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
           }
         }
       }
+      if(
+        b->syntax &&
+        b->syntax->kind == syntax::SyntaxKind::ForeachLoopStatement &&
+        b->blockSymbol && b->blockSymbol->name.empty() &&
+        b->body.as_if<ForeachLoopStatement>())
+        return counted_loop(b->body);
       if(b->blockSymbol)
       {
         // Slang wraps a labeled if in a synthetic block. Native keeps
@@ -315,6 +431,12 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
   }
   if(const auto *loop = s.as_if<ForLoopStatement>())
     return for_loop(*loop);
+  if(s.as_if<RepeatLoopStatement>() || s.as_if<ForeachLoopStatement>())
+    return counted_loop(s);
+  if(const auto *loop = s.as_if<WhileLoopStatement>())
+    return while_loop(s, loop->cond, loop->body);
+  if(const auto *loop = s.as_if<DoWhileLoopStatement>())
+    return while_loop(s, loop->cond, loop->body);
   if(const auto *var = s.as_if<VariableDeclStatement>())
     return local_variable(var->symbol, false);
   if(
