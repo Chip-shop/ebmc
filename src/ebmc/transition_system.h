@@ -30,11 +30,10 @@ public:
   transt trans_expr; // transition system expression
 
   /// Native Verilog only: the input ports of module instances that a port
-  /// connection binds. Empty for other inputs, e.g., compiled objects.
+  /// connection binds. Empty for other inputs.
   std::set<irep_idt> verilog_bound_input_ports;
 
-  /// Built by the native Verilog front end from source (not from a
-  /// compiled object or another language)
+  /// Built by the native Verilog front end from source
   bool native_verilog = false;
 
   /// Built by the AIGER or BTOR2 front end: a bad-state property is violated

@@ -18,7 +18,6 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include "verilog_parse_tree.h"
 #include "verilog_undriven_report.h"
-#include "vv_object.h"
 
 #include <filesystem>
 #include <iosfwd>
@@ -82,7 +81,6 @@ public:
 
   // produce the transition system, and return it
   std::optional<transition_systemt> transition_system() override;
-  std::optional<transition_systemt> receive(vv_objectt);
 
   /// Build the transition system and report floating reads from the same RTL.
   std::optional<transition_systemt>
@@ -142,17 +140,12 @@ protected:
     symbol_tablet &&,
     bool undriven_const,
     const verilog_undriven_reportert &,
-    bool record_port_bindings = false,
-    const verilog_undriven_overridest & = {});
+    const verilog_undriven_overridest &);
 
   void create_reset_logic(const std::string &, transition_systemt &);
 
-  /// --cutpoint: cut the given nets. The signals of the effective reset
-  /// expression (if any) and the given identifiers are protected.
-  void apply_cutpoint_options(
-    transition_systemt &,
-    const std::optional<std::string> &reset,
-    const std::vector<irep_idt> &protected_identifiers);
+  /// Protect signals in the reset expression when cutting nets.
+  void apply_cutpoint_options(transition_systemt &);
 };
 
 #endif // EBMC_VERILOG_LANGUAGE_H

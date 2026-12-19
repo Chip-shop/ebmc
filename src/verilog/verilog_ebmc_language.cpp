@@ -19,7 +19,6 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <util/symbol.h>
 #include <util/unicode.h>
 
-#include "cutpoints.h"
 #include <ebmc/ebmc_error.h>
 #include <ebmc/show_modules.h>
 #include <ebmc/transition_system.h>
@@ -27,7 +26,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <trans-word-level/next_symbol.h>
 #include <trans-word-level/show_module_hierarchy.h>
 
-#include "clock_gate_contract.h"
+#include "cutpoints.h"
 #include "top_level_modules.h"
 #include "verilog_bind.h"
 #include "verilog_elaborate_compilation_unit.h"
@@ -345,7 +344,6 @@ transition_systemt verilog_ebmc_languaget::create_transition_system(
   symbol_tablet &&symbol_table,
   bool undriven_const,
   const verilog_undriven_reportert &report_undriven,
-  bool record_port_bindings,
   const verilog_undriven_overridest &overrides)
 {
   auto root_identifier = verilog_module_symbol(verilog_root_module_name());
@@ -372,10 +370,9 @@ transition_systemt verilog_ebmc_languaget::create_transition_system(
       message_handler,
       undriven_const,
       report_undriven,
-      record_port_bindings ? &transition_system.verilog_bound_input_ports
-                           : nullptr,
+      &transition_system.verilog_bound_input_ports,
       overrides);
-    transition_system.native_verilog = record_port_bindings;
+    transition_system.native_verilog = true;
   }
   catch(ebmc_errort &)
   {
@@ -661,28 +658,17 @@ void verilog_ebmc_languaget::create_reset_logic(
 }
 
 void verilog_ebmc_languaget::apply_cutpoint_options(
-  transition_systemt &transition_system,
-  const std::optional<std::string> &reset,
-  const std::vector<irep_idt> &protected_identifiers)
+  transition_systemt &transition_system)
 {
-  // The transition system has no notion of a clock. Only the signals
-  // of the reset expression and the given ones are known, and are
-  // protected.
   std::vector<std::string> protected_names;
-  for(auto &identifier : protected_identifiers)
-  {
-    const symbolt *symbol;
-    if(!namespacet{transition_system.symbol_table}.lookup(identifier, symbol))
-      protected_names.push_back(id2string(symbol->display_name()));
-  }
-  if(reset.has_value())
+  if(cmdline.isset("reset"))
   {
     auto language = get_language_from_mode(transition_system.main_symbol->mode);
     exprt reset_expr;
     const namespacet ns{transition_system.symbol_table};
     null_message_handlert null_handler;
     if(!language->to_expr(
-         *reset,
+         cmdline.get_value("reset"),
          id2string(transition_system.main_symbol->module),
          reset_expr,
          ns,
@@ -900,7 +886,6 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
     std::move(symbol_table),
     cmdline.get_value("undriven") == "const",
     report_undriven,
-    true,
     overrides);
 
   if(typed && typed->clock_gate)
@@ -908,11 +893,7 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
 
   // --cutpoint given? Cut before the reset logic.
   if(cmdline.isset("cutpoint"))
-    apply_cutpoint_options(
-      transition_system,
-      cmdline.isset("reset") ? std::optional{cmdline.get_value("reset")}
-                             : std::nullopt,
-      {});
+    apply_cutpoint_options(transition_system);
 
   // --reset given?
   if(cmdline.isset("reset"))
@@ -920,20 +901,6 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
 
   // done with the transition system
   return transition_system;
-}
-
-void ebmc::apply_clock_gate_contract(
-  const vv_objectt &object,
-  transition_systemt &system,
-  bool start_reset)
-{
-  if(!object.has_clock_gate())
-    return;
-
-  const auto &gate = object.metadata.find("clock_gate_contract");
-  clock_gate_environmentt{
-    gate.get("ENV1"), gate.get("ENV2"), gate.get("ENV2_due"), start_reset}
-    .apply(system);
 }
 
 void clock_gate_environmentt::apply(transition_systemt &system) const
@@ -949,74 +916,4 @@ void clock_gate_environmentt::apply(transition_systemt &system) const
     implies_exprt{signal(due), reset}};
   if(start_reset)
     system.trans_expr.init() = and_exprt{system.trans_expr.init(), reset};
-}
-
-std::optional<transition_systemt>
-verilog_ebmc_languaget::receive(vv_objectt object)
-{
-  object.validate(true);
-  if(object.has_clock_gate())
-  {
-    if(cmdline.isset('p'))
-      throw ebmc_errort{}
-        << "select a compiled property for a clock gate contract";
-    messaget{message_handler}.status()
-      << object.clock_gate_description() << messaget::eom;
-  }
-  const auto top = object.metadata.get("top");
-  const auto undriven = object.metadata.get("undriven");
-  if(cmdline.isset("top") && cmdline.get_value("top") != id2string(top))
-    throw ebmc_errort{} << "goto-vv top does not match --top";
-  if(
-    cmdline.isset("reset") ||
-    (cmdline.isset("undriven") &&
-     cmdline.get_value("undriven") != id2string(undriven)))
-    throw ebmc_errort{}
-      << "goto-vv reset and floating policy must match the constrained object";
-  create_root_module({top}, object.symbols);
-
-  if(cmdline.isset("show-symbol-table"))
-  {
-    std::cout << object.symbols;
-    return {};
-  }
-
-  if(cmdline.isset("undriven-report"))
-  {
-    report_undriven_nets(
-      object.symbols, verilog_standardt::SV2023, message_handler);
-    return {};
-  }
-
-  auto result = create_transition_system(
-    verilog_standardt::SV2023,
-    std::move(object.symbols),
-    undriven == "const",
-    {});
-  const auto reset = object.metadata.get("reset");
-  const std::optional<std::string> reset_expression =
-    reset.empty()
-      ? std::nullopt
-      : std::optional{
-          (object.metadata.get("reset_polarity") == "low" ? "!" : "") +
-          id2string(reset)};
-  // Cut before the reset is added; the object's reset is protected.
-  // A clock gate contract adds state and wires to the design (e.g. the
-  // ENV2 history, the synchronizer shift, effective enables and
-  // reset-masked storage) that a compiled object does not mark as
-  // generated. Cutting one of them would change the contract, so cuts
-  // are refused for such objects.
-  if(cmdline.isset("cutpoint"))
-  {
-    if(object.has_clock_gate())
-      throw ebmc_errort{}.with_exit_code(2)
-        << "--cutpoint is not supported for a goto-vv object with a clock "
-           "gate contract";
-    apply_cutpoint_options(result, reset_expression, {});
-  }
-  ebmc::apply_clock_gate_contract(
-    object, result, object.metadata.get_bool("clock_gate_start_reset"));
-  if(reset_expression.has_value())
-    create_reset_logic(*reset_expression, result);
-  return result;
 }

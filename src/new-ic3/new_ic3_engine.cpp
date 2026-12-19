@@ -57,8 +57,8 @@ static bool new_ic3_supports_property(const exprt &expr)
 /// port connection `port == actual' the native Verilog front end recorded
 /// (transition_systemt::verilog_bound_input_ports). In the flattened design
 /// such a port is a wire, and its binding may be a definition. Top-level
-/// inputs, inout and ref ports, unconnected ports, nets freed by
-/// --cutpoint and compiled objects keep their existing treatment.
+/// inputs, inout and ref ports, unconnected ports and nets freed by
+/// --cutpoint keep their existing treatment.
 static bool is_bound_child_input(
   const transition_systemt &transition_system,
   const symbolt &symbol)

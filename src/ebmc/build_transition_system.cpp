@@ -87,25 +87,12 @@ std::optional<transition_systemt> ebmc_languagest::transition_system()
   }
 #endif
 
-  if(ext_used("vv"))
-  {
-    if(cmdline.args.size()!=1) throw ebmc_errort{} << "expected a single goto-vv object";
-    try
-    {
-      return verilog_ebmc_languaget{cmdline,message_handler}.receive(vv_objectt::read(cmdline.args.front()));
-    }
-    catch(const std::runtime_error &error)
-    {
-      throw ebmc_errort{} << error.what();
-    }
-  }
-
   bool have_smv = ext_used("smv");
 
   // Cutpoints are implemented for Verilog models only.
   if(cmdline.isset("cutpoint") && !ext_used("v") && !ext_used("sv"))
     throw ebmc_errort{}.with_exit_code(2)
-      << "--cutpoint requires a Verilog or goto-vv model";
+      << "--cutpoint requires a Verilog model";
   bool have_verilog = ext_used("v") || ext_used("sv");
 
 #ifndef _MSC_VER

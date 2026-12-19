@@ -232,8 +232,8 @@ static exprt part_select_extract(
     src = concatenation_exprt(padding, std::move(src), new_type);
   }
 
-  // A Boolean result is a predicate, including a one-bit packed member
-  // read through goto-vv. extractbits is only defined for bitvector results.
+  // A Boolean result is a predicate, including a one-bit packed member.
+  // extractbits is only defined for bitvector results.
   if(type.id() == ID_bool)
   {
     if(src.type().id() == ID_bool)

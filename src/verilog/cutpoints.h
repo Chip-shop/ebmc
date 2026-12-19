@@ -71,10 +71,8 @@ public:
 
 /// Cuts the nets that the patterns match, in place.
 /// Call it after the transition system is built from the elaboration and
-/// before reset logic and properties are added. Do not call it for a
-/// system built from a goto-vv object with a clock gate contract: the
-/// contract's generated state is not marked in the symbol table, and a
-/// cut could change the contract. The CLI refuses that case.
+/// before reset logic and properties are added. A clock gate contract
+/// precludes cuts because they could change its generated state.
 /// A pattern matches canonical names. Unless its first component is
 /// literally the name of a top-level module, that name and a dot are
 /// prepended, so "*.q" means the q of each child scope of the top. '*'

@@ -46,10 +46,6 @@ $(patsubst %, %_clean, $(DIRS)):
 cprover_clean:
 	$(MAKE) $(MAKEARGS) -C $(CPROVER_DIR) clean
 
-.PHONY: goto-vv
-goto-vv: verilog.dir cprover.dir
-	$(MAKE) -C goto-vv $(SLANG_SOURCE_ARG)
-
 ifeq ($(SLANG),1)
 SLANG_SOURCE_ARG = $(if $(SLANG_SOURCE),SLANG_SOURCE="$(abspath $(SLANG_SOURCE))")
 .PHONY: slang-ebmc.dir

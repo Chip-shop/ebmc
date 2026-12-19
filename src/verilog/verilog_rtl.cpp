@@ -322,8 +322,7 @@ protected:
   void build_check(
     const verilog_assert_assume_cover_statementt &,
     const irep_idt &label,
-    statet &,
-    bool already_evaluated = false);
+    statet &);
 
   /// assign the given (already substituted) rhs to the given lvalue
   void assign_to(
@@ -356,9 +355,7 @@ protected:
     for(auto &prefix : cycle_local_prefixes)
       if(identifier.starts_with(prefix))
         return true;
-    const symbolt *symbol;
-    return !ns.lookup(identifier, symbol) &&
-           symbol->type.get_bool("#vv_cycle_local");
+    return false;
   }
 
   /// the property kind of the given assert, assume or cover
@@ -4032,25 +4029,15 @@ void verilog_rtl_buildert::build_case(
 
   // We convert the case statement into an if-then-else chain,
   // and any 'default' becomes the final 'else'.
-  std::optional<verilog_statementt> default_case;
+  std::optional<verilog_statementt> chain;
 
   for(std::size_t i = 1; i < statement.operands().size(); i++)
   {
     auto &case_item = to_verilog_case_item(statement.operands()[i]);
 
     if(case_item.is_default())
-      default_case = case_item.case_statement();
+      chain = case_item.case_statement();
   }
-
-  const auto &overlap =
-    statement.find(verilog_case_statement_baset::overlap_check);
-  const auto &coverage =
-    statement.find(verilog_case_statement_baset::coverage_check);
-  const bool checked = !overlap.is_nil() || !coverage.is_nil();
-  std::vector<std::pair<exprt, const verilog_statementt *>> matches;
-  std::optional<verilog_statementt> chain;
-  if(!checked)
-    chain = std::move(default_case);
 
   // Iterate over the case items in reverse to build the chain
   // inside out.
@@ -4064,11 +4051,6 @@ void verilog_rtl_buildert::build_case(
     auto cond =
       case_values(statement.id(), case_item.case_value(), case_operand, state);
 
-    if(checked)
-    {
-      matches.emplace_back(std::move(cond), &case_item.case_statement());
-      continue;
-    }
     if(chain.has_value())
     {
       chain = verilog_ift{
@@ -4078,58 +4060,8 @@ void verilog_rtl_buildert::build_case(
       chain = verilog_ift{std::move(cond), case_item.case_statement()};
   }
 
-  if(!checked)
-  {
-    if(chain.has_value())
-      build_statement(*chain, state, frames);
-    return;
-  }
-
-  // Finish evaluating the normal branch predicates at the case entry, in
-  // source order as for the if chain above. Use the same predicate for the
-  // branch and the qualifier checks, even if a branch subsequently writes
-  // the selector or a value read by an item label.
-  exprt seen = false_exprt{};
-  exprt::operandst conflicts;
-  for(auto it = matches.rbegin(); it != matches.rend(); ++it)
-  {
-    auto &matched = it->first;
-    matched = typecast_exprt::conditional_cast(
-      substitute(std::move(matched), state), bool_typet{});
-    if(!overlap.is_nil())
-      conflicts.push_back(and_exprt{seen, matched});
-    seen = or_exprt{std::move(seen), matched};
-  }
-
-  const auto assert_case = [&](const irept &check, exprt condition)
-  {
-    auto assertion = to_verilog_assert_assume_cover_statement(
-      static_cast<const verilog_statementt &>(check));
-    assertion.condition() = std::move(condition);
-    build_check(assertion, irep_idt{}, state, true);
-  };
-  if(!overlap.is_nil())
-    assert_case(overlap, not_exprt{disjunction(std::move(conflicts))});
-  if(!coverage.is_nil())
-    assert_case(coverage, std::move(seen));
-
-  auto dispatch = [&](auto &&self, std::size_t count, statet &branch) -> void
-  {
-    if(count == 0)
-    {
-      if(default_case)
-        build_statement(*default_case, branch, frames);
-      return;
-    }
-    const auto &[condition, body] = matches[count - 1];
-    const verilog_statementt &case_body = *body; // C++17: no captured bindings
-    build_branches(
-      condition,
-      branch,
-      [&](statet &taken) { build_statement(case_body, taken, frames); },
-      [&](statet &missed) { self(self, count - 1, missed); });
-  };
-  dispatch(dispatch, matches.size(), state);
+  if(chain.has_value())
+    build_statement(*chain, state, frames);
 }
 
 /*******************************************************************\
@@ -4443,14 +4375,12 @@ Function: verilog_rtl_buildert::build_check
 void verilog_rtl_buildert::build_check(
   const verilog_assert_assume_cover_statementt &statement,
   const irep_idt &label,
-  statet &state,
-  bool already_evaluated)
+  statet &state)
 {
   auto kind_opt = property_kind(statement.id());
   CHECK_RETURN(kind_opt.has_value());
 
-  auto condition = already_evaluated ? statement.condition()
-                                     : substitute(statement.condition(), state);
+  auto condition = substitute(statement.condition(), state);
 
   // A 'default disable iff (expr)' (1800-2017 16.15) applies to all
   // concurrent assertions in the module, including procedural concurrent

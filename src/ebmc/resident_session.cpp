@@ -410,7 +410,7 @@ try
     {
       const auto dot = file.rfind('.');
       const auto ext = dot == std::string::npos ? "" : file.substr(dot);
-      if(ext == ".vv" || (!file.empty() && file[0] == '+'))
+      if(!file.empty() && file[0] == '+')
         return bad_request("unsupported input " + file);
       all_verilog = all_verilog && (ext == ".v" || ext == ".sv");
     }
