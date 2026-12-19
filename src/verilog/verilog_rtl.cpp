@@ -147,13 +147,12 @@ protected:
     /// these are substituted into subsequent right-hand sides
     value_mapt blocking_values;
 
-    /// the slices that have been written by a nonblocking assignment.
-    /// A nonblocking assignment is scheduled in the NBA region, which
-    /// follows the active region in which blocking assignments execute
-    /// (1800-2017 4.9.3). Hence a nonblocking write is never overwritten
-    /// by a blocking write to the same bits that occurs later in program
-    /// order; the nonblocking value wins in the committed next state.
-    value_mapt nonblocking_values;
+    // Branches of a process append to the same queue in execution order.
+    struct scheduledt
+    {
+      exprt lhs, rhs, guard;
+    };
+    std::vector<scheduledt> *scheduled = nullptr;
 
     /// the path condition; 'false' is pushed by break, continue
     /// and return statements to mark the rest of the path dead
@@ -302,6 +301,8 @@ protected:
   };
 
   // statements
+  void build_process(const verilog_statementt &, statet &);
+  void capture_indices(exprt &, statet &);
   void build_statement(const verilog_statementt &, statet &, const framest &);
   void build_assign(const verilog_assignt &, statet &, bool blocking);
   void build_compound_assign(const verilog_assignt &, statet &, irep_idt op_id);
@@ -334,17 +335,12 @@ protected:
 
   /// record the assignment of the given value to the given slice
   /// of the given symbol, maintaining the invariants of the state.
-  /// \p direct_slice indicates that \p slice is the genuine target of
-  /// the assignment (as opposed to a whole-symbol rewrite synthesized
-  /// for a non-constant index); the NBA scheduling of nonblocking
-  /// assignments is only honoured for such direct assignments.
   void record_assignment(
     const symbol_exprt &,
     const verilog_rtl_slicet &,
     exprt value,
     statet &,
-    bool blocking,
-    bool direct_slice);
+    bool blocking);
 
   /// prefixes of identifiers that are local to a function or task;
   /// these are not part of the RTL representation
@@ -506,14 +502,12 @@ protected:
   /// is any part of the given fragment assigned in the given map?
   static bool covers(const statet::slice_valuest &, const verilog_rtl_slicet &);
 
-  /// merge the values assigned in the two branches; with \p bind,
-  /// large merged values are bound to auxiliary wires
+  /// merge the values assigned in the two branches
   void merge_maps(
     const exprt &cond,
     const statet::value_mapt &then_map,
     const statet::value_mapt &else_map,
-    statet::value_mapt &dest_map,
-    bool bind);
+    statet::value_mapt &dest_map);
 
   /// merge the slice values assigned to one identifier
   /// in the two branches
@@ -522,8 +516,7 @@ protected:
     const statet::slice_valuest &then_map,
     const statet::slice_valuest &else_map,
     const symbol_exprt &,
-    statet::slice_valuest &dest_map,
-    bool bind);
+    statet::slice_valuest &dest_map);
 
   /// Decompose an lvalue into its base symbol and the slice selected.
   /// Returns {} if the lvalue does not correspond to a constant slice.
@@ -647,7 +640,7 @@ protected:
   /// expanded, and restored afterwards.
   struct saved_bindingst
   {
-    statet::value_mapt values, blocking_values, nonblocking_values;
+    statet::value_mapt values, blocking_values;
   };
 
   /// save the bindings of the symbols with the given prefix
@@ -2506,7 +2499,6 @@ verilog_rtl_buildert::saved_bindingst verilog_rtl_buildert::save_bindings(
 
   save(state.values, saved.values);
   save(state.blocking_values, saved.blocking_values);
-  save(state.nonblocking_values, saved.nonblocking_values);
 
   return saved;
 }
@@ -2546,7 +2538,6 @@ void verilog_rtl_buildert::restore_bindings(
 
   restore(state.values, saved.values);
   restore(state.blocking_values, saved.blocking_values);
-  restore(state.nonblocking_values, saved.nonblocking_values);
 }
 
 /*******************************************************************\
@@ -2931,7 +2922,54 @@ void verilog_rtl_buildert::build_assign(
   if(rhs_simplified.is_constant() && !has_unknown_literal(rhs))
     rhs = rhs_simplified;
 
-  assign_to(assign.lhs(), std::move(rhs), state, blocking);
+  if(blocking || !state.scheduled)
+    assign_to(assign.lhs(), std::move(rhs), state, blocking);
+  else if(!is_dead(state))
+  {
+    auto lhs = assign.lhs();
+    capture_indices(lhs, state);
+    state.scheduled->push_back(
+      {std::move(lhs), std::move(rhs), conjunction(state.guard)});
+  }
+}
+
+// The target indices, like the RHS, are evaluated in the active region.
+// Leave the base untouched so the update can use the final blocking value.
+void verilog_rtl_buildert::capture_indices(exprt &lhs, statet &state)
+{
+  if(lhs.id() == ID_concatenation)
+  {
+    for(auto &op : lhs.operands())
+      capture_indices(op, state);
+  }
+  else if(!lhs.operands().empty())
+  {
+    capture_indices(lhs.operands().front(), state);
+    for(std::size_t i = 1; i < lhs.operands().size(); ++i)
+      lhs.operands()[i] = substitute(lhs.operands()[i], state);
+  }
+}
+
+void verilog_rtl_buildert::build_process(
+  const verilog_statementt &body,
+  statet &state)
+{
+  std::vector<statet::scheduledt> scheduled;
+  state.scheduled = &scheduled;
+  build_statement(body, state, framest{});
+  state.scheduled = nullptr;
+
+  // NBA updates follow all blocking writes (1800-2017 4.9.4). Use a
+  // fresh substitution map so captured indices are not evaluated again
+  // against later blocking assignments.
+  statet nba;
+  nba.values = state.blocking_values;
+  for(auto &write : scheduled)
+  {
+    nba.guard = {write.guard};
+    assign_to(write.lhs, std::move(write.rhs), nba, false);
+  }
+  state.values = std::move(nba.values);
 }
 
 /*******************************************************************\
@@ -3038,8 +3076,7 @@ void verilog_rtl_buildert::assign_to(
       slice = clipped;
     }
 
-    record_assignment(
-      lhs_opt->symbol, slice, std::move(rhs), state, blocking, true);
+    record_assignment(lhs_opt->symbol, slice, std::move(rhs), state, blocking);
   }
   else
   {
@@ -3070,8 +3107,7 @@ void verilog_rtl_buildert::assign_to(
       whole_slice(lowered.symbol),
       std::move(lowered.value),
       state,
-      blocking,
-      false);
+      blocking);
   }
 }
 
@@ -3092,95 +3128,29 @@ void verilog_rtl_buildert::record_assignment(
   const verilog_rtl_slicet &slice,
   exprt value,
   statet &state,
-  bool blocking,
-  bool direct_slice)
+  bool blocking)
 {
-  auto &identifier = symbol.get_identifier();
-
+  const auto &identifier = symbol.get_identifier();
   value = bind_value(std::move(value), identifier);
-
   if(blocking)
   {
-    // A blocking assignment that directly targets a slice contributes
-    // to the committed next state only on the bits that are not (later)
-    // overwritten by a nonblocking assignment: nonblocking assignments
-    // are scheduled in the NBA region, which follows the active region
-    // in which blocking assignments execute (1800-2017 4.9.3). The
-    // value is still visible to subsequent right-hand sides via
-    // blocking_values.
-    //
-    // This NBA scheduling is only honoured for direct assignments. A
-    // whole-symbol rewrite synthesized for a non-constant index carries
-    // the old value on the bits it does not genuinely assign, so it
-    // must not mask the nonblocking-scheduled bits.
-    auto nb_it = state.nonblocking_values.find(identifier);
+    write_slice(state.blocking_values[identifier], slice, value);
+    if(state.scheduled)
+      return; // build_process starts the NBA region with these values
+  }
 
-    if(!direct_slice || nb_it == state.nonblocking_values.end())
-    {
-      write_slice(state.values[identifier], slice, value);
-    }
-    else
-    {
-      // Write only the fragments of slice that are not covered by any
-      // nonblocking assignment.
-      mp_integer pos = slice.lower;
+  auto &values = state.values[identifier];
 
-      while(pos <= slice.higher)
-      {
-        // find the next bit, at or above pos, covered by a nonblocking
-        // assignment within slice
-        mp_integer next_covered = slice.higher + 1;
-
-        for(auto &nb_entry : nb_it->second)
-        {
-          auto &nb_slice = nb_entry.first;
-          if(nb_slice.higher >= pos && nb_slice.lower <= slice.higher)
-          {
-            if(nb_slice.lower <= pos)
-            {
-              // pos itself is covered; skip past this slice
-              pos = nb_slice.higher + 1;
-              break;
-            }
-            else if(nb_slice.lower < next_covered)
-            {
-              next_covered = nb_slice.lower;
-            }
-          }
-        }
-
-        if(pos > slice.higher)
-          break;
-
-        if(next_covered > pos)
-        {
-          // [pos, next_covered - 1] is a free fragment
-          verilog_rtl_slicet fragment{pos, next_covered - 1};
-          write_slice(
-            state.values[identifier],
-            fragment,
-            extract_range(value, slice, fragment));
-          pos = next_covered;
-        }
-      }
-    }
-
-    write_slice(state.blocking_values[identifier], slice, std::move(value));
+  if(!blocking && !state.guard.empty() && !state.guard.front().is_true())
+  {
+    auto updated = values;
+    write_slice(updated, slice, std::move(value));
+    statet::slice_valuest merged;
+    merge_slices(state.guard.front(), updated, values, symbol, merged);
+    values = std::move(merged);
   }
   else
-  {
-    // A nonblocking assignment wins in the committed next state. Only
-    // direct nonblocking assignments are tracked as NBA-scheduled, so
-    // that they take precedence over a later direct blocking write to
-    // the same bits.
-    write_slice(state.values[identifier], slice, value);
-
-    if(direct_slice)
-    {
-      write_slice(
-        state.nonblocking_values[identifier], slice, std::move(value));
-    }
-  }
+    write_slice(values, slice, std::move(value));
 }
 
 /*******************************************************************\
@@ -3249,8 +3219,7 @@ void verilog_rtl_buildert::merge_slices(
   const statet::slice_valuest &then_map,
   const statet::slice_valuest &else_map,
   const symbol_exprt &symbol_expr,
-  statet::slice_valuest &dest_map,
-  bool bind)
+  statet::slice_valuest &dest_map)
 {
   std::set<mp_integer> cut_points;
 
@@ -3308,8 +3277,7 @@ void verilog_rtl_buildert::merge_slices(
       // c ? (a WITH [i:=v1]) : (a WITH [i:=v2])  is  a WITH [i:=(c ? v1 : v2)]
       exprt element =
         if_exprt{cond, then_update->new_value(), else_update->new_value()};
-      if(bind)
-        element = bind_value(std::move(element), symbol_expr.get_identifier());
+      element = bind_value(std::move(element), symbol_expr.get_identifier());
       merged = with_exprt{then_update->old(), then_update->where(), element};
     }
     else if(then_update && then_update->old() == else_value)
@@ -3319,8 +3287,7 @@ void verilog_rtl_buildert::merge_slices(
       const auto &index = then_update->where();
       exprt element = if_exprt{
         cond, then_update->new_value(), array_element(else_value, index)};
-      if(bind)
-        element = bind_value(std::move(element), symbol_expr.get_identifier());
+      element = bind_value(std::move(element), symbol_expr.get_identifier());
       merged = update_array_element(else_value, index, std::move(element));
     }
     else if(else_update && else_update->old() == then_value)
@@ -3328,8 +3295,7 @@ void verilog_rtl_buildert::merge_slices(
       const auto &index = else_update->where();
       exprt element = if_exprt{
         cond, array_element(then_value, index), else_update->new_value()};
-      if(bind)
-        element = bind_value(std::move(element), symbol_expr.get_identifier());
+      element = bind_value(std::move(element), symbol_expr.get_identifier());
       merged = update_array_element(then_value, index, std::move(element));
     }
     else
@@ -3339,8 +3305,7 @@ void verilog_rtl_buildert::merge_slices(
         then_value,
         typecast_exprt::conditional_cast(else_value, then_value.type())};
 
-      if(bind)
-        merged = bind_value(std::move(merged), symbol_expr.get_identifier());
+      merged = bind_value(std::move(merged), symbol_expr.get_identifier());
     }
 
     write_slice(dest_map, fragment, std::move(merged));
@@ -3363,8 +3328,7 @@ void verilog_rtl_buildert::merge_maps(
   const exprt &cond,
   const statet::value_mapt &then_map,
   const statet::value_mapt &else_map,
-  statet::value_mapt &dest_map,
-  bool bind)
+  statet::value_mapt &dest_map)
 {
   std::set<irep_idt> identifiers;
 
@@ -3386,8 +3350,7 @@ void verilog_rtl_buildert::merge_maps(
       slice_values_of(then_map, identifier),
       slice_values_of(else_map, identifier),
       symbol_expr,
-      dest_map[identifier],
-      bind);
+      dest_map[identifier]);
   }
 }
 
@@ -3409,26 +3372,13 @@ void verilog_rtl_buildert::merge(
   const statet &else_state,
   statet &dest)
 {
-  merge_maps(cond, then_state.values, else_state.values, dest.values, true);
+  merge_maps(cond, then_state.values, else_state.values, dest.values);
 
   merge_maps(
     cond,
     then_state.blocking_values,
     else_state.blocking_values,
-    dest.blocking_values,
-    true);
-
-  // The nonblocking_values map is only used to detect which bits have
-  // been written by a nonblocking assignment, so that a subsequent
-  // blocking write does not overwrite them in the committed next state.
-  // A bit written in either branch is conservatively considered written.
-  // Its values are not used, hence they are not bound to wires.
-  merge_maps(
-    cond,
-    then_state.nonblocking_values,
-    else_state.nonblocking_values,
-    dest.nonblocking_values,
-    false);
+    dest.blocking_values);
 }
 
 /*******************************************************************\
@@ -3622,13 +3572,11 @@ void verilog_rtl_buildert::build_branches(
   {
     state.values = std::move(else_state.values);
     state.blocking_values = std::move(else_state.blocking_values);
-    state.nonblocking_values = std::move(else_state.nonblocking_values);
   }
   else if(else_dead && !then_dead)
   {
     state.values = std::move(then_state.values);
     state.blocking_values = std::move(then_state.blocking_values);
-    state.nonblocking_values = std::move(then_state.nonblocking_values);
   }
   else
     merge(cond, then_state, else_state, state);
@@ -5291,7 +5239,7 @@ void verilog_rtl_buildert::build_always(const verilog_always_baset &always)
   // values are post-processed (initial values, net drivers).
   bind_values = true;
 
-  build_statement(*body, state, framest{});
+  build_process(*body, state);
 
   bind_values = false;
   property_context = old_context;
@@ -7011,7 +6959,7 @@ void verilog_rtl_buildert::build_initial(const verilog_initialt &module_item)
   property_context = verilog_rtl_propertyt::contextt::INITIAL;
 
   statet state;
-  build_statement(module_item.statement(), state, framest{});
+  build_process(module_item.statement(), state);
 
   property_context = old_context;
 
