@@ -68,7 +68,9 @@ private:
     const syntax::SyntaxNode *,
     exprt,
     SourceLocation) const;
-  void check_sequence(const exprt &, SourceLocation) const;
+  void
+  check_sequence(const exprt &, SourceLocation, bool trigger = false) const;
+  exprt triggered(const CallExpression &, AssertionKind) const;
   exprt
   assertion_expr(const AssertionExpr &, AssertionKind, bool sequence) const;
   exprt

@@ -1564,7 +1564,10 @@ void statement_lowerert::latch(
     save.add_to_operands(
       verilog_statementt{ID_verilog_non_blocking_assign, {saved, q}, loc});
   }
-  visible.add_to_operands(statement(p.getBody(), true));
+  const auto *timed = p.getBody().as_if<TimedStatement>();
+  if(timed)
+    legacy_event(timed->timing); // Keep the usual sensitivity checks.
+  visible.add_to_operands(statement(timed ? timed->stmt : p.getBody(), true));
   auto &items = current.items.module_items();
   auto &comb = items.emplace_back(ID_verilog_always_comb);
   comb.add_source_location() = loc;

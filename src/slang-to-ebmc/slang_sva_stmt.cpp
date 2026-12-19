@@ -4,6 +4,7 @@
 #include <slang/ast/EvalContext.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/util/ScopeGuard.h>
+#include <temporal-logic/sva_sequence_match.h>
 #include <verilog/convert_literals.h>
 #include <verilog/sva_expr.h>
 
@@ -349,7 +350,12 @@ exprt sva_lowerert::disable_condition(const Expression &e, bool bound_input)
     {
       if(!expr.isSystemCall())
         ctx.gap(expr.sourceRange.start(), "call in disable iff");
-      visitor.visitDefault(expr);
+      // A module-level $sampled operand explicitly requests this frame,
+      // even inside an otherwise unsampled disable condition.
+      if(
+        expr.getSubroutineName() != "$sampled" || current.process_clock ||
+        !assertions.samples.active)
+        visitor.visitDefault(expr);
     }));
   // Sampling a direct reset input cannot observe an NBA update.
   if(const auto *call = e.as_if<CallExpression>();
@@ -506,8 +512,10 @@ exprt sva_lowerert::repeat_sequence(
 // The shared rewriter cannot safely handle empty matches in these
 // contexts. Bound both copied operands and the number of ways the
 // sequence matcher can combine alternatives before handing it the tree.
-void sva_lowerert::check_sequence(const exprt &property, SourceLocation at)
-  const
+void sva_lowerert::check_sequence(
+  const exprt &property,
+  SourceLocation at,
+  bool trigger) const
 {
   constexpr std::size_t limit = 4096;
   const auto excessive = [&]()
@@ -576,6 +584,8 @@ void sva_lowerert::check_sequence(const exprt &property, SourceLocation at)
       if(hi > limit)
         excessive();
       const auto child = self(self, rep.op());
+      if(trigger && child.matches > 1)
+        ctx.gap(at, "repeated trigger with multiple matches");
       if(child.stars)
         excessive();
       if(child.has_empty)
@@ -650,7 +660,78 @@ void sva_lowerert::check_sequence(const exprt &property, SourceLocation at)
       ctx.gap(at, "empty sequence in first_match");
     return result;
   };
-  visit(visit, property);
+  const auto size = visit(visit, property);
+  if(
+    trigger && (size.stars || size.has_empty || size.span > limit ||
+                size.matches * size.span > 65536))
+    ctx.gap(at, "empty, unbounded or excessive sequence trigger");
+}
+
+// A sequence triggers at the end of any nonempty match (16.9.11).
+// Anchor each alternative at this tick, testing its earlier conditions
+// against history. A match cannot have started before frame zero.
+exprt sva_lowerert::triggered(const CallExpression &call, AssertionKind kind)
+  const
+{
+  const auto at = call.sourceRange.start();
+  const auto args = call.arguments();
+  const auto *seq = args.size() == 1
+                      ? args.front()->as_if<AssertionInstanceExpression>()
+                      : nullptr;
+  if(!seq || !seq->type->isSequenceType() || !assertions.samples.shared)
+    ctx.gap(at, "sequence trigger without a shared clock");
+  auto sequence = named_call(*seq, kind, true);
+  const auto expand = [&](auto &&self, exprt &e) -> void
+  {
+    if(e.id() == ID_sva_sequence_property_instance)
+    {
+      auto body =
+        to_sva_sequence_property_instance_expr(e).declaration().cond();
+      e = std::move(body);
+      return self(self, e);
+    }
+    if(e.id() == ID_sva_sequence_match_items || e.id() == ID_sva_local)
+      ctx.gap(at, "sequence trigger with match actions or locals");
+    for(auto &op : e.operands())
+      self(self, op);
+  };
+  expand(expand, sequence);
+  check_sequence(sequence, at, true);
+  const auto past = [&](exprt value, size_t ticks)
+  {
+    verilog_function_callt history;
+    history.function() = verilog_identifier_exprt{"$past"};
+    history.function().remove(ID_type);
+    history.type() = bool_typet{};
+    history.arguments() = {
+      std::move(value), from_integer(ticks, integer_typet{})};
+    history.add_source_location() = location(ctx.sources, at);
+    return history;
+  };
+  exprt::operandst alternatives;
+  try
+  {
+    for(const auto &match : LTL_sequence_matches(sequence))
+    {
+      auto ticks = match.cond_vector.size();
+      exprt::operandst terms;
+      if(ticks > 1)
+        terms.push_back(past(true_exprt{}, ticks - 1));
+      for(const auto &term : match.cond_vector)
+      {
+        --ticks;
+        if(term != true)
+          terms.push_back(ticks ? past(term, ticks) : term);
+      }
+      if(!match.empty_match())
+        alternatives.push_back(conjunction(terms));
+    }
+  }
+  catch(const sva_sequence_match_unsupportedt &)
+  {
+    ctx.gap(at, "unsupported triggered sequence");
+  }
+  return disjunction(alternatives);
 }
 
 exprt sva_lowerert::assertion_expr(
@@ -1237,6 +1318,8 @@ exprt sva_lowerert::property_condition(
   }
   // Count the elaborated call tree before copying any declaration bodies.
   std::size_t instances = 0;
+  std::vector<const CallExpression *> triggers;
+  bool in_trigger = false;
   auto check_calls = makeVisitor(
     [&](auto &visitor, const CaseAssertionExpr &cases)
     {
@@ -1270,7 +1353,7 @@ exprt sva_lowerert::property_condition(
         if(!assertions.samples.locals.emplace(var, std::move(local)).second)
           ctx.gap(at, "shared assertion local");
       }
-      if(dual || kind == AssertionKind::CoverProperty)
+      if(!in_trigger && (dual || kind == AssertionKind::CoverProperty))
         ctx.gap(at, "named cover or dual");
       check_domain = true;
       const auto *timed = call.body.as_if<ClockingAssertionExpr>();
@@ -1299,6 +1382,19 @@ exprt sva_lowerert::property_condition(
         call.isSystemCall() && system_function(call.getSubroutineName()) !=
                                  system_functiont::bit_vector)
       {
+        if(call.getSubroutineName() == "$sampled")
+          return visitor.visitDefault(call);
+        if(call.getSubroutineName() == "triggered")
+        {
+          if(in_trigger)
+            ctx.gap(at, "nested sequence trigger");
+          in_trigger = true;
+          visitor.visitDefault(call);
+          in_trigger = false;
+          triggers.push_back(&call);
+          check_domain = sampled = true;
+          return;
+        }
         if(dual || cover)
           ctx.gap(at, "sampled cover or dual");
         check_domain = true;
@@ -1357,7 +1453,10 @@ exprt sva_lowerert::property_condition(
       assertions.samples.shared = false;
       assertions.samples.monitor = false;
       assertions.samples.frames.clear();
+      assertions.samples.triggered.clear();
     });
+  for(const auto *call : triggers)
+    assertions.samples.triggered.emplace(call, triggered(*call, kind));
   auto result = dual ? boolean(exprs.expression(simple->expr))
                      : assertion_expr(body, kind, sequence_cover);
   if(disable)

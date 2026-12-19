@@ -620,9 +620,10 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
         id, {declaration_body(*s->left), declaration_body(*s->right)});
   }
   if(auto *s = n.as_if<BinarySequenceExprSyntax>();
-     s && n.kind == K::OrSequenceExpr)
+     s && (n.kind == K::OrSequenceExpr || n.kind == K::AndSequenceExpr))
     return op(
-      ID_sva_or, {declaration_body(*s->left), declaration_body(*s->right)});
+      n.kind == K::OrSequenceExpr ? ID_sva_or : ID_sva_and,
+      {declaration_body(*s->left), declaration_body(*s->right)});
   if(auto *s = n.as_if<DelayedSequenceExprSyntax>())
   {
     auto lhs = s->first ? declaration_body(*s->first) : exprt{nil_exprt{}};

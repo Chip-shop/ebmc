@@ -284,7 +284,8 @@ system_functiont system_function(std::string_view name)
     return system_functiont::signedness_cast;
   if(
     name == "$past" || name == "$rose" || name == "$fell" ||
-    name == "$stable" || name == "$changed")
+    name == "$stable" || name == "$changed" || name == "$sampled" ||
+    name == "triggered")
     return system_functiont::sampled;
   if(
     name == "$isunknown" || name == "$countones" || name == "$onehot" ||
@@ -349,6 +350,21 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
 {
   const auto at = call.sourceRange.start();
   const auto name = call.getSubroutineName();
+  // Concurrent assertion operands already denote the current sampled
+  // frame. There is no history register for $sampled (16.9.3).
+  if(name == "$sampled")
+  {
+    if(!samples.active || call.arguments().size() != 1)
+      ctx.gap(at, "unclocked or malformed $sampled");
+    return expression(*call.arguments().front());
+  }
+  if(name == "triggered")
+  {
+    const auto it = samples.triggered.find(&call);
+    if(it == samples.triggered.end())
+      ctx.gap(at, "unbound sequence trigger");
+    return it->second;
+  }
   const bool past = name == "$past";
   // Separate instance bodies require a verified shared sampling clock.
   if(!samples.shared)
@@ -367,7 +383,16 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
     ctx.gap(at, "$past depth exceeds 4096 cycles");
 
   // Procedural guards and four-state inputs still require proven history.
-  const auto &input = *args[0];
+  const auto *operand = args[0];
+  while(const auto *wrapper = operand->as_if<CallExpression>())
+  {
+    if(
+      !wrapper->isSystemCall() || wrapper->getSubroutineName() != "$sampled" ||
+      wrapper->arguments().size() != 1)
+      break;
+    operand = wrapper->arguments().front();
+  }
+  const auto &input = *operand;
   if(!input.type->isIntegral())
     ctx.gap(at, "non-two-state sample");
   // The observable async-reset wire has no declaration initializer of its

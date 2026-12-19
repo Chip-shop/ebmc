@@ -271,6 +271,7 @@ struct sampling_statet
   // Earliest frame after an attempt's start for each sampled call.
   std::map<const Expression *, uint32_t> frames;
   std::map<const Symbol *, exprt> locals;
+  std::map<const CallExpression *, exprt> triggered;
 };
 } // namespace slang_to_ebmc
 

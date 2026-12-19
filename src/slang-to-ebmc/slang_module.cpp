@@ -2,6 +2,7 @@
 #include <util/mathematical_types.h>
 
 #include <ebmc/ebmc_error.h>
+#include <slang/analysis/DataFlowAnalysis.h>
 #include <slang/ast/EvalContext.h>
 #include <slang/ast/symbols/AttributeSymbol.h>
 #include <slang/ast/types/NetType.h>
@@ -507,9 +508,32 @@ void loweringt::declare_reset(
 
 void loweringt::declare_latch(const ProceduralBlockSymbol &p)
 {
-  ctx.recovery.widen(p.location, "always_latch");
+  const auto *body = &p.getBody();
+  std::set<const Symbol *> inferred;
+  const bool legacy = p.procedureKind == ProceduralBlockKind::Always;
+  if(legacy)
+  {
+    const auto *timed = body->as_if<TimedStatement>();
+    if(!timed || !level_sensitive(timed->timing) || current.names.in_checker())
+      return;
+    // Use the same definite assignment analysis as slang's always_comb
+    // diagnostic. Only incomplete targets need a saved value.
+    analysis::AnalysisContext analysis(*analysis_manager);
+    analysis::DefaultDFA flow(analysis, p, false);
+    flow.run();
+    if(flow.bad)
+      ctx.gap(p.location, "incomplete latch analysis");
+    flow.visitPartiallyAssigned(
+      true,
+      [&](const Symbol &symbol, const Expression &)
+      { inferred.insert(&symbol); });
+    if(inferred.empty())
+      return;
+    body = &timed->stmt;
+  }
+  ctx.recovery.widen(p.location, legacy ? "inferred latch" : "always_latch");
   auto &targets = latches[&p];
-  p.getBody().visit(makeVisitor(
+  body->visit(makeVisitor(
     [&](auto &, const ExpressionStatement &stmt)
     {
       const auto *a = stmt.expr.as_if<AssignmentExpression>();
@@ -519,6 +543,8 @@ void loweringt::declare_latch(const ProceduralBlockSymbol &p)
         !ctx.identifiers.contains(&lhs->symbol) ||
         lhs->symbol.getParentScope() != p.getParentScope())
         ctx.gap(stmt.sourceRange.start(), "always_latch assignment target");
+      if(legacy && !inferred.contains(&lhs->symbol))
+        return;
       const auto &q = ctx.symbols.lookup_ref(ctx.identifiers.at(&lhs->symbol));
       if(targets.contains(q.name))
         return;
@@ -1581,7 +1607,10 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
       else if(const auto *p = s.as_if<ProceduralBlockSymbol>())
       {
         declarations->builder.index_process(current.names.module, *p);
-        if(p->procedureKind == ProceduralBlockKind::AlwaysLatch)
+        if(
+          p->procedureKind == ProceduralBlockKind::AlwaysLatch ||
+          (p->procedureKind == ProceduralBlockKind::Always &&
+           !p->isFromAssertion))
           declare_latch(*p);
         if(
           !p->isFromAssertion &&
@@ -1799,6 +1828,7 @@ symbol_tablet loweringt::run(
   if(inject)
     lowering.ctx.recovery.widen(top.location, "default clock injection");
   lowering.scopes = snapshot_scopes;
+  lowering.analysis_manager = &analysis;
   // Ignoring initialization or cutting state can remove the first-frame guard.
   if(!cmd.isset("ignore-initial") && !cmd.isset("cutpoint"))
     lowering.sva.history_drivers = &analysis;
