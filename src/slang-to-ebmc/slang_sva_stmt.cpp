@@ -866,9 +866,9 @@ exprt sva_lowerert::property_condition(
                       !disable && !fallback);
   // A procedural guard becomes an implication in the RTL builder. A
   // disabled check would therefore satisfy a cover without a match.
-  if(
-    kind == AssertionKind::CoverSequence ||
-    (kind == AssertionKind::CoverProperty && !flat))
+  const bool sequence_cover = kind == AssertionKind::CoverSequence;
+  const bool cover = sequence_cover || kind == AssertionKind::CoverProperty;
+  if(cover && !flat)
     ctx.gap(at, "property " + std::string(toString(kind)));
 
   if(
@@ -1295,7 +1295,7 @@ exprt sva_lowerert::property_condition(
         call.isSystemCall() && system_function(call.getSubroutineName()) !=
                                  system_functiont::bit_vector)
       {
-        if(dual || kind == AssertionKind::CoverProperty)
+        if(dual || cover)
           ctx.gap(at, "sampled cover or dual");
         check_domain = true;
         sampled = true;
@@ -1304,9 +1304,7 @@ exprt sva_lowerert::property_condition(
     });
   const ScopeGuard clear_locals([&] { assertions.samples.locals.clear(); });
   body.visit(check_calls);
-  if(
-    const auto hazard = temporal_hazard(
-      body, disable || inherited, kind == AssertionKind::CoverProperty))
+  if(const auto hazard = temporal_hazard(body, disable || inherited, cover))
     ctx.gap(at, hazard.reason);
   if(check_domain)
   {
@@ -1357,7 +1355,7 @@ exprt sva_lowerert::property_condition(
       assertions.samples.frames.clear();
     });
   auto result = dual ? boolean(exprs.expression(simple->expr))
-                     : assertion_expr(body, kind, false);
+                     : assertion_expr(body, kind, sequence_cover);
   if(disable)
     result = sva_disable_iff_exprt{
       disable_condition(disable->condition, bound_input), std::move(result)};
@@ -1468,7 +1466,8 @@ verilog_statementt sva_lowerert::assertion(
     return verilog_statementt{ID_skip};
   }
   const auto id =
-    kind == AssertionKind::Restrict ? ID_verilog_restrict_property
+    kind == AssertionKind::Restrict        ? ID_verilog_restrict_property
+    : kind == AssertionKind::CoverSequence ? ID_verilog_cover_sequence
     : kind == AssertionKind::CoverProperty
       ? (immediate ? ID_verilog_immediate_cover : ID_verilog_cover_property)
     : kind == AssertionKind::Assume
