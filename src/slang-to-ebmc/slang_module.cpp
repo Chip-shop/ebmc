@@ -1323,7 +1323,7 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
         ctx.gap(
           s.location, "delayed or strength-qualified continuous assignment");
       auto lhs = exprs.expression(a.left(), true);
-      auto rhs = exprs.assignment_value(a.right(), lhs.type());
+      auto rhs = exprs.assignment_rhs(a, lhs.type());
       verilog_module_itemt item{ID_continuous_assign};
       item.operands().push_back(equal_exprt{std::move(lhs), std::move(rhs)});
       item.add_source_location() = location(ctx.sources, s.location);

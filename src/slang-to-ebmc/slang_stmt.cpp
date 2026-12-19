@@ -99,7 +99,7 @@ verilog_statementt statement_lowerert::assignment(const Expression &e)
       ctx.gap(at, "compound assignment target");
     current.compound_lhs = &a->left();
   }
-  auto rhs = exprs.assignment_value(a->right(), lhs.type());
+  auto rhs = exprs.assignment_rhs(*a, lhs.type());
   if(procedure.gated_writes)
     procedure.gated_writes->record(*this, *a, lhs, rhs);
   current.compound_lhs = nullptr;

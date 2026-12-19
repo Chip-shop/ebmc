@@ -64,6 +64,7 @@ struct expr_lowerert
   std::optional<irep_idt>
   aggregate_kind(const Expression &, const exprt &) const;
   exprt expression(const Expression &e, bool as_lvalue = false) const;
+  exprt assignment_rhs(const AssignmentExpression &, const typet &target) const;
   exprt assignment_value(const Expression &source, const typet &target) const;
   verilog_function_callt
   call(const CallExpression &expr, bool as_statement) const;

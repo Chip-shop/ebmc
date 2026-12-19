@@ -455,6 +455,66 @@ exprt expr_lowerert::membership(
   return disjunction(matches);
 }
 
+// A right-to-left stream reverses blocks, preserving the order within
+// each block. The short block is last when packing and first when unpacking.
+static exprt reorder_stream(
+  exprt value,
+  const StreamingConcatenationExpression &stream,
+  bool unpack)
+{
+  const auto slice = stream.getSliceSize();
+  const auto width = stream.getBitstreamWidth();
+  if(!slice || slice >= width)
+    return value;
+  if(slice == 1)
+    return bitreverse_exprt{std::move(value)};
+  if(width % slice == 0)
+    return bswap_exprt{std::move(value), slice};
+
+  exprt::operandst parts;
+  for(uint64_t offset = 0; offset < width;)
+  {
+    const auto size =
+      unpack && offset == 0 ? width % slice : std::min(slice, width - offset);
+    parts.push_back(extractbits_exprt{value, offset, unsignedbv_typet{size}});
+    offset += size;
+  }
+  return concatenation_exprt{std::move(parts), unsignedbv_typet{width}};
+}
+
+exprt expr_lowerert::assignment_rhs(
+  const AssignmentExpression &assignment,
+  const typet &target) const
+{
+  const auto *stream =
+    assignment.left().as_if<StreamingConcatenationExpression>();
+  if(!stream)
+    return assignment_value(assignment.right(), target);
+
+  auto value = integral_operand(expression(assignment.right()));
+  if(is_four_valued(value) || aggregate(value.type()))
+    ctx.gap(assignment.sourceRange.start(), "nonintegral or four-state stream");
+  // A shorter streaming target takes the leftmost bits of the source.
+  const auto width = stream->getBitstreamWidth();
+  const auto bits = numeric_cast_v<std::size_t>(verilog_bits(value.type()));
+  if(bits < width)
+    ctx.gap(assignment.sourceRange.start(), "short stream source");
+  if(bits > width)
+    value = extractbits_exprt{std::move(value), bits - width, target};
+  else
+    value = typecast_exprt::conditional_cast(value, target);
+  return reorder_stream(std::move(value), *stream, true);
+}
+
+static const AssignmentPatternExpressionBase *pattern(const Expression &e)
+{
+  if(const auto *simple = e.as_if<SimpleAssignmentPatternExpression>())
+    return simple;
+  if(const auto *named = e.as_if<StructuredAssignmentPatternExpression>())
+    return named;
+  return e.as_if<ReplicatedAssignmentPatternExpression>();
+}
+
 // Dynamic selects use the declared coordinates retained on the IR vector.
 static bool
 dynamic_select(const typet &src, ConstantRange range, const typet &index)
@@ -555,7 +615,91 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       ctx.gap(at, "unknown aggregate field");
     return member_exprt{value, component};
   }
+  if(const auto *stream = e.as_if<StreamingConcatenationExpression>())
+  {
+    if(!stream->isFixedSize() || !stream->getBitstreamWidth())
+      ctx.gap(at, "variable or empty stream");
+    exprt::operandst parts;
+    for(const auto &part : stream->streams())
+    {
+      const auto &op = *part.operand;
+      if(
+        part.withExpr || (!op.type->isIntegral() &&
+                          (as_lvalue || op.kind != ExpressionKind::Streaming)))
+        ctx.gap(at, "unsupported stream operand");
+      auto value = expression(op, as_lvalue);
+      if(is_four_valued(value))
+        ctx.gap(at, "four-state stream operand");
+      if(!as_lvalue)
+        value = integral_operand(value);
+      parts.push_back(std::move(value));
+    }
+    ctx.recovery.widen(at, "expression Streaming");
+    auto packed = node(
+      ID_concatenation,
+      unsignedbv_typet{stream->getBitstreamWidth()},
+      std::move(parts));
+    // A streaming lvalue stays in declaration order. Apply its inverse
+    // permutation to the RHS once, before the ordinary concatenation write.
+    if(as_lvalue)
+      return packed;
+    return reorder_stream(std::move(packed), *stream, false);
+  }
   auto t = types.type(*e.type, at);
+  if(const auto *p = pattern(e))
+  {
+    const bool record = t.id() == ID_struct;
+    if(
+      as_lvalue ||
+      (!record && t.get(ID_C_verilog_type) != ID_verilog_unpacked_array))
+      ctx.gap(at, "assignment pattern type or target");
+    const auto values = p->elements();
+    const auto count =
+      record ? to_struct_type(t).components().size()
+             : numeric_cast_v<size_t>(to_verilog_array_type(t).size_int());
+    const auto *rep = e.as_if<ReplicatedAssignmentPatternExpression>();
+    const auto copies = rep ? integer_constant(rep->count()).value_or(0) : 1;
+    if(values.empty() || copies * values.size() != count)
+      ctx.gap(at, "incomplete assignment pattern");
+    if(rep || !record)
+      ctx.recovery.widen(at, "expression " + std::string(toString(e.kind)));
+    // Slang expands keyed arrays in ascending index order. EBMC stores
+    // unpacked elements from the declared left bound, as for positional lists.
+    const bool reverse =
+      !record && e.kind == ExpressionKind::StructuredAssignmentPattern &&
+      !to_verilog_array_type(t).increasing();
+    exprt::operandst entries;
+    for(size_t i = 0; i < count; ++i)
+    {
+      const auto &type = record ? to_struct_type(t).components()[i].type()
+                                : to_verilog_array_type(t).element_type();
+      const auto index = reverse ? count - 1 - i : i % values.size();
+      // Slang binds a replicated list just once, against the first
+      // fields. A later field can have a different assignment width.
+      const auto &item = *values[index];
+      if(
+        record && rep && i != index &&
+        !same_layout(type, to_struct_type(t).components()[index].type()))
+      {
+        const auto &original = item.unwrapImplicitConversions();
+        if(const auto *fill = original.as_if<UnbasedUnsizedIntegerLiteral>();
+           fill && !aggregate(type) && !fill->getLiteralValue().isUnknown())
+          entries.push_back(from_integer(
+            !bool(fill->getLiteralValue()) ? 0
+            : type.id() == ID_bool         ? 1
+                                           : -1,
+            type));
+        else if(type.id() == ID_bool && original.type->getBitWidth() > 1)
+          entries.push_back(
+            extractbit_exprt{integral_operand(expression(original)), 0});
+        else
+          entries.push_back(assignment_value(original, type));
+      }
+      else
+        entries.push_back(assignment_value(item, type));
+    }
+    return node(record ? ID_struct : ID_array, t, std::move(entries));
+  }
   if(
     e.kind == ExpressionKind::IntegerLiteral ||
     e.kind == ExpressionKind::UnbasedUnsizedIntegerLiteral)
@@ -578,6 +722,18 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   if(const auto *c = e.as_if<ConversionExpression>())
   {
     auto value = expression(c->operand(), as_lvalue);
+    if(c->conversionKind == ConversionKind::StreamingConcat)
+    {
+      if(!e.type->isIntegral())
+        ctx.gap(at, "nonintegral streaming destination");
+      // Stream padding is on the right, unlike integral extension.
+      const auto width = e.type->getBitWidth();
+      const auto bits = numeric_cast_v<size_t>(verilog_bits(value.type()));
+      if(width > bits)
+        value = concatenation_exprt{
+          {value, from_integer(0, unsignedbv_typet{width - bits})},
+          unsignedbv_typet{width}};
+    }
     if(is_four_valued(value) && c->type->isFourState())
     {
       if(
@@ -1153,27 +1309,14 @@ exprt expr_lowerert::assignment_value(
   const Expression &source,
   const typet &target) const
 {
-  if(target.id() == ID_struct)
-  {
-    const auto *simple = source.as_if<SimpleAssignmentPatternExpression>();
-    const auto *named = source.as_if<StructuredAssignmentPatternExpression>();
-    if(simple || named)
-    {
-      // A typed pattern binds its elements to the prefix type. Equal
-      // packed widths can hide a different field layout at assignment.
-      const auto at = source.sourceRange.start();
-      if(!same_layout(types.type(*source.type, at), target))
-        ctx.gap(at, "struct assignment pattern layout conversion");
-      const auto values = simple ? simple->elements() : named->elements();
-      const auto &fields = to_struct_type(target).components();
-      if(values.size() != fields.size())
-        ctx.gap(at, "incomplete struct assignment pattern");
-      exprt::operandst entries;
-      for(size_t i = 0; i < fields.size(); ++i)
-        entries.push_back(assignment_value(*values[i], fields[i].type()));
-      return node(ID_struct, target, std::move(entries));
-    }
-  }
+  // A typed pattern binds its elements to the prefix type. Equal packed
+  // widths can hide a different field layout at assignment.
+  if(
+    target.id() == ID_struct && pattern(source) &&
+    !same_layout(types.type(*source.type, source.sourceRange.start()), target))
+    ctx.gap(
+      source.sourceRange.start(),
+      "struct assignment pattern layout conversion");
   // A one-bit assignment takes the low bit. A Boolean expression in a
   // condition instead tests whether any bit is set.
   if(target.id() == ID_bool)
