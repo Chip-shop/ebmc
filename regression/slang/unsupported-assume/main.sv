@@ -2,8 +2,8 @@ module main(input wire clk, data);
   logic good;
   always_ff @(posedge clk) good <= data;
 `ifndef OMIT_ASSUME
-`ifdef ONEHOT_GUARD
-  guard: assume property (@(posedge clk) $onehot0({good,1'b1}));
+`ifdef COUNTBITS_GUARD
+  guard: assume property (@(posedge clk) $countbits(good, 1'b1) == 0);
 `elsif NEGATED_GUARD
   guard: assume property (@(posedge clk) 1'b1 |-> (not good));
 `elsif REPEATED_GUARD
@@ -15,8 +15,8 @@ module main(input wire clk, data);
 `endif
 `endif
 `ifdef UNSUPPORTED_ONLY
-  `ifdef ONEHOT_GUARD
-  verdict: assert property (@(posedge clk) $onehot0({good,1'b1}));
+  `ifdef COUNTBITS_GUARD
+  verdict: assert property (@(posedge clk) $countbits(good, 1'b1) == 0);
   `elsif NEGATED_GUARD
   verdict: assert property (@(posedge clk) 1'b1 |-> (not good));
   `elsif REPEATED_GUARD

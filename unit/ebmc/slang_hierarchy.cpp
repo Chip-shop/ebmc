@@ -2483,6 +2483,14 @@ endmodule
 
   request.inject = {
     {"main", "guard: assume property (@(posedge clk) $onehot0({d,1'b1}));"}};
+  auto guarded = std::get<resident_check_resultt>(s->check(request, messages));
+  REQUIRE(guarded.properties.size() == 2);
+  CHECK(guarded.properties[0].status == status::PROVED_WITH_BOUND);
+  CHECK(guarded.properties[1].status == status::ASSUMED);
+
+  request.inject = {
+    {"main",
+     "guard: assume property (@(posedge clk) $countbits(d,1'b1) == 0);"}};
   auto model = s->model(request, messages);
   if(mode == frontend::SLANG_STRICT)
   {
@@ -2660,7 +2668,7 @@ endmodule
   require_lowering_gap(
     R"(
 module main(input bit [3:0] a);
-  wire [2:0] y = $countones(a);
+  wire [2:0] y = $countbits(a, 1'b1);
 endmodule
 )",
     "system or method call");
@@ -3263,6 +3271,8 @@ TEST_CASE(
       << "  child c(.clk(clk), .x(x));\n"
       << "  q: assert property (@(posedge clk) 1'b1 |=> "
       << "logic'(a) == logic'(a));\n"
+      << "  r: assert property (@(posedge clk) 1'b1 |=> "
+      << "!$isunknown(1'b0) && $countones(4'd3) == 2 && $onehot0(x));\n"
       << "endmodule\n";
     const char *argv[] = {
       "ebmc", "--top", "main", "--frontend", "slang-strict", path.c_str()};
@@ -3283,12 +3293,14 @@ TEST_CASE(
       "slang frontend: property Assert not supported");
   }
 
-  // X-observing system functions stay rejected by widened() itself (before
-  // expression() is reached), even on constant literals or if general system
-  // calls are later admitted.
+  // Keep four-state operands of X-observing functions off the widened
+  // hierarchy route, including literals with a four-state type.
   for(const std::string call :
-      {"$isunknown(a)", "$isunknown(1'b0)", "$countbits(a, 1'b1)",
-       "$countones(a)", "$countones(4'd3)"})
+      {"$isunknown(a)",
+       "$isunknown(1'bx)",
+       "$countbits(a, 1'b1)",
+       "$countones(a)",
+       "$countones(4'bx011)"})
   {
     expect_strict_gap(
       "module child(input bit clk); endmodule\n"

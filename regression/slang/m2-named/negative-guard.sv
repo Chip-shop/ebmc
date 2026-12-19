@@ -1,7 +1,7 @@
 module main(input wire clk, d);
   bit good = 0;
   always_ff @(posedge clk) good <= d;
-  property block_bad; 1'b1 |-> $onehot0({good,1'b1}); endproperty
+  property block_bad; 1'b1 |-> $countbits(good, 1'b1) == 0; endproperty
 `ifndef OMIT
   `ifdef RESTRICT
   restrict property (@(posedge clk) block_bad);

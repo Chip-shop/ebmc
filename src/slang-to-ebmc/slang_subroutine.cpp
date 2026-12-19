@@ -85,8 +85,11 @@ irep_idt statement_lowerert::local_lifetime(const VariableSymbol &var)
 bool design_indext::pure_call(const CallExpression &call) const
 {
   if(call.isSystemCall())
-    return system_function(call.getSubroutineName()) ==
-           system_functiont::signedness_cast;
+  {
+    const auto function = system_function(call.getSubroutineName());
+    return function == system_functiont::signedness_cast ||
+           function == system_functiont::bit_vector;
+  }
   return !call.thisClass() &&
          pure_functions.contains(
            std::get<const SubroutineSymbol *>(call.subroutine));
