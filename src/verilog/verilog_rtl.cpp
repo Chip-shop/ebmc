@@ -5951,6 +5951,14 @@ void verilog_rtl_buildert::finish_net_drivers()
     const auto &net = ns.lookup(id);
     const auto base = net.symbol_expr();
     const auto kind = net.type.get("#net_kind");
+    // Opposing wired drivers have a dominant value, not a binary conflict.
+    if(
+      kind == ID_wand || kind == ID_triand || kind == ID_wor ||
+      kind == ID_trior)
+    {
+      full.insert(id);
+      continue;
+    }
     const bool has_default =
       kind == ID_tri0 || kind == ID_tri1 || kind == ID_trireg;
     std::vector<const pending_drivert *> sorted;
