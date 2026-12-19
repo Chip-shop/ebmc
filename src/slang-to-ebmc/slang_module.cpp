@@ -650,9 +650,12 @@ void loweringt::declare_modules(
   ctx.check_attributes(instance.getDefinition());
   if(
     (!instance.isModule() && !instance.isInterface()) ||
-    instance.getArrayName().empty() ||
-    instance.body.flags.has(InstanceFlags::FromBind))
+    instance.getArrayName().empty())
     ctx.gap(instance.location, "module instance " + std::string(instance.name));
+  // Slang inserts bound instances in the target scope with resolved
+  // connections. Visit them once, just like explicit children (23.11).
+  if(instance.body.flags.has(InstanceFlags::FromBind))
+    ctx.recovery.widen(instance.location, "bind directive");
   if(instance.isInterface())
     ctx.recovery.widen(instance.location, "interface instance");
   select_module(instance);

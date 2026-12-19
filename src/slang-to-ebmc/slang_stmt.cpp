@@ -37,8 +37,6 @@ void loweringt::index_blocks(design_indext &builder)
       else if(element->range)
         builder.delays.emplace(element->range->sourceRange().start(), element);
     }
-    if(node.kind == SyntaxKind::BindDirective)
-      ctx.gap(node.sourceRange().start(), "bind directive");
     // Parser scopes precede genblk numbering. Anonymous siblings share the
     // enclosing lexical scope, and each declarator is scanned only once,
     // regardless of how many generate iterations contain it.
