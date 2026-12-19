@@ -2507,6 +2507,14 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
         id2string(module) + "::read_x" + std::to_string(read_unknowns++),
         expr.type()};
     };
+    if(expr.id() == ID_div || expr.id() == ID_mod)
+    {
+      const auto &divisor = to_binary_expr(expr).op1();
+      if(divisor.is_constant())
+        return divisor == 0 ? fresh() : expr;
+      return if_exprt{
+        equal_exprt{divisor, from_integer(0, divisor.type())}, fresh(), expr};
+    }
     if(expr.id() == ID_verilog_bit_select)
     {
       const auto &select = to_verilog_bit_select_expr(expr);
