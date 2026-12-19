@@ -47,6 +47,7 @@ class loweringt
   lowering_contextt ctx;
   messaget message;
   slang_scopest *scopes = nullptr;
+  analysis::AnalysisManager *analysis_manager = nullptr;
 
   module_contextt current;
   procedure_statet procedure;

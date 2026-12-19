@@ -124,6 +124,18 @@ void design_indext::index_port(
   }
 }
 
+bool level_sensitive(const TimingControl &timing)
+{
+  if(const auto *event = timing.as_if<SignalEventControl>())
+    return !event->iffCondition && event->edge == EdgeKind::None;
+  if(const auto *list = timing.as_if<EventListControl>())
+    return std::all_of(
+      list->events.begin(),
+      list->events.end(),
+      [](const TimingControl *event) { return level_sensitive(*event); });
+  return timing.kind == TimingControlKind::ImplicitEvent;
+}
+
 void design_indext::index_process(
   const irep_idt &module,
   const ProceduralBlockSymbol &p)
@@ -155,7 +167,8 @@ void design_indext::index_process(
       const auto *event = stmt->timing.as_if<SignalEventControl>();
       if(
         (event && event->edge != EdgeKind::None) ||
-        stmt->timing.kind == TimingControlKind::EventList)
+        (stmt->timing.kind == TimingControlKind::EventList &&
+         !level_sensitive(stmt->timing)))
       {
         auto &domain = process_clocks[module];
         const auto reset = async_reset(*stmt);

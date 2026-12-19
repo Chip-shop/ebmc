@@ -20,6 +20,7 @@ using namespace slang;
 using namespace slang::ast;
 
 class clock_passt;
+bool level_sensitive(const TimingControl &);
 
 struct diagnostic_taskst
 {
