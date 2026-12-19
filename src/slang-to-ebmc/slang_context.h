@@ -44,6 +44,7 @@ const ConcurrentAssertionStatement *
 module_assertion(const ProceduralBlockSymbol &);
 const SimpleAssertionExpr *state_predicate(const AssertionExpr &);
 bool declared_disable(const AssertionExpr &);
+bool parameterized_assertion(const syntax::SyntaxNode &);
 // Dominance order: none < cost < unsafe. Any unsafe hazard overrides a
 // cost hazard during whole-design retry; do not reorder these enumerators.
 enum class temporal_hazard_kindt

@@ -8,6 +8,7 @@ namespace slang_to_ebmc
 struct assertion_statet
 {
   std::map<const Expression *, lowering_gapt> invalid_defaults;
+  const Scope *declaration = nullptr;
   std::string scope;
   std::map<irep_idt, symbolt> pending_locals;
   std::size_t instance = 0;

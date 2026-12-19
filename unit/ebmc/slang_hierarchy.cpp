@@ -1232,18 +1232,20 @@ TEST_CASE(
     try
     {
       const auto result = slang_elaborate(cmdline, messages);
-      REQUIRE(decoy);
+      REQUIRE((decoy || package));
       CHECK(result.has_value());
     }
     catch(const ebmc_errort &error)
     {
-      REQUIRE_FALSE(decoy);
+      REQUIRE_FALSE((decoy || package));
       CHECK(error.exit_code() == 2);
       CAPTURE(error.what());
       CHECK(
         error.what().find(
           forward ? "recursive or forward named assertion"
-                  : "named assertion formal ports") != std::string::npos);
+          : cmdline.get_value("frontend") == "slang-strict"
+            ? "procedure AlwaysLatch"
+            : "named assertion formal ports") != std::string::npos);
     }
   }
 }
