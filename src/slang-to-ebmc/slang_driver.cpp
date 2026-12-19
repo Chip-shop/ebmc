@@ -601,13 +601,15 @@ static std::optional<verilog_elaborationt> elaborate(
 
     const auto *open = dynamic_cast<const slang_open_cmdlinet *>(&cmdline);
     slang_scopest scopes;
-    loweringt lowering{driver, *compilation, handler, strict};
-    // No lost native verdict: an unsupported property still sends the
-    // injected design to native as a whole, as the AssertionNoClock fallback.
-    if(inject)
-      lowering.widen(tops.front()->location, "default clock injection");
-    result.symbol_table =
-      lowering.run(*tops.front(), cmdline.args, open ? &scopes : nullptr);
+    result.symbol_table = loweringt::run(
+      driver,
+      *compilation,
+      handler,
+      strict,
+      inject.has_value(),
+      *tops.front(),
+      cmdline.args,
+      open ? &scopes : nullptr);
     if(open)
       open->scopes = std::move(scopes);
     if(inject)

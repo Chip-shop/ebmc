@@ -280,7 +280,9 @@ bool has_effect(const Expression &expr, bool match)
   return effect;
 }
 
-void loweringt::index_assertion_locals(const InstanceSymbol &top)
+void loweringt::index_assertion_locals(
+  const InstanceSymbol &top,
+  design_indext &builder)
 {
   const auto actions = [&](std::span<const Expression *const> items)
   {
@@ -317,7 +319,7 @@ void loweringt::index_assertion_locals(const InstanceSymbol &top)
     {
       // Slang binds the local symbols on the instance, not the declaration.
       if(!call.localVars.empty())
-        local_examples.emplace(&call.symbol, &call);
+        builder.local_examples.emplace(&call.symbol, &call);
       for(const auto *var : call.localVars)
         if(auto *init = var->getInitializer(); init && has_effect(*init, false))
           gap(var->location, "side effect in assertion local initializer");
@@ -601,8 +603,8 @@ void loweringt::assertion_declarations(
     return;
   if(auto at = shadowed_initializer(variables))
     gap(at, "shadowed assertion local initializer");
-  const auto example = local_examples.find(&symbol);
-  if(example == local_examples.end())
+  const auto example = design.local_examples.find(&symbol);
+  if(example == design.local_examples.end())
     gap(symbol.location, "unused assertion locals");
   const auto locals = example->second->localVars;
   std::size_t index = 0;

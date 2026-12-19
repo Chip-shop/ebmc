@@ -347,7 +347,7 @@ std::optional<typet> loweringt::declaration_type(
     return {};
   if(const auto *spec = written->as_if<syntax::EnumTypeSyntax>())
   {
-    auto name = block_ids.find(spec);
+    auto name = design.block_ids.find(spec);
     // A plain `int` base is the default; native's parser records it as nil.
     const auto *atom =
       spec->baseType ? spec->baseType->as_if<syntax::IntegerTypeSyntax>()
@@ -359,7 +359,7 @@ std::optional<typet> loweringt::declaration_type(
                   : std::optional<typet>{typet{ID_nil}};
     if(!base && spec->baseType && !plain_int)
       base = evaluated_enum_base(*spec);
-    if(!base || name == block_ids.end() || !spec->dimensions.empty())
+    if(!base || name == design.block_ids.end() || !spec->dimensions.empty())
       gap(spec->sourceRange().start(), "enum declaration");
     verilog_enum_typet result{std::move(*base), {}};
     result.set(ID_base_name, name->second);
@@ -382,8 +382,8 @@ std::optional<typet> loweringt::declaration_type(
         {
           // Any other initializer used to send the whole design to native.
           // An enumerator not declared for this scope keeps the plain gap.
-          const auto it = enumerators.find({current.prefix, member});
-          if(it == enumerators.end())
+          const auto it = design.enumerators.find({current.prefix, member});
+          if(it == design.enumerators.end())
             gap(member->sourceRange().start(), "enum initializer");
           widen(member->sourceRange().start(), "enum initializer");
           const auto &evaluated = it->second->getValue();
@@ -536,8 +536,8 @@ std::optional<typet> loweringt::declaration_type(
 std::optional<typet>
 loweringt::evaluated_enum_base(const syntax::EnumTypeSyntax &spec) const
 {
-  const auto it = enum_bases.find({current.prefix, &spec});
-  if(it == enum_bases.end())
+  const auto it = design.enum_bases.find({current.prefix, &spec});
+  if(it == design.enum_bases.end())
     return {};
   const auto *integer =
     spec.baseType ? spec.baseType->as_if<syntax::IntegerTypeSyntax>() : nullptr;

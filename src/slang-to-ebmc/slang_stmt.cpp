@@ -8,7 +8,7 @@
 
 namespace slang_to_ebmc
 {
-void loweringt::index_blocks()
+void loweringt::index_blocks(design_indext &builder)
 {
   // Native syntax IDs count per input file, including its includes.
   // Unselected definitions still contribute IDs before type checking.
@@ -27,9 +27,10 @@ void loweringt::index_blocks()
     if(const auto *element = node.as_if<syntax::DelayedSequenceElementSyntax>())
     {
       if(element->delayVal)
-        delays.emplace(element->delayVal->sourceRange().start(), element);
+        builder.delays.emplace(
+          element->delayVal->sourceRange().start(), element);
       else if(element->range)
-        delays.emplace(element->range->sourceRange().start(), element);
+        builder.delays.emplace(element->range->sourceRange().start(), element);
     }
     if(node.kind == SyntaxKind::BindDirective)
       gap(node.sourceRange().start(), "bind directive");
@@ -52,26 +53,26 @@ void loweringt::index_blocks()
         scope = scope->parent.get();
       }
       if(scope && !declared.emplace(scope, d->name.valueText()).second)
-        redeclarations.insert(d);
+        builder.redeclarations.insert(d);
     }
     if(
       node.kind == SyntaxKind::SequentialBlockStatement &&
       !node.as<syntax::BlockStatementSyntax>().blockName)
-      block_ids.emplace(&node, id(node));
+      builder.block_ids.emplace(&node, id(node));
 
     if(
       node.kind == SyntaxKind::HierarchicalInstance &&
       !node.as<syntax::HierarchicalInstanceSyntax>().decl)
-      block_ids.emplace(&node, "$_&#ANON" + id(node));
+      builder.block_ids.emplace(&node, "$_&#ANON" + id(node));
 
     for(std::uint32_t child = 0; child < node.getChildCount(); ++child)
       if(const auto *sub = node.childNode(child))
         self(self, *sub);
 
     if(node.kind == SyntaxKind::ForLoopStatement)
-      block_ids.emplace(&node, id(node));
+      builder.block_ids.emplace(&node, id(node));
     else if(node.kind == SyntaxKind::EnumType)
-      block_ids.emplace(&node, "enum-" + id(node));
+      builder.block_ids.emplace(&node, "enum-" + id(node));
   };
   for(const auto &tree : compilation.getSyntaxTrees())
     visit(visit, tree->root());
@@ -169,9 +170,9 @@ loweringt::local_variable(const VariableSymbol &var, bool loop)
 verilog_statementt loweringt::for_loop(const ForLoopStatement &loop)
 {
   const auto at = loop.sourceRange.start();
-  const auto id = block_ids.find(loop.syntax);
+  const auto id = design.block_ids.find(loop.syntax);
   if(
-    id == block_ids.end() || !loop.stopExpr || loop.steps.size() != 1 ||
+    id == design.block_ids.end() || !loop.stopExpr || loop.steps.size() != 1 ||
     (loop.loopVars.empty() && loop.initializers.empty()))
     gap(at, "for loop header");
   verilog_fort result;
@@ -267,7 +268,8 @@ loweringt::statement(const Statement &s, bool interface_scope)
       if(interface_scope)
         add(named_symbol(result.get(ID_base_name), typet{ID_named_block}, at));
     }
-    else if(const auto id = block_ids.find(syntax); id != block_ids.end())
+    else if(const auto id = design.block_ids.find(syntax);
+            id != design.block_ids.end())
       result.set(ID_block_id, id->second);
     else
       gap(at, "unindexed sequential block");
@@ -443,7 +445,7 @@ loweringt::statement(const Statement &s, bool interface_scope)
   else if(s.kind == StatementKind::Empty)
     result.id(ID_skip);
   else if(const auto *timed = s.as_if<TimedStatement>();
-          timed && zero_delay.count(timed))
+          timed && design.zero_delay.count(timed))
   {
     // Used to send the whole design to native ("statement Timed").
     widen(at, "zero-delay initial assignment");
@@ -468,7 +470,9 @@ loweringt::statement(const Statement &s, bool interface_scope)
 // control in the design is a plain edge of a top-level input port that no
 // gate, continuous assign or port actual drives inside the design. A
 // primitive terminal or an unconnected child output rejects what it names.
-void loweringt::index_zero_delay(const InstanceSymbol &top)
+void design_indext::index_zero_delay(
+  const InstanceSymbol &top,
+  const Compilation &compilation)
 {
   // Symbols a node names: read and written are tracked separately, so a write
   // never hides a read. Names in an assignment target (indices included)

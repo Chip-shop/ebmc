@@ -137,8 +137,10 @@ void loweringt::snapshot(const InstanceSymbol &instance)
   auto &s = (*scopes)[current.module];
   s.invalid_default = !current.invalid_defaults.empty();
   s.disabled = compilation.getDefaultDisable(instance.body) != nullptr;
-  const auto it = process_clocks.find(current.module);
-  const auto domain = it == process_clocks.end() ? clock_domaint{} : it->second;
+  const auto it = design.process_clocks.find(current.module);
+  const auto domain = it == design.process_clocks.end()
+                        ? design_indext::clock_domaint{}
+                        : it->second;
   s.mixed = domain.mixed ||
             (domain.signal && current.clock && domain.signal != current.clock);
   if(auto *clock = current.clock ? current.clock : domain.signal)
@@ -301,8 +303,9 @@ try
     if(tops.size() != 1)
       refuse("cannot bind injected properties");
     std::vector<irep_idt> ids;
+    const design_indext index;
     const auto checked =
-      loweringt{driver, *compilation, handler, strict}.inject(
+      loweringt{driver, *compilation, handler, strict, index}.inject(
         *tops.front(), instance, module, flat, table, ids);
     const auto root = verilog_root_module_identifier();
     auto rtl = verilog_rtl_appended_properties(

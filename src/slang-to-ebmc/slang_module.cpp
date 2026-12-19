@@ -39,8 +39,8 @@ loweringt::named_symbol(irep_idt base, const typet &t, SourceLocation at) const
     if(
       !sources.getIncludedFrom(buffer) &&
       sources.getFileName(original) == sources.getRawFileName(buffer))
-      if(const auto it = input_paths.find(sources.getFullPath(buffer));
-         it != input_paths.end())
+      if(const auto it = design.input_paths.find(sources.getFullPath(buffer));
+         it != design.input_paths.end())
         symbol.location.set_file(it->second);
   }
   return symbol;
@@ -94,7 +94,10 @@ void loweringt::check_attributes(const Symbol &s) const
       widen(attribute->location, "attribute " + std::string(attribute->name));
 }
 
-void loweringt::mark_any(const ValueSymbol &s, symbolt &symbol)
+void loweringt::mark_any(
+  const ValueSymbol &s,
+  symbolt &symbol,
+  design_indext &builder)
 {
   // Attributes native ignores are ignored; only the active ones are lowered.
   std::vector<const AttributeSymbol *> attributes;
@@ -120,8 +123,9 @@ void loweringt::mark_any(const ValueSymbol &s, symbolt &symbol)
   if(count != attributes.size())
     gap(s.location, "duplicate declaration attributes");
 
-  auto &raw = declaration_attributes.emplace(symbol.name, ID_verilog_attributes)
-                .first->second;
+  auto &raw =
+    builder.declaration_attributes.emplace(symbol.name, ID_verilog_attributes)
+      .first->second;
   irep_idt any;
   for(const auto *attribute : attributes)
   {
@@ -193,14 +197,14 @@ bool loweringt::plain_nonansi_output(std::string_view name) const
 void loweringt::declare(
   const ValueSymbol &s,
   const PortSymbol *port,
-  module_typet &mt)
+  declaration_passt &declarations)
 {
   const auto at = s.location;
   const auto *net = s.as_if<NetSymbol>();
   auto result =
     named_symbol(std::string(s.name), type(s.getType(), at, &s), at);
   if(!port && (net || s.kind == SymbolKind::Variable))
-    mark_any(s, result);
+    mark_any(s, result, declarations.builder);
   else
     check_attributes(s);
   if(net)
@@ -258,7 +262,7 @@ void loweringt::declare(
     result.is_input = inout || port->direction == ArgumentDirection::In;
     result.is_output = inout || port->direction == ArgumentDirection::Out;
     result.is_lvalue &= result.is_output;
-    mt.ports().emplace_back(
+    declarations.type.ports().emplace_back(
       result.name,
       result.base_name,
       result.type,
@@ -345,8 +349,8 @@ void loweringt::declaration(
 {
   verilog_declt decl;
   decl.set_class(kind);
-  if(auto it = declaration_attributes.find(symbol.name);
-     it != declaration_attributes.end())
+  if(auto it = design.declaration_attributes.find(symbol.name);
+     it != design.declaration_attributes.end())
     decl.add(ID_verilog_attributes) = it->second;
   verilog_declaratort declarator;
   declarator.id(ID_declarator);
@@ -400,7 +404,7 @@ void loweringt::declaration_item(const ValueSymbol &s)
     parent,
     s.getDeclaredType()->getTypeSyntax(),
     port || (current.scope->asSymbol().kind == SymbolKind::GenerateBlock &&
-             redeclarations.count(s.getSyntax())));
+             design.redeclarations.count(s.getSyntax())));
 }
 
 void loweringt::parameter_item(const ParameterSymbol &parameter)
@@ -515,7 +519,8 @@ void loweringt::select_module(const InstanceSymbol &instance)
 
 void loweringt::declare_modules(
   const InstanceSymbol &instance,
-  std::vector<modulet> &modules)
+  std::vector<modulet> &modules,
+  design_indext &builder)
 {
   check_attributes(instance);
   check_attributes(instance.getDefinition());
@@ -543,6 +548,7 @@ void loweringt::declare_modules(
   add(std::move(symbol));
 
   module_typet mt;
+  declaration_passt declarations{builder, mt, {}};
   // Pre-register aggregate-free module-scope typedefs so non-ANSI ports can
   // reference them; aggregate and enum aliases stay in the members() pass.
   for(const auto &alias : instance.body.membersOfType<TypeAliasType>())
@@ -560,32 +566,14 @@ void loweringt::declare_modules(
       !port || !port->internalSymbol ||
       !port->internalSymbol->getDeclaredType())
       gap(p->location, "port " + std::string(p->name));
-    declare(port->internalSymbol->as<ValueSymbol>(), port, mt);
-    // Follow only direct scalar input connections. Derived signals and
-    // width changes cannot establish a common sampling edge.
-    const auto *input = port->internalSymbol;
-    if(
-      port->direction == ArgumentDirection::In &&
-      port->getType().getBitWidth() == 1)
-    {
-      if(instance.isTopLevel())
-        input_origins.emplace(input, input);
-      else if(const auto *binding = instance.getPortConnection(*port))
-        if(const auto *actual = binding->getExpression())
-          if(
-            const auto *ref =
-              actual->unwrapImplicitConversions().as_if<NamedValueExpression>())
-            if(auto origin = input_origins.find(&ref->symbol);
-               origin != input_origins.end())
-              input_origins.emplace(input, origin->second);
-    }
+    declare(port->internalSymbol->as<ValueSymbol>(), port, declarations);
+    builder.index_port(instance, *port);
   }
-  declaration_passt declarations{mt, {}};
   members(instance.body, &declarations);
   // Native checks children in source order before registering the
   // enclosing module's properties. This order is visible in the results.
   for(const auto *child : declarations.children)
-    declare_modules(*child, modules);
+    declare_modules(*child, modules, builder);
   modules.emplace_back(&instance, std::move(mt));
 }
 
@@ -660,8 +648,8 @@ void loweringt::switch_item(
     if(!connection->attributes.empty())
       gap(at, "switch connection attributes");
 
-  const auto anon = block_ids.find(instance);
-  if(!instance->decl && anon == block_ids.end())
+  const auto anon = design.block_ids.find(instance);
+  if(!instance->decl && anon == design.block_ids.end())
     gap(at, "unindexed switch instance");
   const auto base = instance->decl ? std::string(gate.name) : anon->second;
   auto symbol = named_symbol(base, typet{ID_primitive_module_instance}, at);
@@ -879,7 +867,9 @@ void loweringt::generate_block(
   current.scope = outer;
 }
 
-void loweringt::declare_enum(const EnumType &enumeration)
+void loweringt::declare_enum(
+  const EnumType &enumeration,
+  design_indext &builder)
 {
   if(identifiers.count(&enumeration))
     return;
@@ -888,10 +878,10 @@ void loweringt::declare_enum(const EnumType &enumeration)
     gap(at, "enum without declaration");
   const auto *spec = enumeration.getSyntax()->as_if<syntax::EnumTypeSyntax>();
   if(spec)
-    enum_bases[{current.prefix, spec}] = &enumeration;
+    builder.enum_bases[{current.prefix, spec}] = &enumeration;
   for(const auto &member : enumeration.values())
     if(member.getSyntax())
-      enumerators[{current.prefix, member.getSyntax()}] = &member;
+      builder.enumerators[{current.prefix, member.getSyntax()}] = &member;
   auto raw = declaration_type(spec);
   if(!raw)
     gap(at, "enum syntax");
@@ -977,7 +967,9 @@ void loweringt::declare_typedef(const TypeAliasType &alias)
 // Verilog::$unit::<name> and resolves a type name in the module first, then
 // in $unit. Each value keeps the type slang bound to it; the symbol serves
 // the declarations that name the typedef.
-void loweringt::declare_unit_types(const InstanceSymbol &top)
+void loweringt::declare_unit_types(
+  const InstanceSymbol &top,
+  design_indext &builder)
 {
   // Native's parser gives the enum and each label the raw scope "$unit::".
   const auto prefix = current.prefix, lexical = current.lexical_prefix;
@@ -1001,7 +993,8 @@ void loweringt::declare_unit_types(const InstanceSymbol &top)
     // Enumerators first: an enum typedef's type needs its registered enum.
     for(const auto &entry : unit->membersOfType<TransparentMemberSymbol>())
       if(const auto *member = entry.wrapped.as_if<EnumValueSymbol>())
-        declare_enum(member->getType().getCanonicalType().as<EnumType>());
+        declare_enum(
+          member->getType().getCanonicalType().as<EnumType>(), builder);
     for(const auto &alias : unit->membersOfType<TypeAliasType>())
     {
       widen(alias.location, "compilation-unit typedef");
@@ -1057,7 +1050,9 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
   if(declarations)
     for(const auto &entry : scope.membersOfType<TransparentMemberSymbol>())
       if(const auto *member = entry.wrapped.as_if<EnumValueSymbol>())
-        declare_enum(member->getType().getCanonicalType().as<EnumType>());
+        declare_enum(
+          member->getType().getCanonicalType().as<EnumType>(),
+          declarations->builder);
   // Slang binds a default disable to its scope without retaining a
   // member. Insert the declaration at its source position exactly once.
   auto *pending = declarations ? nullptr : compilation.getDefaultDisable(scope);
@@ -1176,60 +1171,9 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
       if(const auto *child = s.as_if<InstanceSymbol>())
         declarations->children.push_back(child);
       else if(const auto *p = s.as_if<ProceduralBlockSymbol>())
-      {
-        if(p->isFromAssertion)
-        {
-          // Record every sampling event of the assertion, including those of
-          // nested clocks, used named bodies and sampled-function clock
-          // arguments. An event that is not a plain posedge records nullptr,
-          // so shared_clock fails for the whole design.
-          auto events = makeVisitor(
-            [&](auto &v, const ClockingAssertionExpr &c)
-            {
-              assertion_clocks.insert(process_edge(c.clocking));
-              v.visitDefault(c);
-            },
-            [&](auto &, const ClockingEventExpression &e)
-            { assertion_clocks.insert(process_edge(e.timingControl)); });
-          if(auto *a = module_assertion(*p))
-            a->propertySpec.visit(events);
-        }
-        else if(
-          p->procedureKind == ProceduralBlockKind::AlwaysFF ||
-          p->procedureKind == ProceduralBlockKind::Always)
-        {
-          const auto *stmt = p->getBody().as_if<TimedStatement>();
-          if(stmt)
-          {
-            const auto *event = stmt->timing.as_if<SignalEventControl>();
-            if(
-              (event && event->edge != EdgeKind::None) ||
-              stmt->timing.kind == TimingControlKind::EventList)
-            {
-              auto &domain = process_clocks[current.module];
-              const auto *signal = process_edge(stmt->timing);
-              if(!signal || (domain.signal && domain.signal != signal))
-                domain.mixed = true;
-              else
-                domain.signal = signal;
-              // Recorded before any process is lowered, so a conflicting
-              // edge counts in either source order.
-              if(const auto reset = async_reset(*stmt))
-              {
-                if(domain.reset_clock && domain.reset_clock != reset->clock)
-                  domain.reset_only = false;
-                domain.reset_clock = reset->clock;
-              }
-              else if(!signal || (domain.plain && domain.plain != signal))
-                domain.reset_only = false;
-              else
-                domain.plain = signal;
-            }
-          }
-        }
-      }
+        declarations->builder.index_process(current.module, *p);
       else if(const auto *sub = s.as_if<SubroutineSymbol>())
-        declare_subroutine(*sub);
+        declare_subroutine(*sub, declarations->builder);
       else if(s.kind == SymbolKind::Genvar)
         add(named_symbol(
           std::string(s.name), verilog_genvar_typet{}, s.location));
@@ -1238,7 +1182,7 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
          (s.kind == SymbolKind::Parameter &&
           !s.as<ParameterSymbol>().isFromGenvar())) &&
         !identifiers.count(&s))
-        declare(s.as<ValueSymbol>(), nullptr, declarations->type);
+        declare(s.as<ValueSymbol>(), nullptr, *declarations);
       continue;
     }
     switch(s.kind)
@@ -1348,121 +1292,58 @@ loweringt::loweringt(
   const driver::Driver &driver,
   const Compilation &c,
   message_handlert &m,
-  bool strict)
-  : sources(driver.sourceManager), compilation(c), message(m), strict(strict)
+  bool strict,
+  const design_indext &design)
+  : sources(driver.sourceManager),
+    compilation(c),
+    message(m),
+    strict(strict),
+    design(design)
 {
-}
-
-// Record undriven top-level integral input ports (without default values).
-// A four-state top-level input is free in both front ends, whereas a port
-// driven inside the design (relaxed port coercion) or defaulted is not.
-void loweringt::index_top_inputs(const InstanceSymbol &top)
-{
-  for(const auto *p : top.body.getPortList())
-  {
-    const auto *port = p->as_if<PortSymbol>();
-    const auto *val =
-      port && port->internalSymbol
-        ? port->internalSymbol->as_if<ValueSymbol>()
-        : nullptr;
-    if(
-      port && port->direction == ArgumentDirection::In &&
-      !port->getInternalExpr() && !port->getInitializer() && val &&
-      !val->getInitializer() && port->getType().isIntegral())
-      top_inputs.insert(val);
-  }
-  if(top_inputs.empty())
-    return;
-
-  std::set<const Symbol *> driven;
-  std::map<const Symbol *, const Symbol *> parent_input;
-  const auto mark_refs = [&](const Expression &expr)
-  {
-    expr.visit(makeVisitor(
-      [&](auto &, const NamedValueExpression &n) { driven.insert(&n.symbol); },
-      [&](auto &, const HierarchicalValueExpression &h)
-      { driven.insert(&h.symbol); }));
-  };
-  top.visit(makeVisitor(
-    [&](auto &v, const GenerateBlockSymbol &block)
-    {
-      if(!block.isUninstantiated)
-        v.visitDefault(block);
-    },
-    [&](auto &v, const InstanceSymbol &instance)
-    {
-      for(const auto *c : instance.getPortConnections())
-      {
-        const auto *e = c->getExpression();
-        const auto *port = c->port.as_if<PortSymbol>();
-        if(!e)
-          continue;
-        const bool in = port && port->direction == ArgumentDirection::In;
-        if(in && port->internalSymbol)
-        {
-          if(
-            const auto *n =
-              e->unwrapImplicitConversions().as_if<NamedValueExpression>())
-            parent_input[port->internalSymbol] = &n->symbol;
-        }
-        if(!in)
-          mark_refs(*e);
-      }
-      v.visitDefault(instance);
-    },
-    [&](auto &v, const PrimitiveInstanceSymbol &primitive)
-    {
-      for(const auto *e : primitive.getPortConnections())
-        if(e)
-          mark_refs(*e);
-      v.visitDefault(primitive);
-    },
-    [&](auto &v, const AssignmentExpression &a)
-    {
-      mark_refs(a.left());
-      v.visitDefault(a);
-    },
-    [&](auto &v, const UnaryExpression &u)
-    {
-      using U = UnaryOperator;
-      if(
-        u.op == U::Preincrement || u.op == U::Postincrement ||
-        u.op == U::Predecrement || u.op == U::Postdecrement)
-        mark_refs(u.operand());
-      v.visitDefault(u);
-    }));
-
-  // Propagate internal drivers on coerced child input ports back to top inputs.
-  std::vector<const Symbol *> work(driven.begin(), driven.end());
-  while(!work.empty())
-  {
-    const Symbol *s = work.back();
-    work.pop_back();
-    if(auto it = parent_input.find(s);
-       it != parent_input.end() && driven.insert(it->second).second)
-      work.push_back(it->second);
-  }
-  for(const Symbol *s : driven)
-    top_inputs.erase(s);
 }
 
 symbol_tablet loweringt::run(
+  const driver::Driver &driver,
+  const Compilation &compilation,
+  message_handlert &handler,
+  bool strict,
+  bool inject,
   const InstanceSymbol &top,
   const std::vector<std::string> &files,
   slang_scopest *snapshot_scopes)
 {
-  scopes = snapshot_scopes;
+  design_indext builder;
+  loweringt lowering{driver, compilation, handler, strict, builder};
+  // No lost native verdict: an unsupported property still sends the
+  // injected design to native as a whole, as the AssertionNoClock fallback.
+  if(inject)
+    lowering.widen(top.location, "default clock injection");
+  lowering.scopes = snapshot_scopes;
+  auto modules = lowering.build_index(builder, top, files);
+  return lowering.lower_modules(modules);
+}
+
+std::vector<loweringt::modulet> loweringt::build_index(
+  design_indext &builder,
+  const InstanceSymbol &top,
+  const std::vector<std::string> &files)
+{
   for(const auto &file : files)
-    input_paths.emplace(std::filesystem::weakly_canonical(file), file);
-  index_blocks();
-  index_assertion_locals(top);
-  index_zero_delay(top);
-  index_top_inputs(top);
-  declare_unit_types(top);
+    builder.input_paths.emplace(std::filesystem::weakly_canonical(file), file);
+  index_blocks(builder);
+  index_assertion_locals(top, builder);
+  builder.index_zero_delay(top, compilation);
+  builder.index_top_inputs(top);
+  declare_unit_types(top, builder);
   std::vector<modulet> modules;
-  declare_modules(top, modules);
+  declare_modules(top, modules, builder);
   if(modules.size() == 1)
     flat_scope = &top.body;
+  return modules;
+}
+
+symbol_tablet loweringt::lower_modules(std::vector<modulet> &modules)
+{
   for(auto &[instance, type] : modules)
     lower_module(*instance, std::move(type));
   // No lost native verdict: with an unsupported property, a design that a

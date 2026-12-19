@@ -1,0 +1,176 @@
+#include "slang_lowering.h"
+
+namespace slang_to_ebmc
+{
+// Record undriven top-level integral input ports (without default values).
+// A four-state top-level input is free in both front ends, whereas a port
+// driven inside the design (relaxed port coercion) or defaulted is not.
+void design_indext::index_top_inputs(const InstanceSymbol &top)
+{
+  for(const auto *p : top.body.getPortList())
+  {
+    const auto *port = p->as_if<PortSymbol>();
+    const auto *val = port && port->internalSymbol
+                        ? port->internalSymbol->as_if<ValueSymbol>()
+                        : nullptr;
+    if(
+      port && port->direction == ArgumentDirection::In &&
+      !port->getInternalExpr() && !port->getInitializer() && val &&
+      !val->getInitializer() && port->getType().isIntegral())
+      top_inputs.insert(val);
+  }
+  if(top_inputs.empty())
+    return;
+
+  std::set<const Symbol *> driven;
+  std::map<const Symbol *, const Symbol *> parent_input;
+  const auto mark_refs = [&](const Expression &expr)
+  {
+    expr.visit(makeVisitor(
+      [&](auto &, const NamedValueExpression &n) { driven.insert(&n.symbol); },
+      [&](auto &, const HierarchicalValueExpression &h)
+      { driven.insert(&h.symbol); }));
+  };
+  top.visit(makeVisitor(
+    [&](auto &v, const GenerateBlockSymbol &block)
+    {
+      if(!block.isUninstantiated)
+        v.visitDefault(block);
+    },
+    [&](auto &v, const InstanceSymbol &instance)
+    {
+      for(const auto *c : instance.getPortConnections())
+      {
+        const auto *e = c->getExpression();
+        const auto *port = c->port.as_if<PortSymbol>();
+        if(!e)
+          continue;
+        const bool in = port && port->direction == ArgumentDirection::In;
+        if(in && port->internalSymbol)
+        {
+          if(
+            const auto *n =
+              e->unwrapImplicitConversions().as_if<NamedValueExpression>())
+            parent_input[port->internalSymbol] = &n->symbol;
+        }
+        if(!in)
+          mark_refs(*e);
+      }
+      v.visitDefault(instance);
+    },
+    [&](auto &v, const PrimitiveInstanceSymbol &primitive)
+    {
+      for(const auto *e : primitive.getPortConnections())
+        if(e)
+          mark_refs(*e);
+      v.visitDefault(primitive);
+    },
+    [&](auto &v, const AssignmentExpression &a)
+    {
+      mark_refs(a.left());
+      v.visitDefault(a);
+    },
+    [&](auto &v, const UnaryExpression &u)
+    {
+      using U = UnaryOperator;
+      if(
+        u.op == U::Preincrement || u.op == U::Postincrement ||
+        u.op == U::Predecrement || u.op == U::Postdecrement)
+        mark_refs(u.operand());
+      v.visitDefault(u);
+    }));
+
+  // Propagate internal drivers on coerced child input ports back to top inputs.
+  std::vector<const Symbol *> work(driven.begin(), driven.end());
+  while(!work.empty())
+  {
+    const Symbol *s = work.back();
+    work.pop_back();
+    if(auto it = parent_input.find(s);
+       it != parent_input.end() && driven.insert(it->second).second)
+      work.push_back(it->second);
+  }
+  for(const Symbol *s : driven)
+    top_inputs.erase(s);
+}
+
+void design_indext::index_port(
+  const InstanceSymbol &instance,
+  const PortSymbol &port)
+{
+  // Follow only direct scalar input connections. Derived signals and
+  // width changes cannot establish a common sampling edge.
+  const auto *input = port.internalSymbol;
+  if(
+    port.direction == ArgumentDirection::In &&
+    port.getType().getBitWidth() == 1)
+  {
+    if(instance.isTopLevel())
+      input_origins.emplace(input, input);
+    else if(const auto *binding = instance.getPortConnection(port))
+      if(const auto *actual = binding->getExpression())
+        if(
+          const auto *ref =
+            actual->unwrapImplicitConversions().as_if<NamedValueExpression>())
+          if(auto origin = input_origins.find(&ref->symbol);
+             origin != input_origins.end())
+            input_origins.emplace(input, origin->second);
+  }
+}
+
+void design_indext::index_process(
+  const irep_idt &module,
+  const ProceduralBlockSymbol &p)
+{
+  if(p.isFromAssertion)
+  {
+    // Record every sampling event of the assertion, including those of
+    // nested clocks, used named bodies and sampled-function clock
+    // arguments. An event that is not a plain posedge records nullptr,
+    // so shared_clock fails for the whole design.
+    auto events = makeVisitor(
+      [&](auto &v, const ClockingAssertionExpr &c)
+      {
+        assertion_clocks.insert(process_edge(c.clocking));
+        v.visitDefault(c);
+      },
+      [&](auto &, const ClockingEventExpression &e)
+      { assertion_clocks.insert(process_edge(e.timingControl)); });
+    if(auto *a = module_assertion(p))
+      a->propertySpec.visit(events);
+  }
+  else if(
+    p.procedureKind == ProceduralBlockKind::AlwaysFF ||
+    p.procedureKind == ProceduralBlockKind::Always)
+  {
+    const auto *stmt = p.getBody().as_if<TimedStatement>();
+    if(stmt)
+    {
+      const auto *event = stmt->timing.as_if<SignalEventControl>();
+      if(
+        (event && event->edge != EdgeKind::None) ||
+        stmt->timing.kind == TimingControlKind::EventList)
+      {
+        auto &domain = process_clocks[module];
+        const auto *signal = process_edge(stmt->timing);
+        if(!signal || (domain.signal && domain.signal != signal))
+          domain.mixed = true;
+        else
+          domain.signal = signal;
+        // Recorded before any process is lowered, so a conflicting
+        // edge counts in either source order.
+        if(const auto reset = async_reset(*stmt))
+        {
+          if(domain.reset_clock && domain.reset_clock != reset->clock)
+            domain.reset_only = false;
+          domain.reset_clock = reset->clock;
+        }
+        else if(!signal || (domain.plain && domain.plain != signal))
+          domain.reset_only = false;
+        else
+          domain.plain = signal;
+      }
+    }
+  }
+}
+} // namespace slang_to_ebmc

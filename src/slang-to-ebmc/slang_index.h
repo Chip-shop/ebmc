@@ -1,0 +1,71 @@
+#ifndef EBMC_SLANG_INDEX_H
+#define EBMC_SLANG_INDEX_H
+
+#include <util/irep.h>
+
+#include <slang/ast/ASTVisitor.h>
+#include <slang/syntax/SyntaxFwd.h>
+#include <slang/syntax/SyntaxNode.h>
+
+#include <filesystem>
+#include <map>
+#include <set>
+#include <string>
+
+namespace slang_to_ebmc
+{
+using namespace slang;
+using namespace slang::ast;
+
+// Facts collected by the initial scans and declaration walk. The AST belongs
+// to this compilation. Lowering reads the index through a const reference.
+struct design_indext
+{
+  struct clock_domaint
+  {
+    const Symbol *signal = nullptr;
+    bool mixed = false;
+    // Recognized async-reset processes: their clock, the clock of the plain
+    // posedge processes, and whether every edge-triggered process is one of
+    // the two. mixed stays set for an async-reset process.
+    const Symbol *reset_clock = nullptr, *plain = nullptr;
+    bool reset_only = true;
+  };
+  std::map<irep_idt, clock_domaint> process_clocks;
+  std::map<const Symbol *, const Symbol *> input_origins;
+  std::set<const Symbol *> top_inputs;
+  std::set<const Symbol *> assertion_clocks;
+  std::map<std::filesystem::path, std::string> input_paths;
+  std::map<irep_idt, irept> declaration_attributes;
+  std::map<SourceLocation, const syntax::DelayedSequenceElementSyntax *> delays;
+  std::map<const syntax::SyntaxNode *, irep_idt> block_ids;
+  std::set<const syntax::SyntaxNode *> redeclarations;
+  std::map<const SubroutineSymbol *, bool> reaches_recursion;
+  std::set<const SubroutineSymbol *> value_returns;
+  // Enumerators by scope prefix and declarator, so a written initializer
+  // takes slang's evaluated value for this elaboration: one declaration is
+  // shared by every parameterization and generate iteration.
+  std::map<
+    std::pair<std::string, const syntax::SyntaxNode *>,
+    const EnumValueSymbol *>
+    enumerators;
+  // Elaborated enum types by scope prefix and syntax, so a 1-D packed base
+  // range whose written bounds cannot be expressed takes slang's evaluated
+  // range for this elaboration.
+  std::map<
+    std::pair<std::string, const syntax::EnumTypeSyntax *>,
+    const EnumType *>
+    enum_bases;
+  std::map<const Symbol *, const AssertionInstanceExpression *> local_examples;
+  // `#0 x = v;` statements of initial blocks that lower as the assignment.
+  std::set<const Statement *> zero_delay;
+
+  void index_zero_delay(const InstanceSymbol &, const Compilation &);
+  void index_top_inputs(const InstanceSymbol &);
+  void index_port(const InstanceSymbol &, const PortSymbol &);
+  void index_process(const irep_idt &module, const ProceduralBlockSymbol &);
+  bool index_calls(const SubroutineSymbol &);
+};
+} // namespace slang_to_ebmc
+
+#endif
