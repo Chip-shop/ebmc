@@ -192,8 +192,8 @@ module main(input wire clk, d);
 
 TEST_CASE("Unsupported timing stays local to the property", "[ebmc][verilog]")
 {
-  // Check elaboration only. The shared evaluator can refute a pending
-  // followed-by alternative before its last permissible match.
+  // A parallel antecedent can lose pending endpoints after a match.
+  // Keep this unsupported case local to the affected property.
   const std::string item = GENERATE(
     "p: assert property",
     "p: assume property",
@@ -203,7 +203,7 @@ TEST_CASE("Unsupported timing stays local to the property", "[ebmc][verilog]")
   const bool cover = item == "p: cover property";
   const bool restrict_item = item == "restrict property";
   const std::string body =
-    cover ? "a ##1 b" : "a |-> ((a ##[1:2] b) " + op + " d)";
+    cover ? "a ##1 b" : "a |-> ((a ##[1:2] b and a) " + op + " d)";
   temporary_filet file{"timing-gap", ".sv"};
   const auto path = file();
   const bool dual_first = cover && op == "#=#";
@@ -2711,7 +2711,7 @@ TEST_CASE("Property-local lowering never widens the design", "[ebmc][verilog]")
                           ? "q: assert property (@(posedge clk) " + use + ");\n"
                           : "default disable iff (" + use + ");\n";
   const std::string p =
-    "p: assert property (@(posedge clk) a |-> ((a ##[1:2] b) #-# d));\n";
+    "p: assert property (@(posedge clk) a |-> ((a ##[1:2] b and a) #-# d));\n";
   temporary_filet file{"local-widen", ".sv"};
   const auto path = file();
   std::ofstream(path)
@@ -3004,7 +3004,7 @@ endmodule
     std::ofstream(path) << R"(
 module main(input wire clk, a, b, d, input bit [3:0] v, input bit [1:0] idx);
   q: assert property (@(posedge clk) v[idx] == v[idx]);
-  p: assert property (@(posedge clk) a |-> ((a ##[1:2] b) #-# d));
+  p: assert property (@(posedge clk) a |-> ((a ##[1:2] b and a) #-# d));
   keep: assert property (@(posedge clk) a || !a);
 endmodule
 )";

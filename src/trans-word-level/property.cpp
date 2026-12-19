@@ -993,9 +993,18 @@ static obligationst property_obligations_rec(
 
     for(auto &match : matches)
     {
-      // drop pending matches
+      // A later endpoint can still satisfy the property even if every
+      // completed match failed. Keep its prefix condition without starting
+      // the consequent at a fictitious endpoint.
       if(match.is_pending())
+      {
+        if(allow_pending_matches)
+        {
+          disjuncts.push_back(match.condition());
+          t = no_timeframes - 1;
+        }
         continue;
+      }
 
       // empty match?
       if(match.empty_match() && overlapped)

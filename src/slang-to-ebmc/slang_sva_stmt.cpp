@@ -791,17 +791,21 @@ exprt sva_lowerert::assertion_expr(
     }
     if(sequence)
       ctx.gap(at, "sequence operand required");
-    // The shared followed-by evaluator can refute a still-pending alternative.
+    const bool followed_by = binary->op == B::OverlappedFollowedBy ||
+                             binary->op == B::NonOverlappedFollowedBy;
     if(
-      binary->op == B::OverlappedFollowedBy ||
-      binary->op == B::NonOverlappedFollowedBy)
-      ctx.gap(at, "followed-by");
-    if(
-      binary->op == B::OverlappedImplication ||
+      followed_by || binary->op == B::OverlappedImplication ||
       binary->op == B::NonOverlappedImplication)
     {
       auto lhs = assertion_expr(binary->left, kind, true);
       auto rhs = assertion_expr(binary->right, kind, false);
+      if(followed_by)
+        return sva_followed_by_exprt{
+          std::move(lhs),
+          binary->op == B::OverlappedFollowedBy
+            ? ID_sva_overlapped_followed_by
+            : ID_sva_nonoverlapped_followed_by,
+          std::move(rhs)};
       if(binary->op == B::OverlappedImplication)
         return sva_overlapped_implication_exprt{std::move(lhs), std::move(rhs)};
       return sva_non_overlapped_implication_exprt{
