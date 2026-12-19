@@ -196,7 +196,9 @@ protected:
   void build_module(const symbolt &module_symbol);
   void build_module_item(const verilog_module_itemt &);
   void build_always(const verilog_always_baset &);
-  void build_initial(const verilog_initialt &);
+  std::vector<std::pair<verilog_initialt, std::optional<exprt>>>
+    initial_processes;
+  void build_initial(const verilog_initialt &, statet::value_mapt &);
   void build_continuous_assign(const verilog_continuous_assignt &);
   void build_module_item_decl(const verilog_declt &);
   void build_property(const verilog_assert_assume_cover_module_itemt &);
@@ -2260,7 +2262,17 @@ exprt verilog_rtl_buildert::slice_of(
   const symbol_exprt &symbol,
   const verilog_rtl_slicet &slice)
 {
-  if(slice == whole_slice(symbol))
+  const auto whole = whole_slice(symbol);
+  // Before procedural writes, initialized variables already have their
+  // declaration values, including the untouched bits of a partial write.
+  if(property_context == verilog_rtl_propertyt::contextt::INITIAL)
+  {
+    const auto it = rtl.initial_values.find(symbol.get_identifier());
+    if(it != rtl.initial_values.end())
+      return extract_range(it->second.at(whole), whole, slice);
+  }
+
+  if(slice == whole)
     return symbol;
 
   // A packed struct/union/array does not have a bit-vector type; its
@@ -2314,6 +2326,13 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
 
       return composed;
     }
+
+    // Only active process reads need the declaration fallback. Concurrent
+    // properties and previously captured NBA indices use separate states.
+    if(
+      state.scheduled &&
+      property_context == verilog_rtl_propertyt::contextt::INITIAL)
+      return slice_of(symbol_expr, whole_slice(symbol_expr));
 
     return expr;
   }
@@ -7016,7 +7035,9 @@ Function: verilog_rtl_buildert::build_initial
 
 \*******************************************************************/
 
-void verilog_rtl_buildert::build_initial(const verilog_initialt &module_item)
+void verilog_rtl_buildert::build_initial(
+  const verilog_initialt &module_item,
+  statet::value_mapt &writes)
 {
   auto old_context = property_context;
   property_context = verilog_rtl_propertyt::contextt::INITIAL;
@@ -7034,7 +7055,7 @@ void verilog_rtl_buildert::build_initial(const verilog_initialt &module_item)
     if(is_cycle_local(identifier))
       continue;
 
-    auto &slice_map = rtl.initial_values[identifier];
+    auto &slice_map = writes[identifier];
 
     for(auto &slice_entry : value_entry.second)
       write_slice(slice_map, slice_entry.first, slice_entry.second);
@@ -7097,7 +7118,8 @@ void verilog_rtl_buildert::build_module_item(
   }
   else if(module_item.id() == ID_initial)
   {
-    build_initial(to_verilog_initial(module_item));
+    initial_processes.emplace_back(
+      to_verilog_initial(module_item), default_disable_iff);
   }
   else if(module_item.id() == ID_inst)
   {
@@ -7152,6 +7174,22 @@ verilog_rtlt verilog_rtl_buildert::build(
   const symbolt &module_symbol = ns.lookup(module);
 
   build_module(module_symbol);
+
+  // Static declaration assignments precede every initial process (1800-2017
+  // 6.8, 10.5). Keep their values separate until all processes have read
+  // the same starting state, irrespective of module item order.
+  statet::value_mapt writes;
+  for(auto &process : initial_processes)
+  {
+    default_disable_iff = std::move(process.second);
+    build_initial(process.first, writes);
+  }
+  default_disable_iff.reset();
+  for(auto &entry : writes)
+    for(auto &part : entry.second)
+      write_slice(
+        rtl.initial_values[entry.first], part.first, std::move(part.second));
+
   // Detect floating slices before finalizing the physical net drivers.
   auto reads =
     report_undriven ? find_undriven(true) : verilog_rtlt::undriven_mapt{};
