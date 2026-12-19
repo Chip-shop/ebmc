@@ -4,8 +4,11 @@
 #include <slang/ast/types/NetType.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxPrinter.h>
+#include <verilog/verilog_bits.h>
 
 #include "slang_expr.h"
+
+#include <bit>
 
 namespace slang_to_ebmc
 {
@@ -15,6 +18,15 @@ type_lowerert::alias_target(const TypeAliasType &alias) const
   const auto parameter = ctx.design.type_parameters.find(&alias);
   return parameter == ctx.design.type_parameters.end() ? alias.targetType
                                                        : *parameter->second;
+}
+
+size_t type_lowerert::tag_bits(const Type &type)
+{
+  const auto &c = type.getCanonicalType();
+  if(const auto *packed = c.as_if<PackedUnionType>())
+    return packed->tagBits;
+  return std::max<size_t>(
+    1, std::bit_width(c.as<UnpackedUnionType>().fields.size() - 1));
 }
 
 typet type_lowerert::type(
@@ -83,10 +95,29 @@ typet type_lowerert::type(
     result.set(ID_C_identifier, found->second);
     return result;
   }
+  if(c.isTaggedUnion())
+  {
+    // The tag is the declaration index in the high bits. Unpacked unions
+    // use the same internal layout, with room for the largest payload.
+    size_t width = 0;
+    for(const auto &field : c.as<Scope>().membersOfType<FieldSymbol>())
+    {
+      ctx.check_attributes(field);
+      if(field.getType().isVoid())
+        continue;
+      if(!field.getType().isFixedSize() || field.getInitializer())
+        ctx.gap(field.location, "dynamic or initialized tagged member");
+      const auto member = type(field.getType(), field.location, &field);
+      width = std::max(width, numeric_cast_v<size_t>(verilog_bits(member)));
+    }
+    width += tag_bits(c);
+    return c.isSigned() ? typet{signedbv_typet{width}}
+                        : typet{unsignedbv_typet{width}};
+  }
   if(c.isStruct() || c.isUnion())
   {
     const auto *u = c.as_if<PackedUnionType>();
-    if(c.isTaggedUnion() || (u && u->isSoft))
+    if(u && u->isSoft)
       ctx.gap(at, "unsupported aggregate");
     struct_union_typet::componentst fields;
     bitwidth_t widest = 0;
@@ -507,6 +538,8 @@ std::optional<typet> type_lowerert::declaration_type(
   }
   if(const auto *record = written->as_if<syntax::StructUnionTypeSyntax>())
   {
+    if(record->taggedOrSoft.kind == parsing::TokenKind::TaggedKeyword)
+      return {}; // The resolved declarator already carries the encoded type.
     if(record->taggedOrSoft || !record->dimensions.empty())
       ctx.gap(record->sourceRange().start(), "aggregate declaration");
     typet result{
