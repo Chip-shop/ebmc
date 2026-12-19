@@ -693,6 +693,7 @@ protected:
 
   // fresh values of automatic variables without an initializer
   std::size_t automatic_unknowns = 0;
+  std::size_t read_unknowns = 0;
   std::optional<exprt>
   automatic_default(const typet &, const irep_idt &identifier);
   void initialize_automatic_locals(const symbolt &, statet &, const framest &);
@@ -2493,6 +2494,41 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
 
   for(auto &op : expr.operands())
     op = substitute(op, state);
+
+  // Slang represents four-state storage with one bit per bit. Allocate X
+  // after substitution so loop iterations and inlined calls get independent
+  // choices, while all uses of a captured result share the same choice.
+  if(expr.get_bool("#free_x_read"))
+  {
+    expr.remove("#free_x_read");
+    auto fresh = [&]
+    {
+      return nondet_symbol_exprt{
+        id2string(module) + "::read_x" + std::to_string(read_unknowns++),
+        expr.type()};
+    };
+    if(expr.id() == ID_verilog_bit_select)
+    {
+      const auto &select = to_verilog_bit_select_expr(expr);
+      const auto &type = select.src().type();
+      const auto *array =
+        type.id() == ID_array ? &to_verilog_array_type(type) : nullptr;
+      const auto low =
+        array ? array->offset() : to_verilog_vector_type(type).offset();
+      const auto size = array ? array->size_int() : verilog_bits(type);
+      if(auto valid = index_in_range(select.index(), low, low + size - 1))
+        return if_exprt{*valid, expr, fresh()};
+    }
+    else
+    {
+      // The normal indexed slice zero-fills missing bits. Slice all ones
+      // with the same coordinates to identify just those missing bits.
+      auto mask = expr;
+      auto &src = to_verilog_indexed_part_select_plus_or_minus_expr(mask).src();
+      src = from_integer(-1, src.type());
+      return bitor_exprt{expr, bitand_exprt{fresh(), bitnot_exprt{mask}}};
+    }
+  }
 
   return expr;
 }
@@ -7308,6 +7344,10 @@ verilog_rtl_buildert::build_appended_properties(
 
   for(auto &item : items)
     build_property(item);
+
+  if(read_unknowns)
+    throw verilog_rtl_appended_unsupportedt{
+      "the property needs fresh X values"};
 
   default_disable_iff = {};
 
