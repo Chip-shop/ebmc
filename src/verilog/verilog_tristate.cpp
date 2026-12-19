@@ -101,7 +101,10 @@ exprt high_z(std::size_t width)
 
 // Collect positive evidence for a driven 0, 1, or x independently for
 // each bit. z supplies no evidence. This also handles an empty driver set.
-exprt resolve(const std::vector<exprt> &drivers, std::size_t width)
+exprt resolve(
+  const std::vector<exprt> &drivers,
+  std::size_t width,
+  const irep_idt &kind = ID_wire)
 {
   if(drivers.empty())
     return high_z(width);
@@ -117,6 +120,18 @@ exprt resolve(const std::vector<exprt> &drivers, std::size_t width)
     driven_x = bitor_exprt{driven_x, bitand_exprt{bitnot_exprt{a}, b}};
   }
   auto z = bitnot_exprt{bitor_exprt{bitor_exprt{driven0, driven1}, driven_x}};
+  // IEEE 1800 6.6. A wired zero (one) dominates even an unknown
+  // driver on a wired AND (OR). All released drivers still give Z.
+  if(kind == ID_wand || kind == ID_triand)
+  {
+    driven1 = bitand_exprt{driven1, bitnot_exprt{driven0}};
+    driven_x = bitand_exprt{driven_x, bitnot_exprt{driven0}};
+  }
+  else if(kind == ID_wor || kind == ID_trior)
+  {
+    driven0 = bitand_exprt{driven0, bitnot_exprt{driven1}};
+    driven_x = bitand_exprt{driven_x, bitnot_exprt{driven1}};
+  }
   auto x = bitor_exprt{driven_x, bitand_exprt{driven0, driven1}};
   return pack(
     bitor_exprt{z, bitand_exprt{driven1, bitnot_exprt{x}}}, bitor_exprt{z, x});
@@ -1201,7 +1216,8 @@ void verilog_resolve_nets(
           net, true, d.value, numeric_cast_v<std::size_t>(d.slice.width())),
         d.slice,
         width));
-    auto drive = simplify_expr(resolve(drives, width), ns);
+    const auto kind = net.type.get("#net_kind");
+    auto drive = simplify_expr(resolve(drives, width, kind), ns);
     drive.type() = encoded_type(width);
     if(connected.count(entry.first) && !drives.empty() && !drive.is_constant())
     {
@@ -1212,7 +1228,6 @@ void verilog_resolve_nets(
     }
 
     exprt fallback = nil_exprt{};
-    const auto kind = net.type.get("#net_kind");
     if(kind == ID_trireg)
     {
       auto saved = auxiliary(net, "charge", visible.type(), true);

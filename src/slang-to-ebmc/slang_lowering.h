@@ -113,7 +113,7 @@ class loweringt
   void instance_item(
     const InstanceSymbol &child,
     std::map<const syntax::SyntaxNode *, std::size_t> &groups);
-  void switch_item(
+  void primitive_item(
     const PrimitiveInstanceSymbol &gate,
     std::map<const syntax::SyntaxNode *, std::size_t> &groups);
   void lower_module(const InstanceSymbol &instance, module_typet mt);

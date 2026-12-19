@@ -220,6 +220,12 @@ void loweringt::declare(
     if(net->netType.netKind != NetType::Wire)
     {
       static const std::map<NetType::NetKind, irep_idt> kinds = {
+        {NetType::Supply0, ID_supply0},
+        {NetType::Supply1, ID_supply1},
+        {NetType::WAnd, ID_wand},
+        {NetType::WOr, ID_wor},
+        {NetType::TriAnd, ID_triand},
+        {NetType::TriOr, ID_trior},
         {NetType::Tri, ID_tri},
         {NetType::Tri0, ID_tri0},
         {NetType::Tri1, ID_tri1},
@@ -227,9 +233,19 @@ void loweringt::declare(
         {NetType::UWire, ID_uwire}};
       const auto kind = kinds.find(net->netType.netKind);
       if(
-        kind == kinds.end() || port || !is_tristate_net_type(result.type) ||
+        kind == kinds.end() || !is_tristate_net_type(result.type) ||
         aggregate(result.type))
         ctx.gap(at, "net " + std::string(s.name));
+      const auto id = kind->second;
+      const bool supported_output = id == ID_supply0 || id == ID_supply1 ||
+                                    id == ID_wand || id == ID_wor ||
+                                    id == ID_triand || id == ID_trior;
+      if(
+        port &&
+        (!supported_output || port->direction != ArgumentDirection::Out))
+        ctx.gap(at, "net port " + std::string(s.name));
+      if(supported_output)
+        ctx.recovery.widen(at, "wired or supply net");
       result.type.set("#net_kind", kind->second);
     }
   }
@@ -566,13 +582,16 @@ void loweringt::declaration_item(const ValueSymbol &s)
 
   const auto *parent = s.getSyntax()->parent.get();
   const bool port = symbol.is_input || symbol.is_output;
+  const auto kind = symbol.type.get("#net_kind");
+  // A supply declaration also creates its constant driver, even on a port.
+  if(kind == ID_supply0 || kind == ID_supply1)
+    return declaration(symbol, kind, nullptr, parent, nullptr);
   // Slang merges a non-ANSI port and its redeclaration into one symbol.
   // Emit the redeclaration here, in source order with its local siblings.
   if(
     port && (!parent || (parent->kind != syntax::SyntaxKind::DataDeclaration &&
                          parent->kind != syntax::SyntaxKind::NetDeclaration)))
     return;
-  const auto kind = symbol.type.get("#net_kind");
   declaration(
     symbol,
     symbol.is_lvalue ? ID_reg
@@ -845,7 +864,7 @@ void loweringt::instance_parameters(
   }
 }
 
-void loweringt::switch_item(
+void loweringt::primitive_item(
   const PrimitiveInstanceSymbol &gate,
   std::map<const syntax::SyntaxNode *, std::size_t> &groups)
 {
@@ -855,17 +874,22 @@ void loweringt::switch_item(
     syntax ? syntax->as_if<syntax::HierarchicalInstanceSyntax>() : nullptr;
   const irep_idt kind{std::string(gate.primitiveType.name)};
   const auto [drive0, drive1] = gate.getDriveStrength();
-  if(!instance || !instance->parent || !is_tristate_switch(kind))
+  const auto primitive = gate.primitiveType.primitiveKind;
+  const bool logic = primitive == PrimitiveSymbol::NInput ||
+                     primitive == PrimitiveSymbol::NOutput;
+  if(logic)
+    ctx.recovery.widen(at, "logic gate");
+  if(!instance || !instance->parent || (!logic && !is_tristate_switch(kind)))
     ctx.gap(at, "primitive " + id2string(kind));
   if(drive0 || drive1 || gate.getDelay())
-    ctx.gap(at, "delayed or strength-qualified switch");
+    ctx.gap(at, "delayed or strength-qualified primitive");
   for(const auto *connection : instance->connections)
     if(!connection->attributes.empty())
-      ctx.gap(at, "switch connection attributes");
+      ctx.gap(at, "primitive connection attributes");
 
   const auto anon = ctx.design.block_ids.find(instance);
   if(!instance->decl && anon == ctx.design.block_ids.end())
-    ctx.gap(at, "unindexed switch instance");
+    ctx.gap(at, "unindexed primitive instance");
   const auto base = instance->decl ? std::string(gate.name) : anon->second;
   auto symbol =
     current.named_symbol(ctx, base, typet{ID_primitive_module_instance}, at);
@@ -878,25 +902,36 @@ void loweringt::switch_item(
   item.type() = bool_typet{};
   item.add_source_location() = location(ctx.sources, at);
   const auto ports = gate.getPortConnections();
-  if(ports.size() != gate.primitiveType.ports.size() || ports.empty())
-    ctx.gap(at, "switch terminal count");
+  if(
+    ports.size() < 2 ||
+    (!logic && ports.size() != gate.primitiveType.ports.size()))
+    ctx.gap(at, "primitive terminal count");
+  const auto outputs =
+    primitive == PrimitiveSymbol::NOutput ? ports.size() - 1 : 1;
   for(const auto *port : ports)
   {
-    const bool output = item.connections().empty();
+    const bool output = item.connections().size() < outputs;
     if(output)
       if(const auto *assignment = port->as_if<AssignmentExpression>())
         port = &assignment->left();
     const auto &terminal = port->unwrapImplicitConversions();
-    const auto *ref = terminal.as_if<ValueExpressionBase>();
-    if(
-      terminal.type->getBitWidth() != 1 ||
-      (output && (!ref || ref->symbol.kind != SymbolKind::Net)))
-      ctx.gap(at, "non-scalar switch terminal or non-net output");
+    if(terminal.type->getBitWidth() != 1)
+      ctx.gap(at, "non-scalar primitive terminal");
+    if(output)
+    {
+      const auto *ref = terminal.getSymbolReference();
+      if(
+        !ref || (ref->kind != SymbolKind::Net &&
+                 !(logic && ref->kind == SymbolKind::Variable)))
+        ctx.gap(at, "primitive output");
+    }
     auto value = exprs.expression(terminal, output);
     if(
       aggregate(value.type()) ||
       value.type().get(ID_C_verilog_type) == ID_verilog_enum)
-      ctx.gap(at, "aggregate or enum switch terminal");
+      ctx.gap(at, "aggregate or enum primitive terminal");
+    if(logic && !output)
+      value = boolean(std::move(value));
     item.connections().push_back(std::move(value));
   }
   auto &items = current.items.module_items();
@@ -1575,7 +1610,7 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
       instance_item(s.as<InstanceSymbol>(), groups);
       break;
     case SymbolKind::PrimitiveInstance:
-      switch_item(s.as<PrimitiveInstanceSymbol>(), groups);
+      primitive_item(s.as<PrimitiveInstanceSymbol>(), groups);
       break;
     case SymbolKind::EmptyMember:
       current.items.module_items().emplace_back(ID_verilog_empty_item);
