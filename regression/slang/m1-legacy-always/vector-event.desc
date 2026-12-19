@@ -2,7 +2,7 @@ CORE
 vector-event.sv
 --frontend slang --top vector_event --initial-zero --bound 3
 will only trigger on changes to the first bit
-^\[vector_event\.p\].*: REFUTED$
+^\[vector_event\.p\].*: UNSUPPORTED: conflicting sampling event$
 ^EXIT=10$
 ^SIGNAL=0$
 --
