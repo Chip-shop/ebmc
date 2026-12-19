@@ -240,6 +240,16 @@ void loweringt::declare(
     result.type.get(ID_C_verilog_vector_type).empty())
     result.type.set(ID_C_verilog_vector_type, ID_wire);
   result.is_lvalue = s.kind == SymbolKind::Variable;
+  if(const auto *var = s.as_if<VariableSymbol>();
+     var && var->flags.has(VariableFlags::CheckerFreeVariable))
+  {
+    // A free checker variable can take a fresh value at every sample.
+    if(
+      s.getInitializer() || aggregate(result.type) ||
+      !result.type.get("#verilog_any").empty())
+      ctx.gap(at, "initialized, aggregate or attributed checker free variable");
+    result.type.set("#verilog_any", "anyseq");
+  }
   if(port)
   {
     const bool inout = port->direction == ArgumentDirection::InOut;
@@ -991,11 +1001,12 @@ void loweringt::check_generate_loop(const GenerateBlockArraySymbol &loop) const
     ctx.gap(loop.location, "invalid terminal genvar assignment");
 }
 
-void loweringt::generate_block(
-  const GenerateBlockSymbol &block,
+void loweringt::scoped_items(
+  const Scope &scope,
   const std::string &name,
   declaration_passt *declarations)
 {
+  const auto &block = scope.asSymbol();
   auto &names = current.names;
   if(declarations)
     ctx.add(
@@ -1008,11 +1019,11 @@ void loweringt::generate_block(
        body && body->beginName)
       names.lexical_prefix +=
         std::string(body->beginName->name.valueText()) + ".";
-  names.scope = &block;
+  names.scope = &scope;
   names.prefix += name + ".";
   verilog_module_exprt::module_itemst enclosing;
   enclosing.swap(current.items.module_items());
-  members(block, declarations);
+  members(scope, declarations);
   if(!declarations)
   {
     verilog_generate_blockt item{name, std::move(current.items.module_items())};
@@ -1340,6 +1351,25 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
       }
       continue;
     }
+    if(const auto *instance = s.as_if<CheckerInstanceSymbol>())
+    {
+      // Slang substitutes input actuals in each elaborated body, including
+      // bind products. Keep local storage and property names per instance.
+      const auto &body = instance->body;
+      if(body.isProcedural || s.name.empty())
+        ctx.gap(s.location, "procedural or unnamed checker");
+      if(declarations)
+      {
+        ctx.recovery.widen(s.location, "checker instance");
+        for(const auto &port : instance->getPortConnections())
+          if(
+            port.formal.kind != SymbolKind::AssertionPort ||
+            !port.attributes.empty())
+            ctx.gap(s.location, "checker output or attributed connection");
+      }
+      scoped_items(body, std::string(s.name), declarations);
+      continue;
+    }
     if(const auto *loop = s.as_if<GenerateBlockArraySymbol>())
     {
       const auto name = loop->getExternalName();
@@ -1355,7 +1385,7 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
         const auto *index = block->getArrayIndex();
         if(!index || index->hasUnknown() || index->isNegative())
           ctx.gap(s.location, "invalid genvar index");
-        generate_block(
+        scoped_items(
           *block,
           name + "[" + index->toString(LiteralBase::Decimal, false) + "]",
           declarations);
@@ -1365,7 +1395,7 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     if(const auto *block = s.as_if<GenerateBlockSymbol>())
     {
       if(!block->isUninstantiated)
-        generate_block(*block, block->getExternalName(), declarations);
+        scoped_items(*block, block->getExternalName(), declarations);
       continue;
     }
     if(const auto *p = s.as_if<TypeParameterSymbol>())
@@ -1414,6 +1444,10 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     }
     switch(s.kind)
     {
+    case SymbolKind::Checker:
+    case SymbolKind::AssertionPort:
+      // The declaration and formals are consumed at each instance.
+      break;
     case SymbolKind::LetDecl:
       // Slang substitutes the bound expression at each reference (11.12).
       ctx.recovery.widen(s.location, "let declaration");

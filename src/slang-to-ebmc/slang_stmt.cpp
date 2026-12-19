@@ -420,7 +420,7 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
         return sva.assertion(
           b->body,
           std::string(b->blockSymbol->name),
-          procedure.assertion_site());
+          procedure.assertion_site(interface_scope));
       // Slang binds a for declaration as a synthetic block containing
       // variable initializers followed by the loop. Native owns them in op0.
       if(b->syntax && b->syntax->kind == syntax::SyntaxKind::ForLoopStatement)
@@ -539,7 +539,7 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
   if(
     s.as_if<ImmediateAssertionStatement>() ||
     s.as_if<ConcurrentAssertionStatement>())
-    return sva.assertion(s, "", procedure.assertion_site());
+    return sva.assertion(s, "", procedure.assertion_site(interface_scope));
   if(const auto *stmts = s.as_if<StatementList>())
   {
     result.id(ID_block);
@@ -1395,9 +1395,18 @@ const Symbol *process_edge(const TimingControl &timing)
     !event || event->edge != EdgeKind::PosEdge || event->iffCondition ||
     event->expr.type->getBitWidth() != 1)
     return nullptr;
-  const auto *ref = event->expr.as_if<ValueExpressionBase>();
+  // A typed checker input can insert a scalar conversion
+  // between bit and logic. It preserves the edge in the cycle model.
+  const Expression *signal = &event->expr;
+  if(const auto *cast = signal->as_if<ConversionExpression>();
+     cast &&
+     (!cast->syntax ||
+      cast->syntax->kind == syntax::SyntaxKind::IdentifierName) &&
+     cast->type->isScalar() && cast->operand().type->isScalar())
+    signal = &cast->operand();
+  const auto *ref = signal->as_if<ValueExpressionBase>();
   if(
-    !ref || (event->expr.kind == ExpressionKind::HierarchicalValue &&
+    !ref || (signal->kind == ExpressionKind::HierarchicalValue &&
              !interface_member(ref->symbol)))
     return nullptr;
   if(const auto *port = ref->symbol.as_if<ModportPortSymbol>())
@@ -1486,6 +1495,8 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
         at,
         ff ? "always_ff without event control"
            : "always without event control");
+    if(legacy && current.names.in_checker() && !process_edge(timed->timing))
+      ctx.gap(at, "checker always without a single posedge");
     if(ctx.design.clocks)
       if(auto gated = ctx.design.clocks->gated_statement(*this, p, *timed))
       {

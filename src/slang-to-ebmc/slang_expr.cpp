@@ -737,6 +737,10 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     if(found == ctx.identifiers.end())
       ctx.gap(at, "reference " + std::string(ref->symbol.name));
     if(as_lvalue)
+      if(const auto *var = ref->symbol.as_if<VariableSymbol>();
+         var && var->flags.has(VariableFlags::CheckerFreeVariable))
+        ctx.gap(at, "assignment to checker free variable");
+    if(as_lvalue)
       if(auto it = ctx.reset_targets.find(&ref->symbol);
          it != ctx.reset_targets.end())
       {
