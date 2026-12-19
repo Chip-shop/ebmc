@@ -187,28 +187,10 @@ void check_assertion_bindings(
     if(mode == assertion_checkt::incomplete)
       return;
   }
-  const auto ports = [&](const Symbol &s)
-  {
-    if(
-      (s.kind == SymbolKind::Property &&
-       !s.as<PropertySymbol>().ports.empty()) ||
-      (s.kind == SymbolKind::Sequence && !s.as<SequenceSymbol>().ports.empty()))
-      reject(s.location, "named assertion formal ports");
-  };
-  // Native elaborates packages and compilation-unit declarations even
-  // when the selected module does not refer to them.
-  for(const auto *unit : compilation.getCompilationUnits())
-    for(const auto &s : unit->members())
-    {
-      ports(s);
-      if(auto *package = s.as_if<PackageSymbol>())
-        for(const auto &member : package->members())
-          ports(member);
-    }
-
+  // The syntax walk above still prevents native retries with formals.
+  // In an elaborated design slang has already bound each use separately.
+  const AssertionInstanceExpression *outer = nullptr;
   auto visitor = makeVisitor(
-    [&](auto &, const PropertySymbol &s) { ports(s); },
-    [&](auto &, const SequenceSymbol &s) { ports(s); },
     [&](auto &v, const GenerateBlockSymbol &s)
     {
       if(!s.isUninstantiated)
@@ -227,7 +209,9 @@ void check_assertion_bindings(
     },
     [&](auto &v, const AssertionInstanceExpression &instance)
     {
-      ports(instance.symbol);
+      for(const auto &[formal, actual] : instance.arguments)
+        if(formal->isLocalVar())
+          reject(formal->location, "local variable assertion formal");
       if(mode == assertion_checkt::retry)
         for(const auto *var : instance.localVars)
           if(const auto *init = var->getInitializer())
@@ -235,13 +219,29 @@ void check_assertion_bindings(
               reject(
                 init->sourceRange.start(),
                 "widened assertion local operation on retry");
-      const auto at = instance.sourceRange.start();
+      auto at = instance.sourceRange.start();
+      // An untyped argument can expand to a named call. Slang relocates
+      // it to the formal use, which may precede the actual's declaration.
+      if(outer && instance.syntax)
+        for(const auto &[formal, actual] : outer->arguments)
+        {
+          if(formal->name != instance.syntax->getFirstToken().valueText())
+            continue;
+          const auto *arg = std::get_if<const Expression *>(&actual);
+          const auto *call = arg && *arg
+                               ? (*arg)->as_if<AssertionInstanceExpression>()
+                               : nullptr;
+          if(call && &call->symbol == &instance.symbol)
+            at = call->sourceRange.start();
+        }
       if(
         instance.isRecursiveProperty ||
         !sources.isBeforeInCompilationUnit(instance.symbol.location, at)
            .value_or(false))
         reject(at, "recursive or forward named assertion");
+      const auto *previous = std::exchange(outer, &instance);
       v.visitDefault(instance);
+      outer = previous;
     });
   for(const auto *top : tops)
     top->visit(visitor);
@@ -411,6 +411,10 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
     }
     ctx.gap(at, "named repetition");
   };
+  if(auto *event = n.as_if<SignalEventExpressionSyntax>();
+     event && event->edge.kind == parsing::TokenKind::PosEdgeKeyword &&
+     !event->iffClause)
+    return op(ID_posedge, {declaration_body(*event->expr)});
   if(auto *s = n.as_if<SimpleSequenceExprSyntax>())
     return repeated(declaration_body(*s->expr), s->repetition);
   if(auto *s = n.as_if<ParenthesizedExpressionSyntax>())
@@ -472,12 +476,20 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
     }
     else
     {
-      // A let has no RTL symbol, including when imported from a package.
-      const auto *decl = Lookup::unqualified(*current.names.scope, name);
-      ref = types.written_identifier(
-        n.as<ExpressionSyntax>(),
-        false,
-        !decl || decl->kind != SymbolKind::LetDecl);
+      // Formals and let declarations have no independent RTL symbol.
+      const auto *decl = Lookup::unqualified(*assertions.declaration, name);
+      if(decl && decl->kind == SymbolKind::AssertionPort)
+      {
+        ref = exprt{ID_verilog_identifier};
+        ref->set(ID_base_name, name);
+        ref->set(
+          ID_scope, current.names.lexical_prefix + assertions.scope + name);
+      }
+      else
+        ref = types.written_identifier(
+          n.as<ExpressionSyntax>(),
+          false,
+          !decl || decl->kind != SymbolKind::LetDecl);
     }
     if(!ref)
       ctx.gap(at, "unresolved assertion identifier");
@@ -646,10 +658,20 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
     exprt arguments;
     for(const auto *argument : s->arguments->parameters)
     {
-      const auto *argument_expr = argument->as_if<OrderedArgumentSyntax>();
-      if(!argument_expr)
-        ctx.gap(at, "named sample argument");
-      arguments.add_to_operands(declaration_body(*argument_expr->expr));
+      if(const auto *ordered = argument->as_if<OrderedArgumentSyntax>())
+        arguments.add_to_operands(declaration_body(*ordered->expr));
+      else if(const auto *named = argument->as_if<NamedArgumentSyntax>())
+      {
+        auto arg = op(
+          ID_verilog_named_port_connection,
+          {named->expr ? declaration_body(*named->expr) : nil_exprt{}});
+        arg.set(ID_base_name, std::string(named->name.valueText()));
+        arguments.add_to_operands(std::move(arg));
+      }
+      else if(argument->kind == K::EmptyArgument)
+        arguments.add_to_operands(nil_exprt{});
+      else
+        ctx.gap(at, "unsupported assertion argument");
     }
     return op(ID_function_call, {std::move(function), std::move(arguments)});
   }
@@ -711,10 +733,12 @@ void sva_lowerert::assertion_declarations(
 
 void sva_lowerert::named_declaration(const Symbol &symbol)
 {
+  assertions.declaration = &symbol.as<Scope>();
   assertions.scope = std::string(symbol.name) + ".";
   const ScopeGuard restore(
     [&]
     {
+      assertions.declaration = nullptr;
       assertions.scope.clear();
       assertions.pending_locals.clear();
     });
@@ -849,9 +873,22 @@ exprt sva_lowerert::named_call(
   bool sequence) const
 {
   const auto at = call.sourceRange.start();
+  // Sequence and property actuals are themselves bound instances of the
+  // formal. They have a body but no independent declaration or RTL symbol.
+  const auto *clock = call.body.as_if<ClockingAssertionExpr>();
+  const auto &body = clock ? clock->expr : call.body;
+  if(call.isRecursiveProperty)
+    ctx.gap(at, "recursive named assertion");
   if(
-    call.symbol.getParentScope() != current.names.scope ||
-    !call.arguments.empty() || call.isRecursiveProperty)
+    (clock || !body.as_if<SimpleAssertionExpr>()) && !assertions.samples.active)
+    ctx.gap(at, "unverified named assertion clock");
+  if(call.symbol.kind == SymbolKind::AssertionPort)
+  {
+    if(sequence && !call.type->isSequenceType())
+      ctx.gap(at, "property in sequence position");
+    return assertion_expr(body, kind, sequence);
+  }
+  if(call.symbol.getParentScope() != current.names.scope)
     ctx.gap(at, "named assertion scope or arguments");
   if(auto bad = ctx.recovery.invalid_declarations.find(&call.symbol);
      bad != ctx.recovery.invalid_declarations.end())
@@ -867,11 +904,6 @@ exprt sva_lowerert::named_call(
     !is_sequence &&
     (sequence || entry.type.id() != ID_verilog_sva_named_property))
     ctx.gap(at, "property in sequence position");
-  const auto *clock = call.body.as_if<ClockingAssertionExpr>();
-  const auto &body = clock ? clock->expr : call.body;
-  if(
-    (clock || !body.as_if<SimpleAssertionExpr>()) && !assertions.samples.active)
-    ctx.gap(at, "unverified named assertion clock");
   sva_sequence_property_instance_exprt instance{
     entry.symbol_expr(),
     {},

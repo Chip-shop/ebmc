@@ -11,6 +11,20 @@
 
 namespace slang_to_ebmc
 {
+// Slang checks constantness and range after substituting assertion
+// arguments. The written bound alone cannot identify this call's value.
+bool parameterized_assertion(const syntax::SyntaxNode &node)
+{
+  for(auto *p = node.parent.get(); p; p = p->parent.get())
+  {
+    if(auto *s = p->as_if<syntax::SequenceDeclarationSyntax>())
+      return s->portList && !s->portList->ports.empty();
+    if(auto *s = p->as_if<syntax::PropertyDeclarationSyntax>())
+      return s->portList && !s->portList->ports.empty();
+  }
+  return false;
+}
+
 namespace
 {
 using U = UnaryAssertionOperator;
@@ -647,7 +661,9 @@ temporal_hazard(const AssertionExpr &a, bool disabled, bool cover, bool retry)
           written_operator<UnarySelectPropertyExprSyntax>(*u);
         const size_t lo = u->range->min;
         if(
-          !syntax || !syntax->selector || !safe_selector(*syntax->selector) ||
+          !syntax || !syntax->selector ||
+          (!safe_selector(*syntax->selector) &&
+           !parameterized_assertion(*syntax)) ||
           !u->range->max || lo > *u->range->max || *u->range->max > limit)
         {
           record(temporal_hazard_kindt::unsafe, "unsafe temporal bound");
@@ -1381,7 +1397,9 @@ std::optional<exprt> sva_lowerert::temporal_property(
     }
     const auto *syntax = written_operator<UnarySelectPropertyExprSyntax>(*u);
     if(
-      !syntax || !syntax->selector || !safe_selector(*syntax->selector) ||
+      !syntax || !syntax->selector ||
+      (!safe_selector(*syntax->selector) &&
+       !parameterized_assertion(*syntax)) ||
       !u->range->max || *u->range->max < u->range->min)
       ctx.gap(at, "unsafe temporal bound");
     const auto lo = u->range->min, hi = *u->range->max;

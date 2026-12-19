@@ -90,7 +90,7 @@ bool sva_lowerert::same_tick(
                          : nullptr;
     if(!call)
       break;
-    if(!call->localVars.empty() || !call->arguments.empty())
+    if(!call->localVars.empty())
       return false;
     e = &call->body;
   }
@@ -374,7 +374,9 @@ constant_exprt sva_lowerert::delay_bound(
   if(const auto *parens = syntax.as_if<syntax::ParenthesizedExpressionSyntax>())
     return delay_bound(*parens->expression, ticks);
   exprt value;
-  if(syntax.kind == K::IntegerLiteralExpression)
+  if(parameterized_assertion(syntax))
+    value = from_integer(ticks, integer_typet{});
+  else if(syntax.kind == K::IntegerLiteralExpression)
   {
     const std::string text{syntax.getFirstToken().rawText()};
     value = convert_integral_literal(text);
@@ -470,7 +472,9 @@ exprt sva_lowerert::repeat_sequence(
   // expressions before expanding them into copies of the operand.
   auto count = [&](const syntax::ExpressionSyntax &expr, uint32_t n)
   {
-    if(expr.kind != syntax::SyntaxKind::IntegerLiteralExpression)
+    if(
+      expr.kind != syntax::SyntaxKind::IntegerLiteralExpression &&
+      !parameterized_assertion(expr))
       ctx.gap(at, "nonliteral repetition count");
     return delay_bound(expr, n);
   };
@@ -666,6 +670,8 @@ exprt sva_lowerert::assertion_expr(
       return std::move(*value);
   if(const auto *simple = a.as_if<SimpleAssertionExpr>())
   {
+    if(simple->expr.bad())
+      ctx.gap(at, "invalid bound assertion expression");
     if(const auto *call = simple->expr.as_if<AssertionInstanceExpression>())
     {
       if(simple->repetition)

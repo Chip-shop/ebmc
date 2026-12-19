@@ -95,8 +95,7 @@ static bool clockless_invariant(const Diagnostic &d, Compilation &compilation)
 // single-module design whose only sampling event is posedge NAME, a 1-bit scalar
 // input of the top: every timing control in the top is @(posedge NAME) (at least
 // one); none outside it; no wait, clocking block, generate, instance, bind or
-// nested declaration; no other declaration of NAME (property and sequence
-// formals are rejected by check_assertion_bindings). Counts the events in
+// nested declaration; no other declaration of NAME. Counts the events in
 // WITNESSES, a plain identifier token NAME each.
 static bool posedge_only(
   const syntax::SyntaxNode &node,
@@ -129,6 +128,8 @@ static bool posedge_only(
     k == K::BindDirective || k == K::GenerateRegion || k == K::LoopGenerate ||
     k == K::IfGenerate || k == K::CaseGenerate || k == K::GenerateBlock ||
     ModuleDeclarationSyntax::isKind(k) || k == K::ClassDeclaration ||
+    (k == K::AssertionItemPort &&
+     node.as<AssertionItemPortSyntax>().name.valueText() == name) ||
     (k == K::Declarator &&
      node.as<DeclaratorSyntax>().name.valueText() == name))
     return false;
