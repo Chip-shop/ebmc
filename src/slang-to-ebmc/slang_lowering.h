@@ -5,6 +5,8 @@
 
 namespace slang_to_ebmc
 {
+bool display_task(std::string_view);
+
 struct statement_lowerert
 {
   lowering_contextt &ctx;

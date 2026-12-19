@@ -1260,6 +1260,15 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   if(const auto *b = e.as_if<BinaryExpression>())
   {
     using B = BinaryOperator;
+    // Fold string comparisons before lowering either operand. Strings have
+    // no runtime storage in the transition system.
+    if(OpInfo::isComparison(b->op) && b->left().type->isString())
+    {
+      if(!has_effect(e, false))
+        if(auto match = integer_constant(e))
+          return from_integer(*match, t);
+      ctx.gap(at, "nonconstant string comparison");
+    }
     if(b->left().type->isTypeRefType() && b->right().type->isTypeRefType())
     {
       // Type matching is an elaboration-time operation, including the

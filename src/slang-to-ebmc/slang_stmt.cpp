@@ -778,10 +778,13 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
   {
     if(const auto *invocation = st->expr.as_if<CallExpression>())
     {
-      if(ctx.design.diagnostics.enabled && invocation->isSystemCall())
+      if(invocation->isSystemCall())
       {
         const auto task = invocation->getSubroutineName();
-        if(task == "$warning" || task == "$error" || task == "$info")
+        if(
+          display_task(task) ||
+          (ctx.design.diagnostics.enabled &&
+           (task == "$warning" || task == "$error" || task == "$info")))
           return diagnostic(*invocation);
       }
       return exprs.call(*invocation, true);
@@ -1530,7 +1533,7 @@ static bool inert_final(const Statement &stmt, const expr_lowerert &exprs)
   if(!call || !call->isSystemCall())
     return false;
   const auto name = call->getSubroutineName();
-  if(name != "$display" && name != "$write" && name != "$info")
+  if(!display_task(name) && name != "$info")
     return false;
   for(const auto *arg : call->arguments())
   {

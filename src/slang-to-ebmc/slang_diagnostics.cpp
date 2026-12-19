@@ -49,6 +49,11 @@ sva_lowerert::diagnostic_assertion(const CallExpression &call)
     std::move(symbol), ID_verilog_immediate_assert, label, false_exprt{});
 }
 
+bool display_task(std::string_view name)
+{
+  return name == "$display" || name == "$write" || name == "$strobe";
+}
+
 verilog_statementt statement_lowerert::diagnostic(const CallExpression &call)
 {
   const auto task = call.getSubroutineName();
@@ -61,8 +66,8 @@ verilog_statementt statement_lowerert::diagnostic(const CallExpression &call)
     ctx.gap(
       call.sourceRange.start(), "diagnostic assertion in a function or loop");
 
-  // The discarded message is inert. Preserve a standalone write with the
-  // ordinary RTL assignment path. Multiple writes have no defined order.
+  // Only the explicit diagnostic policy preserves a standalone write.
+  // A display task can disappear only if every argument is inert.
   verilog_statementt block{ID_block};
   for(const auto *arg : call.arguments())
   {
@@ -71,6 +76,8 @@ verilog_statementt statement_lowerert::diagnostic(const CallExpression &call)
     const auto *op = expr.as_if<UnaryExpression>();
     const bool write =
       expr.as_if<AssignmentExpression>() || (op && OpInfo::isLValue(op->op));
+    if(display_task(task) && write)
+      ctx.gap(at, "side effect in display argument");
     if(has_effect(expr, write))
       ctx.gap(at, "nested effect in diagnostic argument");
     expr.visit(makeVisitor(
@@ -80,7 +87,8 @@ verilog_statementt statement_lowerert::diagnostic(const CallExpression &call)
         if(
           !nested.isSystemCall() ||
           (name != "$signed" && name != "$unsigned" && name != "$bits" &&
-           name != "$clog2" && name != "$sformatf"))
+           name != "$clog2" && name != "$sformatf" && name != "$time" &&
+           name != "$realtime" && name != "$stime"))
           ctx.gap(at, "unsupported call in diagnostic argument");
         visitor.visitDefault(nested);
       },
