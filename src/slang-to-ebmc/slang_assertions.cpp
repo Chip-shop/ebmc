@@ -1,6 +1,7 @@
 #include <util/arith_tools.h>
 
 #include <ebmc/ebmc_error.h>
+#include <slang/ast/Lookup.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/util/ScopeGuard.h>
@@ -441,12 +442,15 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
     return matches(*s, true);
   // Declaration records retain the written path. The bound assertion
   // instance below uses slang's actual symbol and checks its clock.
-  if(auto *path = n.as_if<ScopedNameSyntax>();
-     path && path->separator.kind == parsing::TokenKind::Dot)
+  if(auto *path = n.as_if<ScopedNameSyntax>())
   {
     auto left = declaration_body(*path->left);
     auto right = declaration_body(*path->right);
-    return op(ID_hierarchical_identifier, {std::move(left), std::move(right)});
+    return op(
+      path->separator.kind == parsing::TokenKind::Dot
+        ? ID_hierarchical_identifier
+        : ID_verilog_package_scope,
+      {std::move(left), std::move(right)});
   }
   if(n.kind == K::IdentifierName || n.kind == K::IdentifierSelectName)
   {
@@ -467,7 +471,14 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
       ref->set(ID_base_name, name);
     }
     else
-      ref = types.written_identifier(n.as<ExpressionSyntax>(), false, true);
+    {
+      // A let has no RTL symbol, including when imported from a package.
+      const auto *decl = Lookup::unqualified(*current.names.scope, name);
+      ref = types.written_identifier(
+        n.as<ExpressionSyntax>(),
+        false,
+        !decl || decl->kind != SymbolKind::LetDecl);
+    }
     if(!ref)
       ctx.gap(at, "unresolved assertion identifier");
     const auto *source = n.as_if<IdentifierSelectNameSyntax>();
@@ -619,7 +630,7 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
   }
   if(auto *s = n.as_if<InvocationExpressionSyntax>();
      s && s->attributes.empty() && s->arguments &&
-     (s->left->kind == K::IdentifierName ||
+     (s->left->kind == K::IdentifierName || s->left->kind == K::ScopedName ||
       (s->left->kind == K::SystemName &&
        (system_function(s->left->getFirstToken().rawText()) ==
           system_functiont::sampled ||
@@ -627,7 +638,7 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
           system_functiont::bit_vector))))
   {
     exprt function{ID_verilog_identifier};
-    if(s->left->kind == K::IdentifierName)
+    if(s->left->kind != K::SystemName)
       function = declaration_body(*s->left);
     else
       function.set(
