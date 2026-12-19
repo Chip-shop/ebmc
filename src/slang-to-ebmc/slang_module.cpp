@@ -941,10 +941,15 @@ void loweringt::primitive_item(
   const irep_idt kind{std::string(gate.primitiveType.name)};
   const auto [drive0, drive1] = gate.getDriveStrength();
   const auto primitive = gate.primitiveType.primitiveKind;
-  const bool logic = primitive == PrimitiveSymbol::NInput ||
+  const bool udp = primitive == PrimitiveSymbol::UserDefined;
+  const bool logic = udp || primitive == PrimitiveSymbol::NInput ||
                      primitive == PrimitiveSymbol::NOutput;
   if(logic)
-    ctx.recovery.widen(at, "logic gate");
+    ctx.recovery.widen(at, udp ? "user-defined primitive" : "logic gate");
+  if(
+    udp &&
+    (gate.primitiveType.isSequential || gate.primitiveType.isEdgeSensitive))
+    ctx.gap(at, "sequential or edge-sensitive UDP");
   if(!instance || !instance->parent || (!logic && !is_tristate_switch(kind)))
     ctx.gap(at, "primitive " + id2string(kind));
   if(drive0 || drive1 || gate.getDelay())
@@ -957,10 +962,6 @@ void loweringt::primitive_item(
   if(!instance->decl && anon == ctx.design.block_ids.end())
     ctx.gap(at, "unindexed primitive instance");
   const auto base = instance->decl ? std::string(gate.name) : anon->second;
-  auto symbol =
-    current.named_symbol(ctx, base, typet{ID_primitive_module_instance}, at);
-  symbol.value = verilog_module_instancet{verilog_module_symbol(kind)};
-  ctx.add(std::move(symbol));
 
   verilog_inst_baset::instancet item;
   item.id(ID_inst);
@@ -970,7 +971,7 @@ void loweringt::primitive_item(
   const auto ports = gate.getPortConnections();
   if(
     ports.size() < 2 ||
-    (!logic && ports.size() != gate.primitiveType.ports.size()))
+    ((udp || !logic) && ports.size() != gate.primitiveType.ports.size()))
     ctx.gap(at, "primitive terminal count");
   const auto outputs =
     primitive == PrimitiveSymbol::NOutput ? ports.size() - 1 : 1;
@@ -991,6 +992,8 @@ void loweringt::primitive_item(
                  !(logic && ref->kind == SymbolKind::Variable)))
         ctx.gap(at, "primitive output");
     }
+    if(udp && !output && has_effect(terminal, false, &ctx.design))
+      ctx.gap(at, "effectful UDP input");
     auto value = exprs.expression(terminal, output);
     if(
       aggregate(value.type()) ||
@@ -1001,6 +1004,49 @@ void loweringt::primitive_item(
     item.connections().push_back(std::move(value));
   }
   auto &items = current.items.module_items();
+  if(udp)
+  {
+    // Slang validates overlapping rows. Collect the two sets of matching
+    // input patterns separately: a missing row yields X (1800-2017 29.3).
+    exprt::operandst matches[2];
+    auto &pins = item.connections();
+    for(const auto &row : gate.primitiveType.table)
+    {
+      if(row.output != '0' && row.output != '1')
+        ctx.gap(at, "nonbinary UDP output");
+      exprt::operandst terms;
+      for(size_t i = 0; i < row.inputs.size(); ++i)
+      {
+        const auto input = row.inputs[i];
+        if(input == '?')
+          continue;
+        if(input != '0' && input != '1')
+          ctx.gap(at, "unsupported UDP input pattern");
+        terms.push_back(input == '1' ? pins[i + 1] : not_exprt{pins[i + 1]});
+      }
+      matches[row.output - '0'].push_back(conjunction(terms));
+    }
+    auto value = if_exprt{
+      disjunction(matches[1]),
+      true_exprt{},
+      if_exprt{
+        disjunction(matches[0]),
+        false_exprt{},
+        nondet_symbol_exprt{
+          current.names.prefix + id2string(base) + "::udp_x", bool_typet{}}}};
+    verilog_module_itemt assign{ID_continuous_assign};
+    assign.add_source_location() = location(ctx.sources, at);
+    assign.add_to_operands(equal_exprt{
+      pins.front(),
+      typecast_exprt::conditional_cast(value, pins.front().type())});
+    items.push_back(std::move(assign));
+    return;
+  }
+
+  auto symbol =
+    current.named_symbol(ctx, base, typet{ID_primitive_module_instance}, at);
+  symbol.value = verilog_module_instancet{verilog_module_symbol(kind)};
+  ctx.add(std::move(symbol));
   const auto [group, inserted] =
     groups.emplace(instance->parent.get(), items.size());
   if(inserted)
