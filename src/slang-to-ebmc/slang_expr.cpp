@@ -29,6 +29,10 @@ exprt boolean(exprt value)
       value.source_location(), "four-state Boolean conversion"};
   // The shared aggregate-to-bool cast extracts bit zero. A condition tests
   // the whole packed value, unlike an assignment to a scalar.
+  if(value.type().get(ID_C_verilog_type) == ID_verilog_packed_array)
+    value = typecast_exprt{
+      value,
+      unsignedbv_typet{numeric_cast_v<size_t>(verilog_bits(value.type()))}};
   if(aggregate(value.type()))
     throw lowering_gapt{
       value.source_location(),
@@ -1122,9 +1126,16 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   {
     if(c->conditions.size() != 1 || c->conditions.front().pattern)
       ctx.gap(at, "conditional pattern");
-    if(
-      t.get(ID_C_verilog_type) == ID_verilog_unpacked_array ||
-      (t.id() == ID_struct && !t.get_bool(ID_packed)))
+    if(t.id() == ID_struct && !t.get_bool(ID_packed))
+    {
+      auto left = expression(c->left());
+      auto right = expression(c->right());
+      if(same_layout(t, left.type()) && same_layout(t, right.type()))
+        return if_exprt{
+          boolean(expression(*c->conditions.front().expr)), left, right};
+      ctx.gap(at, "unpacked aggregate conditional");
+    }
+    if(t.get(ID_C_verilog_type) == ID_verilog_unpacked_array)
       ctx.gap(at, "unpacked aggregate conditional");
     t = integral_type(t);
     auto &condition = *c->conditions.front().expr;
@@ -1274,7 +1285,9 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     const auto range = s->value().type->getFixedRange();
     if(!index && !procedure.loop_depth)
     {
-      if(as_lvalue || !dynamic_select(src.type(), range, selector.type()))
+      if(
+        (as_lvalue && !procedure.process && !procedure.subroutine) ||
+        !dynamic_select(src.type(), range, selector.type()))
         ctx.gap(at, "nonconstant bit select");
       ctx.recovery.widen(at, "nonconstant bit select");
     }
