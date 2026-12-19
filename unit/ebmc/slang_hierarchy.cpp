@@ -3027,29 +3027,22 @@ endmodule
             .type.get("#slang_unsupported")
             .empty());
   }
-  // Nonconstant bit-select writes (nonblocking and blocking) remain rejected.
-  require_lowering_gap(
-    R"(
-module main(
-  input bit clk,
-  input bit [1:0] i,
-  input bit d,
-  output logic [3:0] q
-);
-  always_ff @(posedge clk) q[i] <= d;
-endmodule
-)",
-    "nonconstant bit select");
-  require_lowering_gap(
-    R"(
-module main(input bit [1:0] i, input bit d, output logic [3:0] q);
-  always_comb begin
-    q = 4'd0;
-    q[i] = d;
-  end
-endmodule
-)",
-    "nonconstant bit select");
+  // Both kinds of procedural write reach the guarded RTL update.
+  for(const auto *write :
+      {"always_ff @(posedge clk) q[i] <= d;",
+       "always_comb begin q = 0; q[i] = d; end"})
+  {
+    temporary_filet file{"dyn-write", ".sv"};
+    const auto path = file();
+    std::ofstream(path) << "module main(input bit clk, d, input bit [1:0] i,"
+                           "output logic [3:0] q); "
+                        << write << " endmodule\n";
+    const char *argv[] = {"ebmc", "--frontend", "slang-strict", path.c_str()};
+    cmdlinet cmdline;
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    null_message_handlert messages;
+    CHECK(slang_elaborate(cmdline, messages).has_value());
+  }
 }
 
 TEST_CASE(

@@ -278,10 +278,18 @@ void loweringt::declare(
   if(const auto *p = s.as_if<ParameterSymbol>())
   {
     const auto &value = p->getValue();
-    if(!value.isInteger() || aggregate(result.type))
-      ctx.gap(at, "noninteger parameter");
     result.is_macro = true;
-    result.value = types.literal(value.integer(), result.type, at);
+    if(value.isString() && result.type.id() == ID_verilog_string)
+      result.value = constant_exprt{value.str(), result.type};
+    else if(!value.isInteger())
+      ctx.gap(at, "noninteger parameter");
+    else if(aggregate(result.type))
+      result.value = typecast_exprt{
+        types.literal(
+          value.integer(), unsignedbv_typet{value.integer().getBitWidth()}, at),
+        result.type};
+    else
+      result.value = types.literal(value.integer(), result.type, at);
     const auto *init = p->getInitializer();
     while(init && init->kind == ExpressionKind::Conversion)
     {
@@ -914,7 +922,12 @@ void loweringt::instance_item(
         (aggregate(value.type()) || aggregate(formal_symbol.type()) ||
          value.type().get(ID_C_verilog_type) == ID_verilog_enum ||
          formal_symbol.type().get(ID_C_verilog_type) == ID_verilog_enum) &&
-        !exprs.same_layout(value.type(), formal_symbol.type()))
+        !exprs.same_layout(value.type(), formal_symbol.type()) &&
+        !(actual->type->isIntegral() && port->getType().isIntegral() &&
+          !actual->type->isEnum() && !port->getType().isEnum() &&
+          value.type().id() != ID_bool &&
+          (!port->getType().isSigned() ||
+           actual->type->getBitWidth() <= port->getType().getBitWidth())))
         ctx.gap(
           child.location,
           value.type().id() == ID_array || formal_symbol.type().id() == ID_array

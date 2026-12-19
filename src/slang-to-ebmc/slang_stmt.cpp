@@ -100,7 +100,10 @@ verilog_statementt statement_lowerert::assignment(const Expression &e)
   // LValueReference reads the old value of the loop variable.
   if(a->op)
   {
-    if(!a->left().as_if<NamedValueExpression>())
+    const auto *field = a->left().as_if<MemberAccessExpression>();
+    if(
+      !a->left().as_if<NamedValueExpression>() &&
+      !(field && field->value().as_if<NamedValueExpression>()))
       ctx.gap(at, "compound assignment target");
     current.compound_lhs = &a->left();
   }
@@ -132,8 +135,6 @@ statement_lowerert::local_variable(const VariableSymbol &var, bool loop)
       ctx.gap(var.location, "initialized subroutine local");
     procedure.unwritten_locals.insert(&var);
   }
-  else if(!loop && var.lifetime == VariableLifetime::Automatic)
-    ctx.gap(var.location, "automatic local variable");
   if(loop && !init)
     ctx.gap(var.location, "uninitialized for variable");
   auto symbol = current.named_symbol(
@@ -149,7 +150,9 @@ statement_lowerert::local_variable(const VariableSymbol &var, bool loop)
   verilog_statementt result{ID_decl};
   auto &decl = to_verilog_decl(result);
   decl.set_class(loop ? ID_var : ID_reg);
-  if(!loop && procedure.subroutine)
+  if(!loop && var.lifetime == VariableLifetime::Automatic)
+    decl.add(ID_verilog_lifetime).id(ID_automatic);
+  else if(!loop && procedure.subroutine)
     if(const auto lifetime = local_lifetime(var); !lifetime.empty())
       decl.add(ID_verilog_lifetime).id(lifetime);
   decl.type() = std::move(*raw);
@@ -486,6 +489,11 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
       ctx.gap(at, "ambiguous assertion else");
     const auto &test = *cond->conditions.front().expr;
     const auto constant = exprs.integer_constant(test);
+    if(
+      constant == 0 && !cond->ifFalse && procedure.process &&
+      procedure.process->procedureKind == ProceduralBlockKind::Initial &&
+      !has_effect(test, false))
+      return verilog_statementt{ID_skip};
     const auto branch = [&](const Statement &body, bool selected)
     {
       const bool saved = procedure.unevaluated_branch;
@@ -1327,18 +1335,23 @@ const Symbol *process_edge(const TimingControl &timing)
 
 // There is no simulation shutdown step in a cycle model. Only discard
 // messages whose arguments are plain reads, never updates or nested calls.
-static bool inert_final(const Statement &stmt)
+static bool inert_final(const Statement &stmt, const expr_lowerert &exprs)
 {
   if(stmt.kind == StatementKind::Empty)
     return true;
   if(const auto *block = stmt.as_if<BlockStatement>())
     return block->blockKind == StatementBlockKind::Sequential &&
-           inert_final(block->body);
+           inert_final(block->body, exprs);
   if(const auto *list = stmt.as_if<StatementList>())
     return std::all_of(
       list->list.begin(),
       list->list.end(),
-      [](const Statement *s) { return inert_final(*s); });
+      [&](const Statement *s) { return inert_final(*s, exprs); });
+  if(const auto *cond = stmt.as_if<ConditionalStatement>())
+    return !cond->ifFalse && cond->conditions.size() == 1 &&
+           !cond->conditions.front().pattern &&
+           !has_effect(*cond->conditions.front().expr, false) &&
+           exprs.integer_constant(*cond->conditions.front().expr) == 0;
   const auto *expr = stmt.as_if<ExpressionStatement>();
   const auto *call = expr ? expr->expr.as_if<CallExpression>() : nullptr;
   if(!call || !call->isSystemCall())
@@ -1369,7 +1382,7 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
   }
   if(p.procedureKind == ProceduralBlockKind::Final)
   {
-    if(!inert_final(*body))
+    if(!inert_final(*body, exprs))
       ctx.gap(at, "nontrivial final block");
     ctx.recovery.widen(at, "final block");
     return;

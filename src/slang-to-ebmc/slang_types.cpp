@@ -56,6 +56,8 @@ typet type_lowerert::type(
     alias = &aliased.getType();
   }
   const auto &c = t.getCanonicalType();
+  if(c.isString() && decl && decl->kind == SymbolKind::Parameter)
+    return typet{ID_verilog_string};
   if(const auto *enumeration = c.as_if<EnumType>())
   {
     const auto found = ctx.identifiers.find(enumeration);
@@ -334,7 +336,8 @@ type_lowerert::written_constant(const syntax::ExpressionSyntax &expr) const
   }
   if(
     expr.kind == K::AddExpression || expr.kind == K::SubtractExpression ||
-    expr.kind == K::MultiplyExpression)
+    expr.kind == K::MultiplyExpression || expr.kind == K::DivideExpression ||
+    expr.kind == K::LogicalShiftRightExpression)
   {
     const auto &binary = expr.as<syntax::BinaryExpressionSyntax>();
     auto lhs = written_constant(*binary.left);
@@ -342,9 +345,11 @@ type_lowerert::written_constant(const syntax::ExpressionSyntax &expr) const
     if(lhs && rhs)
     {
       exprt result{
-        expr.kind == K::AddExpression        ? ID_plus
-        : expr.kind == K::SubtractExpression ? ID_minus
-                                             : ID_mult};
+        expr.kind == K::AddExpression                 ? ID_plus
+        : expr.kind == K::SubtractExpression          ? ID_minus
+        : expr.kind == K::DivideExpression            ? ID_div
+        : expr.kind == K::LogicalShiftRightExpression ? ID_lshr
+                                                      : ID_mult};
       result.operands() = {std::move(*lhs), std::move(*rhs)};
       return result;
     }
