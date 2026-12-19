@@ -1,7 +1,6 @@
 CORE
 main.sv
 --frontend slang-strict --top edge_updates --initial-zero --bound 3
-^\[edge_updates\.p_nba\].*: REFUTED$
-^\[edge_updates\.p_sample\].*: REFUTED$
-^EXIT=10$
+slang frontend: conflicting sampling event not supported
+^EXIT=2$
 ^SIGNAL=0$

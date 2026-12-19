@@ -1,6 +1,6 @@
 CORE
 main.sv
 --frontend slang-strict --top reset_events --initial-zero --bound 3
-^\[reset_events\.p\].*: PROVED up to bound 3$
-^EXIT=0$
+slang frontend: conflicting sampling event not supported
+^EXIT=2$
 ^SIGNAL=0$

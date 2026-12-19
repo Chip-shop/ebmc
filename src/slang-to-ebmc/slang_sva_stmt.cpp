@@ -936,7 +936,6 @@ exprt sva_lowerert::property_condition(
                              ctx.design.clocks->has_contract() &&
                              current.names.top && module_level && timing &&
                              !named_clock && !disable && !fallback;
-  bool check_domain = named_clock || disable || fallback;
   bool sampled = false;
   const Symbol *clock = current.process_clock;
   if(timing)
@@ -950,10 +949,7 @@ exprt sva_lowerert::property_condition(
     if(
       const auto *block =
         ctx.compilation.getDefaultClocking(*current.names.scope))
-    {
       clock = clocking_block(block->as<ClockingBlockSymbol>(), true);
-      check_domain = true;
-    }
   }
   const bool checker_clock =
     current.names.in_checker() && clock && shared_clock(clock);
@@ -1329,7 +1325,6 @@ exprt sva_lowerert::property_condition(
               : (!flat_scope || !ctx.design.process_clocks.empty()))
         ctx.gap(at, "unverified invariant clock");
     }
-    check_domain = true;
   }
   // Count the elaborated call tree before copying any declaration bodies.
   std::size_t instances = 0;
@@ -1370,7 +1365,6 @@ exprt sva_lowerert::property_condition(
       }
       if(!in_trigger && (dual || kind == AssertionKind::CoverProperty))
         ctx.gap(at, "named cover or dual");
-      check_domain = true;
       const auto *timed = call.body.as_if<ClockingAssertionExpr>();
       if(timed)
       {
@@ -1424,12 +1418,11 @@ exprt sva_lowerert::property_condition(
           visitor.visitDefault(call);
           in_trigger = false;
           triggers.push_back(&call);
-          check_domain = sampled = true;
+          sampled = true;
           return;
         }
         if(dual || cover)
           ctx.gap(at, "sampled cover or dual");
-        check_domain = true;
         sampled = true;
       }
       visitor.visitDefault(call);
@@ -1438,9 +1431,9 @@ exprt sva_lowerert::property_condition(
   body.visit(check_calls);
   if(const auto hazard = temporal_hazard(body, disable || inherited, cover))
     ctx.gap(at, hazard.reason);
-  if(check_domain)
+  if(auto domain = ctx.design.process_clocks.find(current.names.module);
+     domain != ctx.design.process_clocks.end())
   {
-    auto domain = ctx.design.process_clocks.find(current.names.module);
     // A flat design whose only extra edges are recognized asynchronous
     // resets: a same-tick check on the clock sees the per-transition model
     // native builds for the same processes.
@@ -1463,7 +1456,7 @@ exprt sva_lowerert::property_condition(
         { reset_exempt = false; },
         [&](auto &, const CallExpression &) { reset_exempt = false; }));
     if(
-      domain != ctx.design.process_clocks.end() && !reset_exempt &&
+      !reset_exempt &&
       (domain->second.mixed || (clock && domain->second.signal != clock)))
       ctx.gap(at, "conflicting sampling event");
   }
@@ -1499,6 +1492,10 @@ exprt sva_lowerert::property_condition(
       ID_sva_strong,
       sva_boolean_exprt{std::move(result), verilog_sva_sequence_typet{}}}};
   check_sequence(result, at);
+  // A simple predicate also samples once per transition. Check the
+  // entire hierarchy, including processes in later sibling instances.
+  if(clock && !flat_scope && !shared_clock(clock))
+    ctx.gap(at, "conflicting sampling event");
   if(clock && !current.process_clock)
     current.clock = clock;
   return result;
