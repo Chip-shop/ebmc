@@ -390,6 +390,17 @@ irep_idt expr_lowerert::binary_id(BinaryOperator op)
   return it == ids.end() ? ID_nil : it->second;
 }
 
+// Dynamic selects use the declared coordinates retained on the IR vector.
+static bool
+dynamic_select(const typet &src, ConstantRange range, const typet &index)
+{
+  return (src.id() == ID_unsignedbv || src.id() == ID_signedbv) &&
+         to_verilog_vector_type(src).offset() == range.lower() &&
+         src.get_bool(ID_C_increasing) == !range.isDescending() &&
+         (index.id() == ID_bool || index.id() == ID_unsignedbv ||
+          index.id() == ID_signedbv);
+}
+
 exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
 {
   const auto at = e.sourceRange.start();
@@ -923,14 +934,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     const auto range = s->value().type->getFixedRange();
     if(!index && !procedure.loop_depth)
     {
-      if(
-        as_lvalue ||
-        (src.type().id() != ID_unsignedbv && src.type().id() != ID_signedbv) ||
-        to_verilog_vector_type(src.type()).offset() != range.lower() ||
-        src.type().get_bool(ID_C_increasing) != !range.isDescending() ||
-        (selector.type().id() != ID_bool &&
-         selector.type().id() != ID_unsignedbv &&
-         selector.type().id() != ID_signedbv))
+      if(as_lvalue || !dynamic_select(src.type(), range, selector.type()))
         ctx.gap(at, "nonconstant bit select");
       ctx.recovery.widen(at, "nonconstant bit select");
     }
@@ -1019,20 +1023,32 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     }
     else
     {
-      const auto base = part_select_bound(s->left());
-      check_index(s->value(), base, at);
       if(right <= 0)
         ctx.gap(at, "nonpositive indexed part-select width");
-      const auto displacement = right - 1;
       const auto range = s->value().type->getFixedRange();
-      if(
-        kind == RangeSelectionKind::IndexedUp
-          ? displacement > range.upper() - base
-          : displacement > base - range.lower())
-        ctx.gap(at, "constant out-of-range indexed part select");
-      left = expression(s->left());
-      if(!left.is_constant())
-        left = from_integer(base, integer_typet{});
+      if(const auto base = integer_constant(s->left()))
+      {
+        check_index(s->value(), *base, at);
+        if(
+          kind == RangeSelectionKind::IndexedUp
+            ? right - 1 > range.upper() - *base
+            : right - 1 > *base - range.lower())
+          ctx.gap(at, "constant out-of-range indexed part select");
+        left = expression(s->left());
+        if(!left.is_constant())
+          left = from_integer(*base, integer_typet{});
+      }
+      else
+      {
+        left = expression(s->left());
+        if(!dynamic_select(src.type(), range, left.type()))
+          ctx.gap(at, "indexed part-select base or layout");
+        // The shared indexed select widens the base before offset arithmetic
+        // and clips reads and writes to the overlapping bits.
+        if(left.type().id() == ID_bool)
+          left = typecast_exprt{std::move(left), unsignedbv_typet{1}};
+        ctx.recovery.widen(at, "nonconstant or oversized part-select bound");
+      }
     }
     auto result = unsignedbv_typet{e.type->getBitWidth()};
     if(kind != RangeSelectionKind::Simple && s->value().type->isFourState())
