@@ -535,7 +535,7 @@ void loweringt::declare_modules(
   ctx.check_attributes(instance);
   ctx.check_attributes(instance.getDefinition());
   if(
-    !instance.isModule() || instance.name.empty() ||
+    !instance.isModule() || instance.getArrayName().empty() ||
     instance.body.flags.has(InstanceFlags::FromBind))
     ctx.gap(instance.location, "module instance " + std::string(instance.name));
   select_module(instance);
@@ -553,6 +553,16 @@ void loweringt::declare_modules(
     instance_name(instance), verilog_module_instance_typet{}, ID_Verilog};
   symbol.module = ctx.root;
   symbol.base_name = std::string(instance.name);
+  if(!instance.arrayPath.empty())
+  {
+    // Slang leaves element names empty and numbers from the lower bound.
+    const auto &array =
+      instance.getParentScope()->asSymbol().as<InstanceArraySymbol>();
+    const auto index =
+      array.range.lower() + int64_t(instance.arrayPath.front());
+    symbol.base_name =
+      std::string(array.name) + "[" + std::to_string(index) + "]";
+  }
   symbol.pretty_name = strip_verilog_root_prefix(symbol.name);
   symbol.value = verilog_module_instancet{module_name(instance)};
   ctx.add(std::move(symbol));
@@ -746,7 +756,7 @@ void loweringt::instance_item(
   verilog_inst_baset::instancet item;
   item.id(ID_inst);
   item.identifier(instance_name(child));
-  item.base_name(std::string(child.name));
+  item.base_name(ctx.symbols.lookup_ref(item.identifier()).base_name);
   item.module_identifier(module_name(child));
   item.instance_array() = typet{ID_nil};
   item.add_source_location() = location(ctx.sources, child.location);
@@ -1178,6 +1188,23 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     if(const auto *entry = s.as_if<TransparentMemberSymbol>();
        entry && entry->wrapped.kind == SymbolKind::EnumValue)
       continue;
+    if(const auto *array = s.as_if<InstanceArraySymbol>())
+    {
+      ctx.recovery.widen(s.location, "instance array");
+      // Each element already has its own body and sliced or broadcast
+      // connections. Emit scalar instances with the elaborated paths.
+      for(const auto *element : array->elements)
+      {
+        const auto *child = element->as_if<InstanceSymbol>();
+        if(!child)
+          ctx.gap(s.location, "nested or non-module instance array");
+        if(declarations)
+          declarations->children.push_back(child);
+        else
+          instance_item(*child, groups);
+      }
+      continue;
+    }
     if(const auto *loop = s.as_if<GenerateBlockArraySymbol>())
     {
       const auto name = loop->getExternalName();
@@ -1264,6 +1291,15 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     case SymbolKind::Variable:
       declaration_item(s.as<ValueSymbol>());
       break;
+    case SymbolKind::DefParam:
+    {
+      // Slang applied the override before the parameter declaration pass.
+      const auto *target = s.as<DefParamSymbol>().getTarget();
+      if(!target || !ctx.identifiers.contains(target))
+        ctx.gap(s.location, "unbound defparam");
+      ctx.recovery.widen(s.location, "defparam");
+      break;
+    }
     case SymbolKind::Parameter:
       if(
         scope.asSymbol().kind != SymbolKind::InstanceBody ||
