@@ -291,9 +291,72 @@ system_functiont system_function(std::string_view name)
     name == "$isunknown" || name == "$countones" || name == "$onehot" ||
     name == "$onehot0" || name == "$clog2" || name == "$bits")
     return system_functiont::bit_vector;
+  if(
+    name == "first" || name == "last" || name == "num" || name == "next" ||
+    name == "prev")
+    return system_functiont::enum_method;
   if(name == "$countbits")
     return system_functiont::countbits;
   return system_functiont::unknown;
+}
+
+exprt expr_lowerert::enum_method(const CallExpression &call) const
+{
+  const auto at = call.sourceRange.start();
+  const auto args = call.arguments();
+  const auto name = call.getSubroutineName();
+  if(args.empty() || !args.front()->type->isEnum())
+    ctx.gap(at, "non-enum method");
+  const auto result = types.type(*call.type, at);
+  // first, last and num query the type without evaluating the receiver.
+  if(name != "next" && name != "prev")
+  {
+    EvalContext eval(current.names.scope->asSymbol());
+    const auto value = call.eval(eval);
+    if(!value.isInteger())
+      ctx.gap(at, "unresolved enum query");
+    return types.literal(value.integer(), result, at);
+  }
+
+  if(has_effect(call, false, &ctx.design))
+    ctx.gap(at, "effectful enum traversal");
+  const auto &type = args.front()->type->getCanonicalType().as<EnumType>();
+  exprt::operandst values;
+  for(const auto &member : type.values())
+    values.push_back(types.literal(member.getValue().integer(), result, at));
+
+  // Map the sparse encoding to its declaration index. Slang binds the
+  // count as int unsigned. Keep a carry bit for addition before wrapping.
+  const unsignedbv_typet index{33};
+  const auto size = from_integer(values.size(), index);
+  const auto value = expression(*args.front());
+  exprt position = size;
+  for(size_t i = 0; i < values.size(); ++i)
+    position = if_exprt{
+      equal_exprt{value, values[i]},
+      from_integer(i, index),
+      std::move(position)};
+  exprt step = args.size() == 2
+                 ? typecast_exprt::conditional_cast(expression(*args[1]), index)
+                 : from_integer(1, index);
+  if(name == "prev")
+    step = minus_exprt{size, mod_exprt{step, size}};
+  auto selected = if_exprt{
+    equal_exprt{position, size},
+    size,
+    mod_exprt{plus_exprt{position, std::move(step)}, size}};
+
+  // An invalid receiver returns the enum default, zero for a two-state
+  // base or a fresh X through the normal out-of-bounds read path.
+  if(!type.isFourState)
+    values.push_back(from_integer(0, result));
+  verilog_array_typet table{
+    ID_verilog_unpacked_array, result, values.size(), 0, true};
+  verilog_bit_select_exprt lookup{
+    array_exprt{std::move(values), table}, std::move(selected), result};
+  if(type.isFourState)
+    lookup.set("#free_x_read", true);
+  return lookup;
 }
 
 exprt expr_lowerert::bit_vector_call(const CallExpression &call) const
@@ -816,6 +879,11 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     const auto function = invocation->isSystemCall()
                             ? system_function(invocation->getSubroutineName())
                             : system_functiont::unknown;
+    if(function == system_functiont::enum_method)
+    {
+      ctx.recovery.widen(at, "enum method");
+      return enum_method(*invocation);
+    }
     if(function == system_functiont::bit_vector)
     {
       ctx.recovery.widen(at, "system or method call");

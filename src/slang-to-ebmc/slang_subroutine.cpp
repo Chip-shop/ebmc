@@ -88,6 +88,7 @@ bool design_indext::pure_call(const CallExpression &call) const
   {
     const auto function = system_function(call.getSubroutineName());
     return function == system_functiont::signedness_cast ||
+           function == system_functiont::enum_method ||
            function == system_functiont::bit_vector;
   }
   return !call.thisClass() &&
@@ -205,6 +206,52 @@ void statement_lowerert::check_subroutine_exit(SourceLocation at) const
       ctx.gap(at, "unassigned output argument");
 }
 
+static bool has_references(const SubroutineSymbol &sub)
+{
+  for(const auto *arg : sub.getArguments())
+    if(arg->direction == ArgumentDirection::Ref)
+      return true;
+  return false;
+}
+
+// Copy-in/copy-out implements ref only when the callee cannot observe the
+// actual through another name between entry and return (1800-2017 13.5.2).
+static void
+check_reference_body(const lowering_contextt &ctx, const SubroutineSymbol &sub)
+{
+  if(sub.defaultLifetime != VariableLifetime::Automatic)
+    ctx.gap(sub.location, "reference in static subroutine");
+  sub.getBody().visit(makeVisitor(
+    [&](auto &, const NamedValueExpression &ref)
+    {
+      const auto *var = ref.symbol.as_if<VariableSymbol>();
+      if(
+        ref.symbol.kind != SymbolKind::Parameter &&
+        ref.symbol.kind != SymbolKind::EnumValue &&
+        (!var || var->lifetime != VariableLifetime::Automatic))
+        ctx.gap(
+          ref.sourceRange.start(), "nonlocal storage in reference subroutine");
+    },
+    [&](auto &, const HierarchicalValueExpression &ref)
+    {
+      ctx.gap(
+        ref.sourceRange.start(), "hierarchical access in reference subroutine");
+    },
+    [&](auto &v, const CallExpression &call)
+    {
+      if(!call.isSystemCall() || !ctx.design.pure_call(call))
+        ctx.gap(
+          call.sourceRange.start(), "nested call in reference subroutine");
+      v.visitDefault(call);
+    },
+    [&](auto &v, const AssignmentExpression &assign)
+    {
+      if(assign.isNonBlocking() || assign.timingControl)
+        ctx.gap(assign.sourceRange.start(), "scheduled reference assignment");
+      v.visitDefault(assign);
+    }));
+}
+
 // Register signatures before lowering any body, including mutually visible
 // functions. Each instance has its own slang symbols and native prefix.
 void statement_lowerert::declare_subroutine(
@@ -218,7 +265,12 @@ void statement_lowerert::declare_subroutine(
     ctx.gap(sub.location, "subroutine declaration");
   const auto &proto = *decl->prototype;
   const bool task = sub.subroutineKind == SubroutineKind::Task;
-  if(task && proto.lifetime)
+  if(has_references(sub))
+  {
+    ctx.recovery.widen(sub.location, "reference parameter");
+    check_reference_body(ctx, sub);
+  }
+  else if(task && proto.lifetime)
     ctx.gap(sub.location, "explicit task lifetime");
   if(builder.index_calls(sub))
     check_recursion(sub);
@@ -270,9 +322,9 @@ void statement_lowerert::declare_subroutine(
   {
     ctx.check_attributes(*arg);
     if(
-      arg->direction == ArgumentDirection::Ref || arg->getMergedVariable() ||
+      arg->flags.has(VariableFlags::RefStatic) || arg->getMergedVariable() ||
       arg->getDefaultValue())
-      ctx.gap(arg->location, "reference, redeclared or default formal");
+      ctx.gap(arg->location, "static reference, redeclared or default formal");
     auto formal = current.named_symbol(
       ctx,
       std::string(arg->name),
@@ -280,7 +332,8 @@ void statement_lowerert::declare_subroutine(
       arg->location);
     formal.is_lvalue = true;
     formal.is_input = arg->direction != ArgumentDirection::Out;
-    formal.is_output = arg->direction != ArgumentDirection::In;
+    formal.is_output = arg->direction != ArgumentDirection::In &&
+                       !arg->flags.has(VariableFlags::Const);
     auto &p = code.parameters().emplace_back(formal.type);
     p.set_base_name(formal.base_name);
     p.set_identifier(formal.name);
@@ -358,6 +411,7 @@ void statement_lowerert::subroutine_item(const SubroutineSymbol &sub)
     port.set_class(
       implicit                                  ? ID_verilog_no_direction
       : arg.direction == ArgumentDirection::In  ? ID_input
+      : arg.direction == ArgumentDirection::Ref ? ID_verilog_ref
       : arg.direction == ArgumentDirection::Out ? ID_output
                                                 : ID_inout);
     if(!written)
@@ -487,27 +541,46 @@ expr_lowerert::call(const CallExpression &expr, bool as_statement) const
   result.function() = symbol.symbol_expr();
   if(!as_statement)
     result.type() = code.return_type();
+  const bool references = has_references(*sub);
+  std::map<const Symbol *, bool> actuals;
   for(size_t i = 0; i < args.size(); ++i)
   {
     const auto &formal = code.parameters()[i];
-    if(formal.get_bool(ID_output))
+    const bool ref =
+      sub->getArguments()[i]->direction == ArgumentDirection::Ref;
+    const bool output = formal.get_bool(ID_output);
+    if(ref || output)
     {
       // Slang wraps output actuals as assignments. Only the destination
       // belongs in the native argument list. RTL performs copy-back.
       const auto *assignment = args[i]->as_if<AssignmentExpression>();
-      if(!assignment)
+      if(!ref && !assignment)
         ctx.gap(at, "output argument");
+      const auto &actual = ref ? *args[i] : assignment->left();
+      if(references)
+      {
+        const auto *name = actual.as_if<NamedValueExpression>();
+        if(!name || !name->symbol.as_if<VariableSymbol>())
+          ctx.gap(at, "reference requires a whole variable");
+        const auto [it, first] = actuals.emplace(&name->symbol, output);
+        if(!first && (output || it->second))
+          ctx.gap(at, "aliased writable reference");
+      }
       if(
-        formal.get_bool(ID_input) &&
-        ctx.reset_targets.contains(assignment->left().getSymbolReference()))
+        output && formal.get_bool(ID_input) &&
+        ctx.reset_targets.contains(actual.getSymbolReference()))
         ctx.gap(at, "inout argument writes async-reset variable");
-      auto target = expression(assignment->left(), !formal.get_bool(ID_input));
+      auto target = expression(actual, !formal.get_bool(ID_input));
       if(!same_layout(target.type(), formal.type()))
         ctx.gap(at, "output conversion");
       result.arguments().push_back(std::move(target));
     }
     else
+    {
+      if(references && has_effect(*args[i], false, &ctx.design))
+        ctx.gap(at, "effectful argument in reference call");
       result.arguments().push_back(assignment_value(*args[i], formal.type()));
+    }
   }
   result.add_source_location() = location(ctx.sources, at);
   return result;

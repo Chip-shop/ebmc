@@ -42,6 +42,7 @@ enum class system_functiont
   signedness_cast,
   sampled,
   bit_vector,
+  enum_method,
   countbits,
   unknown
 };
@@ -96,6 +97,7 @@ struct expr_lowerert
     bool casez = false) const;
 
 private:
+  exprt enum_method(const CallExpression &) const;
   exprt bit_vector_call(const CallExpression &) const;
   int64_t part_select_bound(const Expression &e) const;
   void check_index(const Expression &selected, int64_t index, SourceLocation at)
