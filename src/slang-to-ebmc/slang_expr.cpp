@@ -1294,6 +1294,16 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       id == ID_equal || id == ID_notequal || id == ID_lt || id == ID_le ||
       id == ID_gt || id == ID_ge || id == ID_verilog_implies)
       t = bool_typet{};
+    // Slang makes integral division and remainder four-state because a
+    // zero divisor produces X (IEEE 1800-2017 11.4.3). Mark the arithmetic
+    // node itself, including when a scalar result needs a final cast.
+    const auto binary = [&](const typet &type, exprt left, exprt right)
+    {
+      auto result = node(id, type, {std::move(left), std::move(right)});
+      if((id == ID_div || id == ID_mod) && e.type->isFourState())
+        result.set("#free_x_read", true);
+      return result;
+    };
     // Scalar arithmetic, shifts and bitwise operators wrap around in one
     // bit. When the result or an operand is a scalar, compute them
     // as native does, on one-bit vectors, and give the result its type. An
@@ -1315,11 +1325,10 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
                              : rhs_bool ? typet{unsignedbv_typet{1}}
                                         : rhs.type();
       return typecast_exprt::conditional_cast(
-        node(
-          id,
+        binary(
           vector,
-          {typecast_exprt::conditional_cast(lhs, vector),
-           typecast_exprt::conditional_cast(rhs, distance)}),
+          typecast_exprt::conditional_cast(lhs, vector),
+          typecast_exprt::conditional_cast(rhs, distance)),
         t);
     }
     // CBMC has no ordered comparison of Booleans (it would compare a fresh
@@ -1359,7 +1368,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
        id == ID_mod || id == ID_bitand || id == ID_bitor || id == ID_bitxor ||
        id == ID_bitxnor || id == ID_shl || id == ID_lshr || id == ID_ashr))
       t = lhs.type();
-    return node(id, std::move(t), {std::move(lhs), std::move(rhs)});
+    return binary(t, std::move(lhs), std::move(rhs));
   }
   if(const auto *c = e.as_if<ConditionalExpression>())
   {
