@@ -9,19 +9,26 @@
 
 namespace slang_to_ebmc
 {
+const DeclaredType &
+type_lowerert::alias_target(const TypeAliasType &alias) const
+{
+  const auto parameter = ctx.design.type_parameters.find(&alias);
+  return parameter == ctx.design.type_parameters.end() ? alias.targetType
+                                                       : *parameter->second;
+}
+
 typet type_lowerert::type(
   const Type &t,
   SourceLocation at,
   const ValueSymbol *decl,
   bool storage,
-  const syntax::DataTypeSyntax *alias_target) const
+  const syntax::DataTypeSyntax *target) const
 {
   if(t.kind == SymbolKind::TypeAlias && !ctx.identifiers.count(&t))
     ctx.gap(at, "unregistered typedef");
   // A typedef name stands for its target as written (1800-2017 6.18): keep
   // the target's keyword (logic, reg, ...) and ranges, as native does, down
   // to the element type of an array alias.
-  const syntax::DataTypeSyntax *target = alias_target;
   if(!target && decl)
   {
     target = decl->getDeclaredType()->getTypeSyntax();
@@ -44,7 +51,7 @@ typet type_lowerert::type(
       target && target->kind == syntax::SyntaxKind::NamedType &&
       alias->kind == SymbolKind::TypeAlias;)
   {
-    const auto &aliased = alias->as<TypeAliasType>().targetType;
+    const auto &aliased = alias_target(alias->as<TypeAliasType>());
     target = aliased.getTypeSyntax();
     alias = &aliased.getType();
   }

@@ -65,6 +65,7 @@ class loweringt
   void index_blocks(design_indext &);
   void mark_any(const ValueSymbol &, symbolt &, design_indext &);
   void declare_enum(const EnumType &, design_indext &);
+  void declare_type_parameter(const TypeParameterSymbol &, design_indext &);
   void declare_typedef(const TypeAliasType &);
   void declare_package(const PackageSymbol &, design_indext &);
   void declare_unit_types(const InstanceSymbol &top, design_indext &);

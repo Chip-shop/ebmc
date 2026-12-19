@@ -10,12 +10,13 @@ struct type_lowerert
   const lowering_contextt &ctx;
   const module_scopet &current;
 
+  const DeclaredType &alias_target(const TypeAliasType &) const;
   typet type(
     const Type &t,
     SourceLocation at,
     const ValueSymbol *decl = nullptr,
     bool storage = true,
-    const syntax::DataTypeSyntax *alias_target = nullptr) const;
+    const syntax::DataTypeSyntax *target = nullptr) const;
   exprt literal(const SVInt &n, const typet &t, SourceLocation at) const;
   static exprt written_literal(const syntax::ExpressionSyntax &);
   std::optional<exprt> written_identifier(
