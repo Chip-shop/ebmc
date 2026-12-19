@@ -129,7 +129,11 @@ inline bool aggregate(const typet &type)
 
 // Whether an expression has an executable effect (a call or an update);
 // with match, the expression itself may be an assignment or increment.
-bool has_effect(const Expression &, bool match);
+// A caller with a complete function index may also allow proven pure calls.
+bool has_effect(
+  const Expression &,
+  bool match,
+  const design_indext *design = nullptr);
 
 // Recovery spans the whole design, including module changes.
 struct recovery_statet
@@ -248,6 +252,7 @@ struct sampling_statet
 {
   bool active = false;
   bool shared = false;
+  bool monitor = false;
   // Earliest frame after an attempt's start for each sampled call.
   std::map<const Expression *, uint32_t> frames;
   std::map<const Symbol *, exprt> locals;

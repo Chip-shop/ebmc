@@ -54,6 +54,7 @@ struct expr_lowerert
   const procedure_statet &procedure;
   const sampling_statet &samples;
   const type_lowerert &types;
+  mutable std::size_t next_cold = 0;
 
   static irep_idt unary_id(UnaryOperator);
   static irep_idt binary_id(BinaryOperator);

@@ -119,7 +119,12 @@ public:
   }
   bool replaces(const InstanceSymbol &) const;
   void emit(const InstanceSymbol &, exprt &) const;
-  const Expression *wire_initializer(const ValueSymbol &) const;
+  static const Expression *
+  wire_initializer(const ValueSymbol &, const analysis::AnalysisManager &);
+  const Expression *wire_initializer(const ValueSymbol &value) const
+  {
+    return wire_initializer(value, am);
+  }
   bool data_use(const Expression &) const;
   std::optional<exprt> gated_statement(
     statement_lowerert &,

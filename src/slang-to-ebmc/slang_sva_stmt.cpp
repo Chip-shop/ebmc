@@ -448,6 +448,21 @@ exprt sva_lowerert::repeat_sequence(
       written = p->repetition;
   }
   const auto &range = rep.range;
+  if(
+    !range.max && !range.min && written && written->selector &&
+    rep.kind == SequenceRepetition::Consecutive &&
+    operand.id() == ID_sva_boolean && assertions.samples.monitor)
+  {
+    const auto *bounds = written->selector->as_if<syntax::RangeSelectSyntax>();
+    if(
+      bounds &&
+      bounds->left->kind == syntax::SyntaxKind::IntegerLiteralExpression &&
+      bounds->right->getFirstToken().kind == parsing::TokenKind::Dollar)
+      return sva_sequence_repetition_star_exprt{
+        std::move(operand),
+        from_integer(0, integer_typet{}),
+        infinity_exprt{integer_typet{}}};
+  }
   if(!range.max || !written || !written->selector || *range.max < range.min)
     ctx.gap(at, "unbounded or invalid repetition");
 
@@ -505,6 +520,7 @@ void sva_lowerert::check_sequence(const exprt &property, SourceLocation at)
     std::size_t matches = 1;
     bool has_empty = false;
     std::size_t span = 0;
+    unsigned stars = 0;
   };
   const auto visit = [&](auto &&self, const exprt &e) -> sizet
   {
@@ -518,6 +534,8 @@ void sva_lowerert::check_sequence(const exprt &property, SourceLocation at)
       for(const auto &item : to_sva_case_expr(e).case_items())
       {
         const auto arm = self(self, item.result());
+        if(arm.stars)
+          excessive();
         total.terms += std::max<std::size_t>(1, arm.terms);
         total.matches += arm.matches;
         total.has_empty |= arm.has_empty;
@@ -544,6 +562,9 @@ void sva_lowerert::check_sequence(const exprt &property, SourceLocation at)
     if(e.id() == ID_sva_sequence_repetition_star)
     {
       const auto &rep = to_sva_sequence_repetition_star_expr(e);
+      if(rep.is_unbounded())
+        // A Boolean star is bounded at matching time by the remaining frames.
+        return {1, 1, true, limit, 1};
       const auto lo = numeric_cast_v<std::size_t>(
         rep.is_range() ? rep.from() : rep.repetitions());
       const auto hi =
@@ -551,6 +572,8 @@ void sva_lowerert::check_sequence(const exprt &property, SourceLocation at)
       if(hi > limit)
         excessive();
       const auto child = self(self, rep.op());
+      if(child.stars)
+        excessive();
       if(child.has_empty)
         ctx.gap(at, "repeated sequence with empty match");
       // Sum n copies and m^n match paths for each allowed length n.
@@ -580,6 +603,7 @@ void sva_lowerert::check_sequence(const exprt &property, SourceLocation at)
         op.type().id() == ID_verilog_sva_property)
       {
         const auto child = self(self, op);
+        result.stars += child.stars;
         result.has_empty |= child.has_empty;
         result.terms += child.terms;
         result.span = e.id() == ID_sva_cycle_delay
@@ -614,6 +638,10 @@ void sva_lowerert::check_sequence(const exprt &property, SourceLocation at)
       result.matches =
         product(result.matches, std::max<std::size_t>(1, result.span));
     }
+    // Allow at most quadratic endpoint enumeration. Keep stars out of
+    // constructs that multiply alternatives or duplicate the sequence.
+    if(result.stars > 2 || (result.stars && result.matches != 1))
+      excessive();
     if(e.id() == ID_sva_sequence_first_match && result.has_empty)
       ctx.gap(at, "empty sequence in first_match");
     return result;
@@ -845,25 +873,23 @@ exprt sva_lowerert::property_condition(
       (parent && ctx.compilation.getDefaultDisable(*parent) == fallback))
       ctx.gap(at, "inherited generate disable iff");
   }
-  const bool bound_input = !flat_scope && module_level && disable && timing &&
-                           !fallback && state_predicate(body) &&
-                           shared_clock(clock);
+  const bool bound_input =
+    !flat_scope && module_level && disable && timing && !fallback &&
+    (current.names.top || state_predicate(body)) && shared_clock(clock);
   if(
     !flat_scope && !ctx.design.process_clocks.empty() &&
     (disable || fallback) && !bound_input)
     ctx.gap(at, "disable iff across instance clocks");
 
   const auto *simple = body.as_if<SimpleAssertionExpr>();
-  // In a multi-module design a clocked temporal property without any disable
-  // iff takes the flat path's terms when every sampling event in it is the
-  // recorded shared clock and every four-state operand is an undriven
-  // top-level input port (free in both front ends), combined only through
-  // allow-listed operators that cannot synthesize X from two-valued inputs.
-  // Every unlisted node keeps E104's per-node four-state type veto.
+  // A top-level monitor may observe the same binary RTL signals as a flat
+  // assertion when all events share its clock. Keep the operator checks:
+  // e.g., a case comparison could still distinguish an explicit X.
   const auto widened = [&]
   {
     if(
-      flat_scope || !clock || !module_level || disable || fallback ||
+      flat_scope || !clock || !module_level || (disable && !bound_input) ||
+      fallback ||
       (kind != AssertionKind::Assert && kind != AssertionKind::Assume) ||
       !shared_clock(clock))
       return false;
@@ -884,6 +910,15 @@ exprt sva_lowerert::property_condition(
       const auto *s = ctx.design.canonical(process_edge(t));
       ok &= s && ctx.design.assertion_clocks.count(s) != 0;
     };
+    const bool monitor =
+      current.names.top && !ctx.design.process_clocks.empty();
+    const auto signal = [&](const ValueSymbol &s)
+    {
+      return monitor &&
+             (s.kind == SymbolKind::Variable || s.kind == SymbolKind::Net) &&
+             s.getParentScope()->asSymbol().kind == SymbolKind::InstanceBody &&
+             ctx.identifiers.contains(&s);
+    };
     bool checking_wire = false;
     auto check = makeVisitor(
       [&](auto &v, const ClockingAssertionExpr &c)
@@ -892,8 +927,12 @@ exprt sva_lowerert::property_condition(
         c.expr.visit(v);
       },
       [&](auto &, const ClockingEventExpression &e) { event(e.timingControl); },
-      // A declared disable keeps the property on the existing named rule.
-      [&](auto &, const DisableIffAssertionExpr &) { ok = false; },
+      // named_call checks the disable condition against the input ports.
+      [&](auto &v, const DisableIffAssertionExpr &d)
+      {
+        ok &= current.names.top;
+        d.expr.visit(v);
+      },
       // Backstop: every unlisted expression node keeps E104's type veto.
       [&]<typename T>(auto &v, const T &e)
         requires std::is_base_of_v<Expression, T>
@@ -903,15 +942,25 @@ exprt sva_lowerert::property_condition(
       },
       // A checked clock hierarchy may also read a directly initialized
       // top wire. Apply the same two-state proof to its sole driver, with
-      // no recursion through further nets or across instance boundaries.
+      // no recursion through further initialized nets.
       [&](auto &v, const NamedValueExpression &e)
       {
-        if(!e.type->isFourState() || ctx.design.top_inputs.count(&e.symbol))
+        if(
+          !e.type->isFourState() || ctx.design.top_inputs.count(&e.symbol) ||
+          (monitor && e.symbol.kind == SymbolKind::EnumValue &&
+           folded_int(e)) ||
+          (signal(e.symbol) &&
+           ctx.symbols.lookup_ref(ctx.identifiers.at(&e.symbol)).is_output))
           return;
         if(
-          ctx.design.clocks && !checking_wire && current.names.top &&
-          e.symbol.getParentScope() == current.names.scope)
-          if(const auto *init = ctx.design.clocks->wire_initializer(e.symbol))
+          (ctx.design.clocks || (monitor && bound_input)) && !checking_wire &&
+          current.names.top && e.symbol.getParentScope() == current.names.scope)
+          if(
+            const auto *init =
+              ctx.design.clocks ? ctx.design.clocks->wire_initializer(e.symbol)
+              : history_drivers
+                ? clock_passt::wire_initializer(e.symbol, *history_drivers)
+                : nullptr)
           {
             checking_wire = true;
             init->visit(v);
@@ -920,8 +969,14 @@ exprt sva_lowerert::property_condition(
           }
         ok = false;
       },
-      // Hierarchical and other symbol references stay on the old rules.
-      [&](auto &, const HierarchicalValueExpression &) { ok = false; },
+      [&](auto &, const HierarchicalValueExpression &e) {
+        ok &= signal(e.symbol) && !e.ref.isUpward() && !e.ref.isViaIfacePort();
+      },
+      [&](auto &v, const MemberAccessExpression &e)
+      {
+        ok &= monitor && e.member.kind == SymbolKind::Field;
+        e.value().visit(v);
+      },
       [&](auto &, const ArbitrarySymbolExpression &) { ok = false; },
       [&](auto &, const IntegerLiteral &l)
       { ok &= !l.getValue().hasUnknown(); },
@@ -1012,8 +1067,11 @@ exprt sva_lowerert::property_condition(
         if(s.type->isFourState())
         {
           const auto idx = folded_int(s.selector());
-          const bool vec = s.value().type->isPackedArray() ||
-                           s.value().type->isPredefinedInteger();
+          const bool vec =
+            s.value().type->isPackedArray() ||
+            s.value().type->isPredefinedInteger() ||
+            (monitor && s.value().type->getCanonicalType().kind ==
+                          SymbolKind::FixedSizeUnpackedArrayType);
           if(!vec || !idx)
             ok = false;
           else
@@ -1067,6 +1125,11 @@ exprt sva_lowerert::property_condition(
         const auto function = c.isSystemCall()
                                 ? system_function(c.getSubroutineName())
                                 : system_functiont::unknown;
+        if(!c.isSystemCall() && monitor && ctx.design.pure_call(c))
+        {
+          v.visitDefault(c);
+          return;
+        }
         if(!c.isSystemCall() || function == system_functiont::countbits)
         {
           ok = false;
@@ -1267,12 +1330,16 @@ exprt sva_lowerert::property_condition(
     [](const auto &entry) { return entry.second.mixed; });
   assertions.samples.shared = assertions.samples.active &&
                               (flat_scope || (shared_clock(clock) && no_mixed));
+  assertions.samples.monitor =
+    !flat_scope && current.names.top && module_level &&
+    !ctx.design.process_clocks.empty() && assertions.samples.shared;
   assertions.samples.frames = history_frames(body);
   const ScopeGuard restore(
     [&]
     {
       assertions.samples.active = false;
       assertions.samples.shared = false;
+      assertions.samples.monitor = false;
       assertions.samples.frames.clear();
     });
   auto result = dual ? boolean(exprs.expression(simple->expr))

@@ -531,13 +531,14 @@ std::optional<typet> type_lowerert::declaration_type(
   using K = syntax::SyntaxKind;
   if(
     integer && written->kind != K::RegType && written->kind != K::LogicType &&
-    written->kind != K::BitType)
+    written->kind != K::BitType && written->kind != K::LongIntType)
     return {};
   typet raw{
-    implicit                      ? (wire_port ? ID_wire : ID_nil)
-    : written->kind == K::RegType ? ID_reg
-    : written->kind == K::BitType ? ID_verilog_bit
-                                  : ID_verilog_logic};
+    written->kind == K::LongIntType ? ID_verilog_longint
+    : implicit                      ? (wire_port ? ID_wire : ID_nil)
+    : written->kind == K::RegType   ? ID_reg
+    : written->kind == K::BitType   ? ID_verilog_bit
+                                    : ID_verilog_logic};
   const auto signing = integer ? integer->signing : implicit->signing;
   if(signing)
     raw = typet{

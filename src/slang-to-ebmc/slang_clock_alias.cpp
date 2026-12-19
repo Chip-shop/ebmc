@@ -282,7 +282,9 @@ const ValueSymbol *clock_passt::clock_source(
   }
 }
 
-const Expression *clock_passt::wire_initializer(const ValueSymbol &value) const
+const Expression *clock_passt::wire_initializer(
+  const ValueSymbol &value,
+  const analysis::AnalysisManager &am)
 {
   const auto *net = value.as_if<NetSymbol>();
   if(!net || !net->getInitializer())

@@ -923,9 +923,9 @@ void loweringt::instance_item(
          value.type().get(ID_C_verilog_type) == ID_verilog_enum ||
          formal_symbol.type().get(ID_C_verilog_type) == ID_verilog_enum) &&
         !exprs.same_layout(value.type(), formal_symbol.type()) &&
-        !(actual->type->isIntegral() && port->getType().isIntegral() &&
-          !actual->type->isEnum() && !port->getType().isEnum() &&
-          value.type().id() != ID_bool &&
+        !(value.type() != formal_symbol.type() && actual->type->isIntegral() &&
+          port->getType().isIntegral() && !actual->type->isEnum() &&
+          !port->getType().isEnum() && value.type().id() != ID_bool &&
           (!port->getType().isSigned() ||
            actual->type->getBitWidth() <= port->getType().getBitWidth())))
         ctx.gap(

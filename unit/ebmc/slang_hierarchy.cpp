@@ -285,8 +285,6 @@ TEST_CASE(
   const bool inherited = text == "inherited";
   const bool cover = text == "cover";
   const bool named = text == "named";
-  // The first pass cannot lower this named body ("named assertion body").
-  const bool nullable = text.find("nullable") == 0;
   const std::string body = inherited ? "if(a) nexttime b else nexttime[4] d"
                            : named   ? "accept_on (stop) delayed"
                            : cover   ? "a ##1 b |-> d"
@@ -368,10 +366,8 @@ TEST_CASE(
       CHECK(guard.get_bool("#slang_assumption") == !cover);
       CHECK(
         id2string(guard.get("#slang_unsupported"))
-          .find(
-            cover      ? "property CoverProperty"
-            : nullable ? "named assertion body"
-                       : reason) != std::string::npos);
+          .find(cover ? "property CoverProperty" : reason) !=
+        std::string::npos);
       CHECK(symbols.lookup_ref("Verilog::$root.main.keep")
               .type.get("#slang_unsupported")
               .empty());
@@ -384,9 +380,9 @@ TEST_CASE(
       CHECK(error.exit_code() == 2);
       CHECK(
         error.what().find(
-          (named || nullable) && !retry ? "named assertion body"
-          : cover && !retry             ? "property CoverProperty"
-                                        : reason) != std::string::npos);
+          named && !retry   ? "named assertion body"
+          : cover && !retry ? "property CoverProperty"
+                            : reason) != std::string::npos);
     }
   }
 }
@@ -768,12 +764,9 @@ TEST_CASE(
 }
 
 TEST_CASE(
-  "A declared disable keeps a named property on the old rule",
+  "A named cross-instance property rejects state-dependent disable iff",
   "[ebmc][verilog]")
 {
-  // Frontend-only: a named property with its own disable iff and a temporal
-  // body in a multi-module design stays on the #152 named rule.
-  const std::string shape = GENERATE("named disable");
   temporary_filet file{"named-disable", ".sv"};
   const auto path = file();
   std::ofstream(path)
@@ -781,9 +774,8 @@ TEST_CASE(
     << "always_ff @(posedge clk) q <= a;\nendmodule\n"
     << "module main(input bit clk, r, a, b); bit q;\n"
     << "child c(.clk(clk), .a(a), .q(q));\n"
-    << "property p; @(posedge clk) disable iff (r) a |=> b; endproperty\n"
+    << "property p; @(posedge clk) disable iff (q) a |=> b; endproperty\n"
     << "assert property (p);\nendmodule\n";
-  CAPTURE(shape);
   const char *argv[] = {
     "ebmc", "--top", "main", "--frontend", "slang-strict", path.c_str()};
   cmdlinet cmdline;
@@ -792,7 +784,7 @@ TEST_CASE(
   try
   {
     (void)slang_elaborate(cmdline, messages);
-    FAIL("a declared disable must keep the named property a gap");
+    FAIL("expected a state-dependent disable diagnostic");
   }
   catch(const ebmc_errort &error)
   {
@@ -800,7 +792,7 @@ TEST_CASE(
     CHECK(error.exit_code() == 2);
     CHECK(
       error.what().find(
-        "slang frontend: unverified named assertion clock not supported") !=
+        "slang frontend: state-dependent disable iff not supported") !=
       std::string::npos);
   }
 }
