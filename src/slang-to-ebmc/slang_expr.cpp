@@ -122,15 +122,28 @@ extended_scalar(const Expression &source, const exprt &value)
   return op.type().id() == ID_bool ? &op : nullptr;
 }
 
-// Integral operators consume an unsigned vector even when slang retains
-// the packed shape. Array indexing and assignment still need that shape.
+// Packed dimensions inherit the sign of the innermost vector (7.4.1).
+// Keep the shape until an integral operator needs the whole value.
+static auto &packed_base(auto &type)
+{
+  auto *base = &type;
+  while(base->get(ID_C_verilog_type) == ID_verilog_packed_array)
+    base = &to_verilog_array_type(*base).element_type();
+  return *base;
+}
+
 static typet integral_type(const typet &type)
 {
   if(
     type.get(ID_C_verilog_type) == ID_verilog_packed_array ||
     ((type.id() == ID_struct || type.id() == ID_union) &&
      type.get_bool(ID_packed)))
-    return unsignedbv_typet{numeric_cast_v<std::size_t>(verilog_bits(type))};
+  {
+    const auto width = numeric_cast_v<std::size_t>(verilog_bits(type));
+    if(packed_base(type).id() == ID_signedbv)
+      return signedbv_typet{width};
+    return unsignedbv_typet{width};
+  }
   return type;
 }
 
@@ -235,7 +248,13 @@ exprt expr_lowerert::aggregate_conversion(
   }
   if(value.type().get(ID_C_verilog_type) == ID_verilog_unpacked_array)
     ctx.gap(at, "unpacked array used as a vector");
-  return typecast_exprt::conditional_cast(integral_operand(value), target);
+  value = integral_operand(value);
+  // Repacking extracts bits with zero padding. Extend a signed RHS first.
+  if(
+    aggregate(target) && value.type().id() == ID_signedbv &&
+    verilog_bits(target) > verilog_bits(value.type()))
+    value = typecast_exprt{std::move(value), integral_type(target)};
+  return typecast_exprt::conditional_cast(value, target);
 }
 
 system_functiont system_function(std::string_view name)
@@ -498,13 +517,14 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     if(
       c->conversionKind == ConversionKind::Propagated &&
       c->type->getBitWidth() > verilog_bits(value.type()) &&
-      (value.type().id() == ID_signedbv ||
+      (packed_base(value.type()).id() == ID_signedbv ||
        value.type().id() == ID_verilog_signedbv) &&
-      (t.id() == ID_unsignedbv || t.id() == ID_verilog_unsignedbv))
+      (packed_base(t).id() == ID_unsignedbv || t.id() == ID_verilog_unsignedbv))
     {
       // A propagated unsigned context zero-extends a signed arm, whereas
       // a direct assignment extends according to the RHS signedness.
-      return zero_extend_exprt{std::move(value), t};
+      return typecast_exprt::conditional_cast(
+        zero_extend_exprt{integral_operand(value), integral_type(t)}, t);
     }
     if(t.get(ID_C_verilog_type) == ID_verilog_enum)
     {
@@ -878,10 +898,17 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       if(array.is_packed() && index)
         check_index(s->value(), *index, at);
       auto element = array.element_type();
-      return node(
-        ID_verilog_bit_select,
-        std::move(element),
-        {std::move(src), std::move(selector)});
+      auto selected = node(
+        ID_verilog_bit_select, element, {std::move(src), std::move(selector)});
+      // A packed select can be unsigned even when storage is signed.
+      if(
+        !as_lvalue && !e.type->isSigned() &&
+        packed_base(element).id() == ID_signedbv)
+      {
+        packed_base(element).id(ID_unsignedbv);
+        return typecast_exprt{std::move(selected), element};
+      }
+      return selected;
     }
     if(types.type(*s->value().type, at).id() == ID_array)
       ctx.gap(at, "element select on a flattened array expression");
@@ -959,6 +986,10 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
         width,
         low,
         array.increasing()};
+      if(
+        array.is_packed() && !as_lvalue && !e.type->isSigned() &&
+        packed_base(slice.element_type()).id() == ID_signedbv)
+        packed_base(slice.element_type()).id(ID_unsignedbv);
       return node(
         id,
         std::move(slice),
