@@ -3581,11 +3581,12 @@ module child #(parameter int W = 8) (a, b, c, o);
   assign o = a ^ b ^ c;
 endmodule
 
-module main(input bit clk, input logic [7:0] x, output logic [7:0] y);
+module main #(parameter type T = logic [7:0])
+  (input bit clk, input T x, output logic [7:0] y);
   typedef types_pkg::word_t byte_t;
   typedef byte_t alias2_t;
   typedef bit signed [7:0] sbyte_t;
-  typedef logic [7:0] shad_t;
+  typedef T shad_t;
   typedef byte_t [1:0] pair_t;
   typedef logic [7:0] mem_t [0:1];
   typedef int myint_t;
@@ -3717,8 +3718,8 @@ endmodule
     CHECK(out.str().find("using --frontend ebmc") != std::string::npos);
   }
 
-  // Kept gaps: forward typedef, typedef type(expr), type parameter,
-  // non-ANSI port with aggregate-containing alias, and function-local typedef.
+  // Kept gaps: forward typedef, typedef type(expr), non-ANSI port with
+  // aggregate-containing alias, and function-local typedef.
   const auto require_strict_gap =
     [](const std::string &sv, const std::string &reason)
   {
@@ -3763,14 +3764,6 @@ module main(input bit clk, input logic [7:0] x);
 endmodule
 )",
     "typedef");
-  require_strict_gap(
-    R"(
-module main #(parameter type T = logic [7:0]) (input bit clk, input T x);
-  T v;
-  always @(posedge clk) v <= x;
-endmodule
-)",
-    "unregistered typedef");
   require_strict_gap(
     R"(
 module child(p, o);

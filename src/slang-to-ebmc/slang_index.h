@@ -57,6 +57,8 @@ struct design_indext
   std::set<const SubroutineSymbol *> pure_functions;
   bool pure_call(const CallExpression &) const;
   std::set<const SubroutineSymbol *> value_returns;
+  // Slang's synthetic alias links to the parameter but has no type syntax.
+  std::map<const Type *, const DeclaredType *> type_parameters;
   // Enumerators by scope prefix and declarator, so a written initializer
   // takes slang's evaluated value for this elaboration: one declaration is
   // shared by every parameterization and generate iteration.

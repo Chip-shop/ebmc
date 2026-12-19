@@ -1,7 +1,6 @@
 #include <util/mathematical_types.h>
 
 #include <ebmc/ebmc_error.h>
-#include <slang/ast/ASTContext.h>
 #include <slang/ast/EvalContext.h>
 #include <slang/ast/symbols/AttributeSymbol.h>
 #include <slang/ast/types/NetType.h>
@@ -559,11 +558,21 @@ void loweringt::declare_modules(
   ctx.add(std::move(symbol));
 
   declaration_passt declarations{builder, {}, {}};
-  // Pre-register aggregate-free module-scope typedefs so non-ANSI ports can
-  // reference them; aggregate and enum aliases stay in the members() pass.
-  for(const auto &alias : instance.body.membersOfType<TypeAliasType>())
-    if(!contains_aggregate_or_enum(alias.targetType.getType()))
-      declare_typedef(alias);
+  // Register header type parameters before their uses. Keep aggregate
+  // body typedefs in members(), after non-ANSI ports have been checked.
+  for(const auto &s : instance.body.members())
+  {
+    if(const auto *p = s.as_if<TypeParameterSymbol>())
+    {
+      if(
+        p->isPortParam() ||
+        !contains_aggregate_or_enum(p->targetType.getType()))
+        declare_type_parameter(*p, builder);
+    }
+    else if(const auto *alias = s.as_if<TypeAliasType>();
+            alias && !contains_aggregate_or_enum(alias->targetType.getType()))
+      declare_typedef(*alias);
+  }
   // The native module type retains the port list even when it is empty.
   auto &ports = declarations.type.ports();
   ports.reserve(instance.body.getPortList().size());
@@ -599,38 +608,33 @@ void loweringt::instance_parameters(
     return;
   }
 
-  ASTContext context(*current.names.scope, LookupLocation::before(instance));
+  // Both value and type arguments have already been resolved in the
+  // instantiating scope. Keep that specialization, including mixed lists.
+  auto formals = instance.body.getParameters();
   for(const auto *parameter : syntax.parameters->parameters)
   {
-    const auto *ordered =
-      parameter->as_if<syntax::OrderedParamAssignmentSyntax>();
     const auto *named = parameter->as_if<syntax::NamedParamAssignmentSyntax>();
-    const syntax::ExpressionSyntax *value_syntax = ordered ? ordered->expr.get()
-                                                   : named ? named->expr
-                                                           : nullptr;
-    if(!value_syntax)
-      ctx.gap(
-        parameter->getFirstToken().location(), "empty parameter override");
-    const auto &bound = Expression::bind(*value_syntax, context);
-    if(bound.bad())
-      ctx.gap(bound.sourceRange.start(), "parameter override");
-    auto value = exprs.expression(bound);
-    if(value.id() == ID_symbol)
+    const Symbol *formal = nullptr;
+    if(named)
     {
-      const auto &symbol =
-        ctx.symbols.lookup_ref(to_symbol_expr(value).get_identifier());
-      if(symbol.is_macro)
-        value = symbol.value;
+      if(!named->expr)
+        ctx.gap(named->name.location(), "empty parameter override");
+      formal = instance.body.find(named->name.valueText());
     }
-    if(!value.is_constant())
+    else
     {
-      EvalContext evaluation(current.names.scope->asSymbol());
-      const auto constant = bound.eval(evaluation);
-      if(!constant.isInteger())
-        ctx.gap(bound.sourceRange.start(), "noninteger parameter override");
-      value = types.literal(
-        constant.integer(), value.type(), bound.sourceRange.start());
+      while(!formals.empty() && formals.front()->isLocalParam())
+        formals = formals.subspan(1);
+      if(!formals.empty())
+      {
+        formal = &formals.front()->symbol;
+        formals = formals.subspan(1);
+      }
     }
+    if(!formal || !ctx.identifiers.count(formal))
+      ctx.gap(parameter->sourceRange().start(), "unbound parameter override");
+    const auto &symbol = ctx.symbols.lookup_ref(ctx.identifiers.at(formal));
+    exprt value = symbol.is_type ? exprt{ID_type, symbol.type} : symbol.value;
     if(named)
     {
       exprt assignment{ID_named_parameter_assignment};
@@ -935,17 +939,37 @@ void loweringt::declare_enum(
   ctx.add(std::move(symbol));
 }
 
+// A type parameter and its synthetic alias denote the same type in this
+// instance. Later typedefs and type defaults can name earlier parameters.
+void loweringt::declare_type_parameter(
+  const TypeParameterSymbol &parameter,
+  design_indext &builder)
+{
+  if(ctx.identifiers.count(&parameter))
+    return;
+  ctx.recovery.widen(parameter.location, "type parameter");
+  const auto &target = parameter.targetType;
+  if(const auto *enumeration = target.getType().as_if<EnumType>())
+    declare_enum(*enumeration, builder);
+  const auto &alias = parameter.getTypeAlias().as<TypeAliasType>();
+  builder.type_parameters.emplace(&alias, &target);
+  declare_typedef(alias);
+  ctx.identifiers.emplace(&parameter, ctx.identifiers.at(&alias));
+}
+
 void loweringt::declare_typedef(const TypeAliasType &alias)
 {
   if(ctx.identifiers.count(&alias))
     return;
   const auto *decl_syntax = alias.getSyntax();
-  const auto *written = alias.targetType.getTypeSyntax();
+  const auto &declared = types.alias_target(alias);
+  const auto *written = declared.getTypeSyntax();
   if(
-    !written || !decl_syntax ||
-    decl_syntax->kind != syntax::SyntaxKind::TypedefDeclaration ||
-    written->kind == syntax::SyntaxKind::TypeReference ||
-    alias.getFirstForwardDecl())
+    !ctx.design.type_parameters.count(&alias) &&
+    (!written || !decl_syntax ||
+     decl_syntax->kind != syntax::SyntaxKind::TypedefDeclaration ||
+     written->kind == syntax::SyntaxKind::TypeReference ||
+     alias.getFirstForwardDecl()))
     ctx.gap(alias.location, "typedef");
   ctx.check_attributes(alias);
   // Resolve same-scope chained aliases target-first regardless of visit order.
@@ -963,7 +987,7 @@ void loweringt::declare_typedef(const TypeAliasType &alias)
     else if(const auto *unpacked = t.as_if<FixedSizeUnpackedArrayType>())
       self(self, unpacked->elementType);
   };
-  const auto &target = alias.targetType.getType();
+  const auto &target = declared.getType();
   ensure_target_typedef(ensure_target_typedef, target);
   auto lowered = types.type(target, alias.location, nullptr, false, written);
   if(!alias.isStruct() && !alias.isUnion() && !alias.isEnum())
@@ -1180,6 +1204,12 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     {
       if(!block->isUninstantiated)
         generate_block(*block, block->getExternalName(), declarations);
+      continue;
+    }
+    if(const auto *p = s.as_if<TypeParameterSymbol>())
+    {
+      if(declarations)
+        declare_type_parameter(*p, declarations->builder);
       continue;
     }
     if(const auto *alias = s.as_if<TypeAliasType>())
