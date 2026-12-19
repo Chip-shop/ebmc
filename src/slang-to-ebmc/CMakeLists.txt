@@ -20,6 +20,7 @@ add_library(slang-ebmc STATIC
   slang_types.cpp
   slang_expr.cpp
   slang_stmt.cpp
+  slang_sva_stmt.cpp
   slang_assertions.cpp
   slang_temporal.cpp
   slang_subroutine.cpp
