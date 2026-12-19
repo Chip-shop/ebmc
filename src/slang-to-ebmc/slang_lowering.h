@@ -23,6 +23,10 @@ private:
   verilog_statementt diagnostic(const CallExpression &);
   verilog_statementt assignment(const Expression &e);
   verilog_statementt local_variable(const VariableSymbol &var, bool loop);
+  verilog_statementt loop_body(const Statement &);
+  verilog_statementt counted_loop(const Statement &);
+  verilog_statementt
+  while_loop(const Statement &, const Expression &, const Statement &);
   verilog_statementt for_loop(const ForLoopStatement &loop);
   verilog_statementt
   statement(const Statement &s, bool interface_scope = false);

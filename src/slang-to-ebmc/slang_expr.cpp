@@ -639,6 +639,9 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     return expression(*current.compound_lhs);
   if(const auto *ref = e.as_if<ValueExpressionBase>())
   {
+    if(const auto it = procedure.iterators.find(&ref->symbol);
+       it != procedure.iterators.end())
+      return it->second;
     if(ref->symbol.kind == SymbolKind::LocalAssertionVar)
     {
       auto it = samples.locals.find(&ref->symbol);
