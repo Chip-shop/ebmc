@@ -4657,6 +4657,8 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
       Forall_operands(it, expr)
         make_boolean(*it);
       expr.type() = bool_typet();
+      // Scalar bitwise & and | also use ID_and and ID_or.
+      expr.set("#verilog_short_circuit", true);
     }
 
     return std::move(expr);

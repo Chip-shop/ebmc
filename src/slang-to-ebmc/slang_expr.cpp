@@ -664,7 +664,10 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     {
       lhs = boolean(std::move(lhs));
       rhs = boolean(std::move(rhs));
-      return node(id, bool_typet{}, {std::move(lhs), std::move(rhs)});
+      auto result = node(id, bool_typet{}, {std::move(lhs), std::move(rhs)});
+      // Scalar bitwise & and | also use ID_and and ID_or.
+      result.set("#verilog_short_circuit", true);
+      return result;
     }
     const bool equality = id == ID_equal || id == ID_notequal ||
                           id == ID_verilog_case_equality ||

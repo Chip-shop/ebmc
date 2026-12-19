@@ -2424,6 +2424,35 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
     }
   }
 
+  // A call can write through output arguments. Evaluate it only on the
+  // path selecting its operand (1800-2017 11.4.7, 11.4.11). Keep ordinary
+  // expressions on the cheap recursive path.
+  if(
+    (expr.id() == ID_if || expr.get_bool("#verilog_short_circuit")) &&
+    expr.operands().front().type().id() == ID_bool &&
+    has_subexpr(expr, ID_function_call))
+  {
+    auto &ops = expr.operands();
+    auto cond = substitute(ops[0], state);
+    exprt yes = nil_exprt(), no = nil_exprt();
+    build_branches(
+      cond,
+      state,
+      [&](statet &branch)
+      { yes = expr.id() == ID_or ? true_exprt{} : substitute(ops[1], branch); },
+      [&](statet &branch) {
+        no =
+          expr.id() == ID_and ? false_exprt{} : substitute(ops.back(), branch);
+      });
+
+    // A constant condition visits only one branch.
+    if(yes.is_nil() || no.is_nil())
+      return typecast_exprt::conditional_cast(
+        yes.is_nil() ? std::move(no) : std::move(yes), expr.type());
+    return if_exprt{std::move(cond), std::move(yes), std::move(no), expr.type()}
+      .with_source_location(expr);
+  }
+
   for(auto &op : expr.operands())
     op = substitute(op, state);
 
