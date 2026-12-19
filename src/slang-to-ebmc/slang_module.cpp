@@ -558,15 +558,14 @@ void loweringt::declare_modules(
   symbol.value = verilog_module_instancet{module_name(instance)};
   ctx.add(std::move(symbol));
 
-  module_typet mt;
-  declaration_passt declarations{builder, mt, {}};
+  declaration_passt declarations{builder, {}, {}};
   // Pre-register aggregate-free module-scope typedefs so non-ANSI ports can
   // reference them; aggregate and enum aliases stay in the members() pass.
   for(const auto &alias : instance.body.membersOfType<TypeAliasType>())
     if(!contains_aggregate_or_enum(alias.targetType.getType()))
       declare_typedef(alias);
   // The native module type retains the port list even when it is empty.
-  auto &ports = mt.ports();
+  auto &ports = declarations.type.ports();
   ports.reserve(instance.body.getPortList().size());
   for(const auto *p : instance.body.getPortList())
   {
@@ -586,7 +585,7 @@ void loweringt::declare_modules(
   // enclosing module's properties. This order is visible in the results.
   for(const auto *child : declarations.children)
     declare_modules(*child, modules, builder);
-  modules.emplace_back(&instance, std::move(mt));
+  modules.emplace_back(&instance, std::move(declarations.type));
 }
 
 void loweringt::instance_parameters(
@@ -984,6 +983,39 @@ void loweringt::declare_typedef(const TypeAliasType &alias)
   ctx.add(std::move(symbol));
 }
 
+// Imports change lookup only. Slang binds every use to the original package
+// symbol, so allocate one set of constants, types and function frames (26.3).
+void loweringt::declare_package(
+  const PackageSymbol &package,
+  design_indext &builder)
+{
+  ctx.check_attributes(package);
+  auto &names = current.names;
+  names.scope = &package;
+  names.module_source =
+    package.getSyntax()->as_if<syntax::ModuleDeclarationSyntax>();
+  names.lexical_prefix = std::string(package.name) + "::";
+  names.prefix = "Verilog::" + names.lexical_prefix;
+  names.instance_prefix_length = names.prefix.size();
+
+  for(const auto &s : package.members())
+    if(s.kind == SymbolKind::Variable || s.kind == SymbolKind::Net)
+      ctx.gap(s.location, "package variable " + std::string(s.name));
+
+  declaration_passt declarations{builder, {}, {}};
+  members(package, &declarations);
+  for(const auto &sub : package.membersOfType<SubroutineSymbol>())
+  {
+    if(!builder.pure_functions.contains(&sub))
+      ctx.gap(
+        sub.location, "impure package subroutine " + std::string(sub.name));
+    rtl.subroutine_item(sub);
+  }
+  // Calls use the body stored on the function symbol. A package has no
+  // module items to instantiate.
+  current = module_contextt{};
+}
+
 // Compilation-unit typedefs (1800-2017 3.12.1). Native names them
 // Verilog::$unit::<name> and resolves a type name in the module first, then
 // in $unit. Each value keeps the type slang bound to it; the symbol serves
@@ -1191,6 +1223,10 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     }
     switch(s.kind)
     {
+    case SymbolKind::ExplicitImport:
+    case SymbolKind::WildcardImport:
+      ctx.recovery.widen(s.location, "package import");
+      break;
     case SymbolKind::Property:
     case SymbolKind::Sequence:
       sva.named_declaration(s);
@@ -1337,6 +1373,9 @@ std::vector<loweringt::modulet> loweringt::build_index(
   sva.index_assertion_locals(top, builder);
   builder.index_zero_delay(top, ctx.compilation);
   builder.index_top_inputs(top);
+  for(const auto *unit : ctx.compilation.getCompilationUnits())
+    for(const auto &package : unit->membersOfType<PackageSymbol>())
+      declare_package(package, builder);
   declare_unit_types(top, builder);
   std::vector<modulet> modules;
   declare_modules(top, modules, builder);

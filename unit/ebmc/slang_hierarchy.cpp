@@ -3140,10 +3140,13 @@ endmodule
     CHECK(range.operands()[0].id() == ID_minus);
   }
 
-  // No package symbol or package-scope node appears in the lowered table.
+  // The package constant is shared. The evaluated ranges do not retain
+  // unresolved package references.
+  const auto &width = symbols.lookup_ref("Verilog::p::W");
+  CHECK(width.is_macro);
+  CHECK(width.value.get(ID_value) == "6");
   for(const auto &entry : symbols.symbols)
   {
-    CHECK(id2string(entry.first).rfind("Verilog::p::", 0) != 0);
     CHECK(entry.second.type.pretty().find("verilog_package_scope") ==
           std::string::npos);
     CHECK(entry.second.value.pretty().find("verilog_package_scope") ==
@@ -3561,6 +3564,9 @@ TEST_CASE("Module-level non-aggregate typedefs match native", "[ebmc][verilog]")
     temporary_filet fixture{"module-typedef-parity", ".sv"};
     const auto path = fixture();
     std::ofstream(path) << R"(
+package types_pkg;
+  typedef logic [7:0] word_t;
+endpackage
 typedef logic [3:0] shad_t;
 
 module child #(parameter int W = 8) (a, b, c, o);
@@ -3576,7 +3582,7 @@ module child #(parameter int W = 8) (a, b, c, o);
 endmodule
 
 module main(input bit clk, input logic [7:0] x, output logic [7:0] y);
-  typedef logic [7:0] byte_t;
+  typedef types_pkg::word_t byte_t;
   typedef byte_t alias2_t;
   typedef bit signed [7:0] sbyte_t;
   typedef logic [7:0] shad_t;
@@ -3711,9 +3717,8 @@ endmodule
     CHECK(out.str().find("using --frontend ebmc") != std::string::npos);
   }
 
-  // Kept gaps: forward typedef, typedef type(expr), type parameter, qualified
-  // typedef, non-ANSI port with aggregate-containing alias, and typedef inside
-  // a function body all stay rejected in strict mode.
+  // Kept gaps: forward typedef, typedef type(expr), type parameter,
+  // non-ANSI port with aggregate-containing alias, and function-local typedef.
   const auto require_strict_gap =
     [](const std::string &sv, const std::string &reason)
   {
@@ -3762,18 +3767,6 @@ endmodule
     R"(
 module main #(parameter type T = logic [7:0]) (input bit clk, input T x);
   T v;
-  always @(posedge clk) v <= x;
-endmodule
-)",
-    "unregistered typedef");
-  require_strict_gap(
-    R"(
-package p;
-  typedef logic [7:0] word_t;
-endpackage
-module main(input bit clk, input logic [7:0] x);
-  typedef p::word_t my_t;
-  my_t v;
   always @(posedge clk) v <= x;
 endmodule
 )",

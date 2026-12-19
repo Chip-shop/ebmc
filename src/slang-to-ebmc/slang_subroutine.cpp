@@ -99,10 +99,13 @@ bool design_indext::index_calls(const SubroutineSymbol &sub)
   if(!first)
     return it->second;
   bool recursive = false;
-  // Only automatic, input-only functions may run in an immediate check.
+  // Package functions may have static lifetime. As for automatic functions,
+  // the body pass rejects reads before assignment and initialized locals.
+  const bool package =
+    sub.getParentScope()->asSymbol().kind == SymbolKind::Package;
   // Track whole local writes and require every callee to pass the same test.
   bool pure = sub.returnValVar && !sub.hasOutputArgs() &&
-              sub.defaultLifetime == VariableLifetime::Automatic;
+              (package || sub.defaultLifetime == VariableLifetime::Automatic);
   std::set<const Symbol *> locals{sub.returnValVar};
   for(const auto *arg : sub.getArguments())
     locals.insert(arg);
@@ -122,7 +125,7 @@ bool design_indext::index_calls(const SubroutineSymbol &sub)
     },
     [&](auto &visitor, const VariableDeclStatement &decl)
     {
-      pure &= decl.symbol.lifetime == VariableLifetime::Automatic;
+      pure &= package || decl.symbol.lifetime == VariableLifetime::Automatic;
       locals.insert(&decl.symbol);
       if(const auto *init = decl.symbol.getInitializer())
         init->visit(visitor);
@@ -441,7 +444,8 @@ expr_lowerert::call(const CallExpression &expr, bool as_statement) const
   {
     if(
       !syntax->attributes.empty() ||
-      syntax->left->kind != syntax::SyntaxKind::IdentifierName)
+      (syntax->left->kind != syntax::SyntaxKind::IdentifierName &&
+       sub->getParentScope()->asSymbol().kind != SymbolKind::Package))
       ctx.gap(at, "qualified or attributed subroutine call");
     if(as_statement && syntax->arguments)
       for(const auto *arg : syntax->arguments->parameters)
