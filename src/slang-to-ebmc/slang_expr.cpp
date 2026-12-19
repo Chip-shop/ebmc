@@ -1213,6 +1213,8 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       auto element = array.element_type();
       auto selected = node(
         ID_verilog_bit_select, element, {std::move(src), std::move(selector)});
+      if(!index && !as_lvalue && e.type->isFourState())
+        selected.set("#free_x_read", true);
       // A packed select can be unsigned even when storage is signed.
       if(
         !as_lvalue && !e.type->isSigned() &&
@@ -1242,10 +1244,13 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
                ? exprt{constant_exprt{"x", verilog_unsignedbv_typet{1}}}
                : exprt{false_exprt{}};
     }
-    return node(
+    auto selected = node(
       ID_verilog_bit_select,
       bool_typet{},
       {std::move(src), std::move(selector)});
+    if(!index && !as_lvalue && e.type->isFourState())
+      selected.set("#free_x_read", true);
+    return selected;
   }
   if(const auto *s = e.as_if<RangeSelectExpression>())
   {
@@ -1352,6 +1357,10 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       id,
       std::move(result),
       {std::move(src), std::move(left), from_integer(right, integer_typet{})});
+    if(
+      !as_lvalue && kind != RangeSelectionKind::Simple &&
+      !select.operands()[1].is_constant() && e.type->isFourState())
+      select.set("#free_x_read", true);
     if(local && kind != RangeSelectionKind::Simple)
     {
       // Indexed writes must keep the coordinate system of the local.
