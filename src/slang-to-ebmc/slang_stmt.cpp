@@ -1457,6 +1457,39 @@ static bool inert_final(const Statement &stmt, const expr_lowerert &exprs)
   return true;
 }
 
+// At frame t, run the ordered block with each output defaulted to its
+// saved value. Sample the resulting visible outputs for frame t+1. The RTL
+// builder uses a posedge guard as the marker for a per-transition update.
+void statement_lowerert::latch(
+  const ProceduralBlockSymbol &p,
+  const std::map<irep_idt, irep_idt> &targets)
+{
+  procedure.process = &p;
+  const ScopeGuard clear_process([&] { procedure.process = nullptr; });
+  const auto loc = location(ctx.sources, p.location);
+  verilog_statementt visible{ID_block}, save{ID_block};
+  for(const auto &[id, storage] : targets)
+  {
+    auto q = ctx.symbols.lookup_ref(id).symbol_expr();
+    auto saved = ctx.symbols.lookup_ref(storage).symbol_expr();
+    visible.add_to_operands(
+      verilog_statementt{ID_verilog_blocking_assign, {q, saved}, loc});
+    save.add_to_operands(
+      verilog_statementt{ID_verilog_non_blocking_assign, {saved, q}, loc});
+  }
+  visible.add_to_operands(statement(p.getBody(), true));
+  auto &items = current.items.module_items();
+  auto &comb = items.emplace_back(ID_verilog_always_comb);
+  comb.add_source_location() = loc;
+  comb.add_to_operands(std::move(visible));
+  auto &ff = items.emplace_back(ID_verilog_always_ff);
+  ff.add_source_location() = loc;
+  ff.add_to_operands(verilog_statementt{
+    ID_event_guard,
+    {node(ID_posedge, bool_typet{}, {true_exprt{}}), std::move(save)},
+    loc});
+}
+
 void statement_lowerert::process(const ProceduralBlockSymbol &p)
 {
   auto at = p.location;

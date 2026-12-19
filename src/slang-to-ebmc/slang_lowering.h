@@ -15,6 +15,8 @@ struct statement_lowerert
   sva_lowerert &sva;
 
   void process(const ProceduralBlockSymbol &p);
+  void
+  latch(const ProceduralBlockSymbol &, const std::map<irep_idt, irep_idt> &);
   void declare_subroutine(const SubroutineSymbol &sub, design_indext &);
   void subroutine_item(const SubroutineSymbol &sub);
 
@@ -76,6 +78,9 @@ class loweringt
   bool plain_nonansi_output(std::string_view name) const;
   void
   declare(const ValueSymbol &s, const PortSymbol *port, declaration_passt &);
+  std::map<const ProceduralBlockSymbol *, std::map<irep_idt, irep_idt>> latches;
+  std::map<const ValueSymbol *, irep_idt> latch_storage;
+  void declare_latch(const ProceduralBlockSymbol &);
   void declare_reset(const ProceduralBlockSymbol &, design_indext &);
   void parameter_item(const ParameterSymbol &parameter);
   void declaration(
