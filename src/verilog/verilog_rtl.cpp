@@ -283,6 +283,9 @@ protected:
   {
   public:
     std::vector<statet> break_states, continue_states;
+    loop_framet *parent = nullptr;
+    irep_idt named_block;
+    bool escaped = false;
   };
 
   /// per-task/function state for return statements
@@ -4179,6 +4182,8 @@ void verilog_rtl_buildert::build_for(
 
   // the frame for the break and continue statements of this loop
   loop_framet loop_frame;
+  loop_frame.parent = frames.loop;
+  loop_frame.named_block = statement.get(ID_named_block);
   framest body_frames{&loop_frame, frames.tf};
 
   // The path condition on entry to the loop. The iterations of the
@@ -4189,6 +4194,23 @@ void verilog_rtl_buildert::build_for(
   // the number of return statements seen before the loop
   const std::size_t returns_before =
     frames.tf == nullptr ? 0 : frames.tf->return_states.size();
+
+  // If no path falls through, the first live edge supplies all values.
+  // Including unreachable assignments in the merge can turn a constant
+  // induction variable into a symbolic expression at the next guard.
+  const auto join = [&](const statet &edge, bool first)
+  {
+    if(first && is_dead(state))
+    {
+      state.values = edge.values;
+      state.blocking_values = edge.blocking_values;
+    }
+    else
+    {
+      statet current(state);
+      merge(conjunction(edge.guard), edge, current, state);
+    }
+  };
 
   const auto bound = statement.get_size_t(ID_C_bound);
   for(std::size_t iteration = 0;; ++iteration)
@@ -4232,9 +4254,7 @@ void verilog_rtl_buildert::build_for(
 
       for(auto &continue_state : loop_frame.continue_states)
       {
-        statet current(state);
-        merge(
-          conjunction(continue_state.guard), continue_state, current, state);
+        join(continue_state, joined_states.size() == 1);
         joined_states.push_back(&continue_state);
       }
 
@@ -4253,17 +4273,16 @@ void verilog_rtl_buildert::build_for(
 
   for(auto state_it = break_states.rbegin(); state_it != break_states.rend();
       ++state_it)
-  {
-    statet current(state);
-    merge(conjunction(state_it->guard), *state_it, current, state);
-  }
+    join(*state_it, state_it == break_states.rbegin());
 
   // The path condition after the loop is the disjunction of the path
   // conditions of the paths that leave the loop, i.e., the path on
   // which the loop guard is false and the paths through the break
-  // statements. Unless the body contains a return statement, this is
-  // the path condition on entry to the loop.
-  if(frames.tf == nullptr || frames.tf->return_states.size() == returns_before)
+  // statements. Restore the entry guard only if no path escaped to
+  // an enclosing block, loop or subroutine.
+  if(
+    !loop_frame.escaped &&
+    (frames.tf == nullptr || frames.tf->return_states.size() == returns_before))
   {
     state.guard = entry_guard;
   }
@@ -4541,36 +4560,27 @@ void verilog_rtl_buildert::build_statement(
   {
     build_for(to_verilog_for(statement), state, frames);
   }
-  else if(statement.id() == ID_break)
+  else if(statement.id() == ID_break || statement.id() == ID_continue)
   {
-    if(frames.loop == nullptr)
+    // A named break implements disable. Untargeted jumps skip the
+    // single-pass frames of named blocks and reach the nearest real loop.
+    auto *target = frames.loop;
+    while(target && target->named_block != statement.get(ID_named_block))
     {
-      throw errort().with_location(statement.source_location())
-        << "break outside of loop";
+      if(!is_dead(state))
+        target->escaped = true;
+      target = target->parent;
     }
+    if(!target)
+      throw errort().with_location(statement.source_location())
+        << statement.id() << " outside of loop";
 
-    // record the state for the merge after the loop,
-    // unless this statement is unreachable
     if(!is_dead(state))
-      frames.loop->break_states.push_back(state);
-
-    // the rest of the path is dead
-    state.guard.push_back(false_exprt{});
-  }
-  else if(statement.id() == ID_continue)
-  {
-    if(frames.loop == nullptr)
     {
-      throw errort().with_location(statement.source_location())
-        << "continue outside of loop";
+      auto &exits = statement.id() == ID_break ? target->break_states
+                                               : target->continue_states;
+      exits.push_back(state);
     }
-
-    // record the state for the merge at the end of the loop body,
-    // unless this statement is unreachable
-    if(!is_dead(state))
-      frames.loop->continue_states.push_back(state);
-
-    // the rest of the path is dead
     state.guard.push_back(false_exprt{});
   }
   else if(statement.id() == ID_return)
