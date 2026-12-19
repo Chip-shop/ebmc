@@ -121,6 +121,10 @@ void check_assertion_bindings(
       std::vector<const SyntaxNode *> deferred;
       const auto walk = [&](auto &&self, const SyntaxNode &n) -> void
       {
+        // A native retry can send a virtual handle to bit-vector
+        // flattening as a module instance, which has no bit width.
+        if(n.kind == SyntaxKind::VirtualInterfaceType)
+          reject(n.sourceRange().start(), "virtual interface");
         if(n.as_if<ConcurrentAssertionStatementSyntax>())
           deferred.push_back(&n);
         else if(auto *why = risk.unsafe(n, declarations))

@@ -91,6 +91,13 @@ struct clock_auditt
   }
 };
 
+inline bool interface_member(const Symbol &s)
+{
+  const auto *body = s.getParentScope()->getContainingInstance();
+  return body &&
+         body->getDefinition().definitionKind == DefinitionKind::Interface;
+}
+
 bool direct_input(const Symbol &signal);
 const Symbol *process_edge(const TimingControl &timing);
 std::optional<async_resett> async_reset(const TimedStatement &);

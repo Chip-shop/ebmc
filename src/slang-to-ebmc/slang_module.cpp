@@ -591,6 +591,8 @@ void loweringt::nonansi_port_declarations(
       continue;
     const auto *net = port->header->as_if<syntax::NetPortHeaderSyntax>();
     const auto *var = port->header->as_if<syntax::VariablePortHeaderSyntax>();
+    if(port->header->kind == syntax::SyntaxKind::InterfacePortHeader)
+      continue;
     if(!net && !var)
       ctx.gap(port->sourceRange().start(), "non-ANSI port header");
     for(const auto *decl : port->declarators)
@@ -647,9 +649,12 @@ void loweringt::declare_modules(
   ctx.check_attributes(instance);
   ctx.check_attributes(instance.getDefinition());
   if(
-    !instance.isModule() || instance.getArrayName().empty() ||
+    (!instance.isModule() && !instance.isInterface()) ||
+    instance.getArrayName().empty() ||
     instance.body.flags.has(InstanceFlags::FromBind))
     ctx.gap(instance.location, "module instance " + std::string(instance.name));
+  if(instance.isInterface())
+    ctx.recovery.widen(instance.location, "interface instance");
   select_module(instance);
   // A non-ANSI port expression can select only part of an internal
   // signal, even when the external and internal names are identical.
@@ -700,6 +705,14 @@ void loweringt::declare_modules(
   ports.reserve(instance.body.getPortList().size());
   for(const auto *p : instance.body.getPortList())
   {
+    // Interface ports are references to elaborated instances. Only value
+    // ports have RTL connections and contribute to positional arity.
+    if(const auto *iface = p->as_if<InterfacePortSymbol>())
+    {
+      if(!iface->getConnection().first)
+        ctx.gap(p->location, "unconnected interface port");
+      continue;
+    }
     const auto *port = p->as_if<PortSymbol>();
     if(port && port->getInternalExpr())
       ctx.gap(p->location, "port expression");
@@ -888,6 +901,8 @@ void loweringt::instance_item(
   // open ports. Explicit .name and .name(expr) take precedence over .*.
   for(const auto *binding : child.getPortConnections())
   {
+    if(binding->port.kind == SymbolKind::InterfacePort)
+      continue;
     const auto *port = binding->port.as_if<PortSymbol>();
     if(!port || !port->internalSymbol)
       ctx.gap(child.location, "unbound port");
@@ -1434,6 +1449,8 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
       break;
     case SymbolKind::Genvar:
     case SymbolKind::Port:
+    case SymbolKind::InterfacePort:
+    case SymbolKind::Modport:
     case SymbolKind::StatementBlock:
       // A block is lowered through the owning procedural statement.
       break;

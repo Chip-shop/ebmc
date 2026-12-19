@@ -102,13 +102,15 @@ bool design_indext::index_calls(const SubroutineSymbol &sub)
   if(!first)
     return it->second;
   bool recursive = false;
-  // Package functions may have static lifetime. As for automatic functions,
-  // the body pass rejects reads before assignment and initialized locals.
-  const bool package =
-    sub.getParentScope()->asSymbol().kind == SymbolKind::Package;
+  // Package and interface functions may have static lifetime. The body
+  // pass rejects reads before assignment and initialized locals.
+  const bool allow_static =
+    sub.getParentScope()->asSymbol().kind == SymbolKind::Package ||
+    interface_member(sub);
   // Track whole local writes and require every callee to pass the same test.
-  bool pure = sub.returnValVar && !sub.hasOutputArgs() &&
-              (package || sub.defaultLifetime == VariableLifetime::Automatic);
+  bool pure =
+    sub.returnValVar && !sub.hasOutputArgs() &&
+    (allow_static || sub.defaultLifetime == VariableLifetime::Automatic);
   std::set<const Symbol *> locals{sub.returnValVar};
   for(const auto *arg : sub.getArguments())
     locals.insert(arg);
@@ -130,7 +132,8 @@ bool design_indext::index_calls(const SubroutineSymbol &sub)
     },
     [&](auto &visitor, const VariableDeclStatement &decl)
     {
-      pure &= package || decl.symbol.lifetime == VariableLifetime::Automatic;
+      pure &=
+        allow_static || decl.symbol.lifetime == VariableLifetime::Automatic;
       locals.insert(&decl.symbol);
       if(const auto *init = decl.symbol.getInitializer())
         init->visit(visitor);
@@ -450,7 +453,8 @@ expr_lowerert::call(const CallExpression &expr, bool as_statement) const
     if(
       !syntax->attributes.empty() ||
       (syntax->left->kind != syntax::SyntaxKind::IdentifierName &&
-       sub->getParentScope()->asSymbol().kind != SymbolKind::Package))
+       sub->getParentScope()->asSymbol().kind != SymbolKind::Package &&
+       !(interface_member(*sub) && ctx.design.pure_call(expr))))
       ctx.gap(at, "qualified or attributed subroutine call");
     if(as_statement && syntax->arguments)
       for(const auto *arg : syntax->arguments->parameters)
