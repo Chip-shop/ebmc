@@ -540,6 +540,45 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
     s.as_if<ImmediateAssertionStatement>() ||
     s.as_if<ConcurrentAssertionStatement>())
     return sva.assertion(s, "", procedure.assertion_site(interface_scope));
+  // A pattern variable captures the value at the match. Materialize it
+  // before any blocking assignment in the arm can change the selector.
+  auto matched_body = [&](const Statement &arm, size_t start)
+  {
+    if(!arm.as_if<BlockStatement>() || !arm.as<BlockStatement>().blockSymbol)
+      return statement(arm);
+    const auto &block = arm.as<BlockStatement>();
+    const auto *syntax = block.blockSymbol->getSyntax();
+    const auto &body =
+      syntax && syntax->kind == syntax::SyntaxKind::SequentialBlockStatement
+        ? arm
+        : block.body;
+    verilog_statementt result{ID_block};
+    for(auto i = start; i < exprs.bindings.size(); ++i)
+    {
+      auto &[var, value] = exprs.bindings[i];
+      auto temp = current.named_symbol(
+        ctx,
+        "$match" + std::to_string(ctx.symbols.symbols.size()),
+        value.type(),
+        var->location);
+      temp.is_lvalue = true;
+      verilog_declt decl;
+      decl.set_class(ID_reg);
+      decl.add(ID_verilog_lifetime).id(ID_automatic);
+      verilog_declaratort d;
+      d.id(ID_declarator);
+      d.identifier(temp.name);
+      d.set(ID_base_name, temp.base_name);
+      d.type() = temp.type;
+      d.value() = std::move(value);
+      decl.declarators().push_back(std::move(d));
+      result.operands().push_back(std::move(decl));
+      value = temp.symbol_expr();
+      ctx.add(std::move(temp));
+    }
+    result.operands().push_back(statement(body));
+    return result;
+  };
   if(const auto *stmts = s.as_if<StatementList>())
   {
     result.id(ID_block);
@@ -553,12 +592,19 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
     // or assumptions are generated for overlap or missing matches.
     if(cond->check != UniquePriorityCheck::None)
       ctx.recovery.widen(at, "qualified if statement");
-    if(cond->conditions.size() != 1 || cond->conditions.front().pattern)
-      ctx.gap(at, "pattern if statement");
+    const bool matching = std::any_of(
+      cond->conditions.begin(),
+      cond->conditions.end(),
+      [](const auto &c) { return c.pattern != nullptr; });
+    if(!matching && cond->conditions.size() != 1)
+      ctx.gap(at, "multiple conditions without pattern");
+    const auto start = exprs.bindings.size();
+    auto restore = ScopeGuard([&] { exprs.bindings.resize(start); });
     if(cond->ifFalse && open_assertion(cond->ifTrue))
       ctx.gap(at, "ambiguous assertion else");
     const auto &test = *cond->conditions.front().expr;
-    const auto constant = exprs.integer_constant(test);
+    const auto constant =
+      matching ? std::nullopt : exprs.integer_constant(test);
     if(
       constant == 0 && !cond->ifFalse && procedure.process &&
       procedure.process->procedureKind == ProceduralBlockKind::Initial &&
@@ -576,14 +622,55 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
     const auto entry = procedure.unwritten_locals;
     result.id(ID_if);
     result.operands() = {
-      boolean(exprs.expression(test)),
-      branch(cond->ifTrue, !constant || *constant != 0)};
+      matching ? exprs.matches(cond->conditions)
+               : boolean(exprs.expression(test)),
+      matching ? matched_body(cond->ifTrue, start)
+               : branch(cond->ifTrue, !constant || *constant != 0)};
     auto then_unwritten = std::move(procedure.unwritten_locals);
     procedure.unwritten_locals = entry;
     if(cond->ifFalse)
       result.operands().push_back(
         branch(*cond->ifFalse, !constant || *constant == 0));
     procedure.unwritten_locals.merge(then_unwritten);
+  }
+  else if(const auto *cases = s.as_if<PatternCaseStatement>())
+  {
+    if(
+      cases->condition != CaseStatementCondition::Normal ||
+      has_effect(cases->expr, false))
+      ctx.gap(at, "wildcard or effectful pattern case");
+    const auto value = exprs.expression(cases->expr);
+    result.id(ID_verilog_case);
+    result.operands().push_back(true_exprt{});
+    const auto entry = procedure.unwritten_locals;
+    auto unwritten = cases->defaultCase ? decltype(entry){} : entry;
+    for(const auto &group : cases->items)
+    {
+      const auto start = exprs.bindings.size();
+      auto restore = ScopeGuard([&] { exprs.bindings.resize(start); });
+      auto test = exprs.match(*group.pattern, value);
+      if(group.filter)
+      {
+        if(has_effect(*group.filter, false))
+          ctx.gap(at, "effectful pattern filter");
+        test = and_exprt{test, boolean(exprs.expression(*group.filter))};
+      }
+      exprt labels;
+      labels.operands().push_back(std::move(test));
+      exprt item{ID_case_item};
+      item.operands() = {std::move(labels), matched_body(*group.stmt, start)};
+      result.operands().push_back(std::move(item));
+      unwritten.merge(procedure.unwritten_locals);
+      procedure.unwritten_locals = entry;
+    }
+    if(cases->defaultCase)
+    {
+      exprt item{ID_case_item};
+      item.operands() = {exprt{ID_default}, statement(*cases->defaultCase)};
+      result.operands().push_back(std::move(item));
+      unwritten.merge(procedure.unwritten_locals);
+    }
+    procedure.unwritten_locals = std::move(unwritten);
   }
   else if(const auto *cases = s.as_if<CaseStatement>())
   {

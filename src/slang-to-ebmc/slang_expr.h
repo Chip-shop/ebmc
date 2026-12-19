@@ -10,6 +10,7 @@ struct type_lowerert
   const lowering_contextt &ctx;
   const module_scopet &current;
 
+  static size_t tag_bits(const Type &);
   const DeclaredType &alias_target(const TypeAliasType &) const;
   typet type(
     const Type &t,
@@ -55,6 +56,24 @@ struct expr_lowerert
   const sampling_statet &samples;
   const type_lowerert &types;
   mutable std::size_t next_cold = 0;
+
+  mutable std::vector<std::pair<const Symbol *, exprt>> bindings{};
+  exprt match(const Pattern &, const exprt &) const;
+  template <typename Conditions>
+  exprt matches(const Conditions &conditions) const
+  {
+    exprt::operandst tests;
+    for(const auto &condition : conditions)
+    {
+      const auto &e = *condition.expr;
+      if(has_effect(e, false))
+        ctx.gap(e.sourceRange.start(), "effectful pattern condition");
+      auto value = expression(e);
+      tests.push_back(
+        condition.pattern ? match(*condition.pattern, value) : boolean(value));
+    }
+    return conjunction(tests);
+  }
 
   static irep_idt unary_id(UnaryOperator);
   static irep_idt binary_id(BinaryOperator);

@@ -725,6 +725,62 @@ dynamic_select(const typet &src, ConstantRange range, const typet &index)
           index.id() == ID_signedbv);
 }
 
+exprt expr_lowerert::match(const Pattern &pattern, const exprt &value) const
+{
+  const auto at = pattern.sourceRange.start();
+  if(pattern.kind == PatternKind::Wildcard)
+    return true_exprt{};
+  if(const auto *var = pattern.as_if<VariablePattern>())
+  {
+    bindings.emplace_back(&var->variable, value);
+    return true_exprt{};
+  }
+  if(const auto *constant = pattern.as_if<ConstantPattern>())
+  {
+    auto rhs = assignment_value(constant->expr, value.type());
+    if(is_four_valued(rhs))
+      ctx.gap(at, "four-state pattern constant");
+    return equal_exprt{
+      value, typecast_exprt::conditional_cast(rhs, value.type())};
+  }
+  if(const auto *tag = pattern.as_if<TaggedPattern>())
+  {
+    const auto &field = tag->member;
+    const auto bits =
+      types.tag_bits(field.getParentScope()->asSymbol().as<Type>());
+    const auto width = numeric_cast_v<size_t>(verilog_bits(value.type()));
+    exprt test = true_exprt{};
+    if(bits)
+    {
+      const unsignedbv_typet t{bits};
+      test = equal_exprt{
+        extractbits_exprt{value, width - bits, t},
+        from_integer(field.fieldIndex, t)};
+    }
+    if(!tag->valuePattern)
+      return test;
+    const auto member = types.type(field.getType(), at, &field);
+    const auto size = numeric_cast_v<size_t>(verilog_bits(member));
+    auto payload = extractbits_exprt{value, 0, unsignedbv_typet{size}};
+    return and_exprt{
+      test,
+      match(
+        *tag->valuePattern, typecast_exprt::conditional_cast(payload, member))};
+  }
+  if(const auto *structure = pattern.as_if<StructurePattern>())
+  {
+    exprt::operandst tests;
+    for(const auto &part : structure->patterns)
+    {
+      const auto &component = to_struct_type(value.type())
+                                .get_component(std::string(part.field->name));
+      tests.push_back(match(*part.pattern, member_exprt{value, component}));
+    }
+    return conjunction(tests);
+  }
+  ctx.gap(at, "invalid match pattern");
+}
+
 exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
 {
   const auto at = e.sourceRange.start();
@@ -782,6 +838,13 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       if(!connection || (as_lvalue && port->direction == ArgumentDirection::In))
         ctx.gap(at, "invalid modport access");
       return expression(*connection, as_lvalue);
+    }
+    if(ref->symbol.kind == SymbolKind::PatternVar)
+    {
+      for(auto it = bindings.rbegin(); it != bindings.rend(); ++it)
+        if(it->first == &ref->symbol && !as_lvalue)
+          return it->second;
+      ctx.gap(at, "unbound or written pattern variable");
     }
     if(const auto it = procedure.iterators.find(&ref->symbol);
        it != procedure.iterators.end())
@@ -869,6 +932,33 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     return reorder_stream(std::move(packed), *stream, false);
   }
   auto t = types.type(*e.type, at);
+  if(const auto *tag = e.as_if<TaggedUnionExpression>())
+  {
+    const auto &field = tag->member.as<FieldSymbol>();
+    const auto bits = types.tag_bits(*e.type);
+    const auto width = numeric_cast_v<size_t>(verilog_bits(t));
+    exprt::operandst parts;
+    if(bits)
+      parts.push_back(from_integer(field.fieldIndex, unsignedbv_typet{bits}));
+    if(width > bits)
+    {
+      const unsignedbv_typet data{width - bits};
+      exprt payload = from_integer(0, data);
+      if(tag->valueExpr)
+      {
+        const auto member = types.type(field.getType(), at, &field);
+        auto value = assignment_value(*tag->valueExpr, member);
+        const auto size = numeric_cast_v<size_t>(verilog_bits(member));
+        payload = typecast_exprt::conditional_cast(
+          typecast_exprt::conditional_cast(value, unsignedbv_typet{size}),
+          data);
+      }
+      parts.push_back(std::move(payload));
+    }
+    if(parts.size() == 1)
+      return typecast_exprt::conditional_cast(parts.front(), t);
+    return concatenation_exprt{std::move(parts), t};
+  }
   if(const auto *p = pattern(e))
   {
     const bool record = t.id() == ID_struct;
@@ -1249,7 +1339,17 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   if(const auto *c = e.as_if<ConditionalExpression>())
   {
     if(c->conditions.size() != 1 || c->conditions.front().pattern)
-      ctx.gap(at, "conditional pattern");
+    {
+      const auto entry = bindings.size();
+      auto restore = ScopeGuard([&] { bindings.resize(entry); });
+      auto test = matches(c->conditions);
+      auto yes = assignment_value(c->left(), t);
+      auto no = assignment_value(c->right(), t);
+      return if_exprt{
+        test,
+        typecast_exprt::conditional_cast(yes, t),
+        typecast_exprt::conditional_cast(no, t)};
+    }
     if(t.id() == ID_struct && !t.get_bool(ID_packed))
     {
       auto left = expression(c->left());
