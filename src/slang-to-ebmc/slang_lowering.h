@@ -88,6 +88,7 @@ struct clock_auditt
   }
 };
 
+bool direct_input(const Symbol &signal);
 const Symbol *process_edge(const TimingControl &timing);
 std::optional<async_resett> async_reset(const TimedStatement &);
 clock_auditt audit_clock_domains(Compilation &compilation);
@@ -298,6 +299,7 @@ class loweringt
   property_condition(const ConcurrentAssertionStatement &, bool module_level);
   verilog_statementt
   assertion(const Statement &, const std::string &label, bool module_level);
+  void assertion_item(const Statement &body, SourceLocation at);
 
   void index_blocks();
   verilog_statementt assignment(const Expression &e);

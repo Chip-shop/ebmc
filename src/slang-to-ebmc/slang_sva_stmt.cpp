@@ -1,0 +1,1188 @@
+#include <util/arith_tools.h>
+#include <util/mathematical_types.h>
+
+#include <slang/ast/EvalContext.h>
+#include <slang/syntax/AllSyntax.h>
+#include <slang/util/ScopeGuard.h>
+#include <verilog/convert_literals.h>
+#include <verilog/sva_expr.h>
+
+#include "slang_lowering.h"
+
+#include <algorithm>
+
+namespace slang_to_ebmc
+{
+symbolt loweringt::new_property(
+  AssertionKind kind,
+  std::string label,
+  SourceLocation at)
+{
+  const auto *base =
+    // Native has no kind prefix for an unlabeled restrict property.
+    kind == AssertionKind::Restrict ? ""
+    : kind == AssertionKind::Assume ? "assume"
+    : kind == AssertionKind::CoverProperty ||
+        kind == AssertionKind::CoverSequence
+      ? "cover"
+      : "assert";
+  if(label.empty())
+    label =
+      std::string(base) + "." + std::to_string(++current.assertion_counter);
+  auto symbol = named_symbol(label, bool_typet{}, at);
+  symbol.is_property = true;
+  return symbol;
+}
+
+void loweringt::unsupported_property(
+  symbolt &symbol,
+  AssertionKind kind,
+  lowering_gapt gap)
+{
+  if(strict)
+    throw gap;
+  symbol.type.set("#slang_unsupported", gap.construct);
+  if(kind == AssertionKind::Assume || kind == AssertionKind::Restrict)
+    symbol.type.set("#slang_assumption", true);
+  property_gaps.push_back(std::move(gap));
+}
+
+bool loweringt::reset_domain(const Symbol *clock) const
+{
+  const auto it = process_clocks.find(current.module);
+  if(it == process_clocks.end())
+    return false;
+  const auto &d = it->second;
+  return d.reset_clock && d.reset_only &&
+         (!d.plain || d.plain == d.reset_clock) &&
+         (!clock || clock == d.reset_clock);
+}
+
+// The same-tick body after following named properties, their clocks and
+// their disables: a state predicate or an overlapped implication between two,
+// on the given clock. Each disable condition is collected for the caller.
+bool loweringt::same_tick(
+  const AssertionExpr &body,
+  const Symbol *clock,
+  std::vector<const Expression *> &disables) const
+{
+  const AssertionExpr *e = &body;
+  for(;;)
+  {
+    if(const auto *timed = e->as_if<ClockingAssertionExpr>())
+    {
+      if(process_edge(timed->clocking) != clock)
+        return false;
+      e = &timed->expr;
+      continue;
+    }
+    if(const auto *guard = e->as_if<DisableIffAssertionExpr>())
+    {
+      disables.push_back(&guard->condition);
+      e = &guard->expr;
+      continue;
+    }
+    const auto *s = e->as_if<SimpleAssertionExpr>();
+    const auto *call = s && !s->repetition
+                         ? s->expr.as_if<AssertionInstanceExpression>()
+                         : nullptr;
+    if(!call)
+      break;
+    if(!call->localVars.empty() || !call->arguments.empty())
+      return false;
+    e = &call->body;
+  }
+  if(state_predicate(*e))
+    return true;
+  const auto *b = e->as_if<BinaryAssertionExpr>();
+  return b && b->op == BinaryAssertionOperator::OverlappedImplication &&
+         state_predicate(b->left) && state_predicate(b->right);
+}
+
+const Symbol *
+loweringt::clocking_block(const ClockingBlockSymbol &block, bool implicit)
+{
+  const auto *node = block.getSyntax();
+  const auto *decl =
+    node ? node->as_if<syntax::ClockingDeclarationSyntax>() : nullptr;
+  if(
+    !flat_scope || !decl || !decl->items.empty() ||
+    decl->globalOrDefault.kind == parsing::TokenKind::GlobalKeyword ||
+    !decl->parent ||
+    decl->parent->kind != syntax::SyntaxKind::ModuleDeclaration ||
+    block.getParentScope() != flat_scope)
+    gap(block.location, "unsupported clocking block");
+  if(
+    (implicit ||
+     (strict && compilation.getDefaultClocking(*flat_scope) == &block)) &&
+    decl->globalOrDefault.kind != parsing::TokenKind::DefaultKeyword)
+    gap(block.location, "default clocking reference");
+  return posedge(block.getEvent()).expr.getSymbolReference();
+}
+
+const Symbol *loweringt::assertion_clock(const TimingControl &timing)
+{
+  if(const auto *event = timing.as_if<SignalEventControl>();
+     event && event->edge == EdgeKind::None && !event->iffCondition)
+  {
+    const auto *ref = event->expr.getSymbolReference();
+    if(ref && ref->kind == SymbolKind::ClockingBlock)
+      return clocking_block(ref->as<ClockingBlockSymbol>(), false);
+  }
+  return posedge(timing).expr.getSymbolReference();
+}
+
+const ConcurrentAssertionStatement *
+module_assertion(const ProceduralBlockSymbol &p)
+{
+  if(!p.isFromAssertion)
+    return nullptr;
+  const auto &body = p.getBody();
+  const auto *block = body.as_if<BlockStatement>();
+  return (block ? block->body : body).as_if<ConcurrentAssertionStatement>();
+}
+
+bool loweringt::shared_clock(const Symbol *clock) const
+{
+  auto source = input_origins.find(clock);
+  if(source == input_origins.end())
+    return false;
+  const auto matches = [&](const Symbol *signal)
+  {
+    auto edge = input_origins.find(signal);
+    return edge != input_origins.end() && edge->second == source->second;
+  };
+  for(const auto &[module, domain] : process_clocks)
+    if(domain.mixed || !matches(domain.signal))
+      return false;
+  return std::all_of(assertion_clocks.begin(), assertion_clocks.end(), matches);
+}
+
+exprt loweringt::disable_condition(const Expression &e, bool bound_input) const
+{
+  // The RTL builder evaluates disable and the property in the same state.
+  // A register written in the NBA region can change before disable is tested.
+  e.visit(makeVisitor(
+    [&](auto &, const NamedValueExpression &ref)
+    {
+      if(ref.symbol.kind == SymbolKind::Parameter)
+        return;
+      auto it = identifiers.find(&ref.symbol);
+      if(
+        (!current.top && !bound_input) ||
+        (bound_input && !input_origins.count(&ref.symbol)) ||
+        it == identifiers.end() || !symbols.lookup_ref(it->second).is_input ||
+        symbols.lookup_ref(it->second).is_output)
+        gap(ref.sourceRange.start(), "state-dependent disable iff");
+    },
+    [&](auto &, const HierarchicalValueExpression &ref)
+    { gap(ref.sourceRange.start(), "hierarchical disable iff"); },
+    [&](auto &visitor, const CallExpression &expr)
+    {
+      if(!expr.isSystemCall())
+        gap(expr.sourceRange.start(), "call in disable iff");
+      visitor.visitDefault(expr);
+    }));
+  return boolean(expression(e));
+}
+
+// Slang keeps evaluated bounds, but ##n and ##[n:n] have different native
+// records. Recover the written constant's type and spelling independently.
+constant_exprt loweringt::delay_bound(
+  const syntax::ExpressionSyntax &syntax,
+  uint32_t ticks) const
+{
+  using K = syntax::SyntaxKind;
+  const auto at = syntax.sourceRange().start();
+  if(const auto *parens = syntax.as_if<syntax::ParenthesizedExpressionSyntax>())
+    return delay_bound(*parens->expression, ticks);
+  exprt value;
+  if(syntax.kind == K::IntegerLiteralExpression)
+  {
+    const std::string text{syntax.getFirstToken().rawText()};
+    value = convert_integral_literal(text);
+    value.set("#verilog_value", text);
+  }
+  else if(syntax.kind == K::IdentifierName)
+  {
+    const auto *param = current.scope->find(syntax.getFirstToken().valueText());
+    auto it = identifiers.find(param);
+    if(
+      !param || param->kind != SymbolKind::Parameter || it == identifiers.end())
+      gap(at, "delay parameter");
+    value = symbols.lookup_ref(it->second).value;
+  }
+  else if(
+    syntax.kind == K::AddExpression || syntax.kind == K::SubtractExpression ||
+    syntax.kind == K::MultiplyExpression)
+  {
+    // Use the elaborated result for arithmetic on signed integer constants.
+    // Propagate the left operand's integer annotation as native folding does.
+    const auto &bin = syntax.as<syntax::BinaryExpressionSyntax>();
+    auto operand_type = [&](const syntax::ExpressionSyntax &operand) -> typet
+    {
+      if(operand.kind == K::IntegerLiteralExpression)
+        return convert_integral_literal(
+                 std::string(operand.getFirstToken().rawText()))
+          .type();
+      if(operand.kind == K::IdentifierName)
+      {
+        auto it = identifiers.find(
+          current.scope->find(operand.getFirstToken().valueText()));
+        if(it != identifiers.end() && symbols.lookup_ref(it->second).is_macro)
+          return symbols.lookup_ref(it->second).type;
+      }
+      gap(at, "delay arithmetic operand");
+    };
+    const auto type = operand_type(*bin.left);
+    if(
+      type.id() != ID_signedbv || to_signedbv_type(type).get_width() != 32 ||
+      operand_type(*bin.right) != type)
+      gap(at, "delay arithmetic type");
+    value = from_integer(ticks, type);
+  }
+  else
+    gap(at, "delay expression");
+  if(!value.is_constant() || numeric_cast<mp_integer>(value) != ticks)
+    gap(at, "delay constant conversion");
+  value.add_source_location() = location(sources, at);
+  return to_constant_expr(value);
+}
+
+// Slang normalizes [*n] and [*n:n] to the same range. Keep the original
+// selector so the typed module still distinguishes the two spellings.
+exprt loweringt::repeat_sequence(
+  const SequenceRepetition &rep,
+  const syntax::SyntaxNode *node,
+  exprt operand,
+  SourceLocation at) const
+{
+  const syntax::SequenceRepetitionSyntax *written = nullptr;
+  for(; node && !written; node = node->parent)
+  {
+    if(const auto *s = node->as_if<syntax::SimpleSequenceExprSyntax>())
+      written = s->repetition;
+    else if(
+      const auto *p = node->as_if<syntax::ParenthesizedSequenceExprSyntax>())
+      written = p->repetition;
+  }
+  const auto &range = rep.range;
+  if(!range.max || !written || !written->selector || *range.max < range.min)
+    gap(at, "unbounded or invalid repetition");
+
+  // The native star keeps the written bounds. It does not fold arbitrary
+  // expressions before expanding them into copies of the operand.
+  auto count = [&](const syntax::ExpressionSyntax &expr, uint32_t n)
+  {
+    if(expr.kind != syntax::SyntaxKind::IntegerLiteralExpression)
+      gap(at, "nonliteral repetition count");
+    return delay_bound(expr, n);
+  };
+  if(rep.kind != SequenceRepetition::Consecutive)
+  {
+    if(
+      !written->selector->as_if<syntax::BitSelectSyntax>() || !range.min ||
+      range.min != *range.max || operand.type().id() != ID_bool)
+      gap(at, "nonconsecutive repetition count or operand");
+    auto n = from_integer(range.min, integer_typet{});
+    if(rep.kind == SequenceRepetition::GoTo)
+      return sva_sequence_goto_repetition_exprt{
+        std::move(operand), std::move(n)};
+    return sva_sequence_non_consecutive_repetition_exprt{
+      std::move(operand), std::move(n)};
+  }
+  if(const auto *single = written->selector->as_if<syntax::BitSelectSyntax>())
+    return sva_sequence_repetition_star_exprt{
+      std::move(operand), count(*single->expr, range.min)};
+  const auto *bounds = written->selector->as_if<syntax::RangeSelectSyntax>();
+  if(!bounds || *range.max == 0)
+    gap(at, "invalid or all-empty repetition range");
+  return sva_sequence_repetition_star_exprt{
+    std::move(operand),
+    count(*bounds->left, range.min),
+    count(*bounds->right, *range.max)};
+}
+
+// The shared rewriter cannot safely handle empty matches in these
+// contexts. Bound both copied operands and the number of ways the
+// sequence matcher can combine alternatives before handing it the tree.
+void loweringt::check_sequence(const exprt &property, SourceLocation at) const
+{
+  constexpr std::size_t limit = 4096;
+  const auto excessive = [&]()
+  { gap(at, "repetition expansion exceeds 4096 terms"); };
+  const auto product = [&](std::size_t a, std::size_t b)
+  {
+    if(b && a > limit / b)
+      excessive();
+    return a * b;
+  };
+  struct sizet
+  {
+    std::size_t terms = 0;
+    std::size_t matches = 1;
+    bool has_empty = false;
+    std::size_t span = 0;
+  };
+  const auto visit = [&](auto &&self, const exprt &e) -> sizet
+  {
+    if(e.id() == ID_sva_sequence_property_instance)
+      return self(
+        self, to_sva_sequence_property_instance_expr(e).declaration().cond());
+    if(e.id() == ID_sva_case)
+    {
+      // Case items live in an untyped list, outside the ordinary operand walk.
+      sizet total{0, 0, false, 0};
+      for(const auto &item : to_sva_case_expr(e).case_items())
+      {
+        const auto arm = self(self, item.result());
+        total.terms += std::max<std::size_t>(1, arm.terms);
+        total.matches += arm.matches;
+        total.has_empty |= arm.has_empty;
+        total.span = std::max(total.span, arm.span);
+        if(total.terms > limit || total.matches > limit)
+          excessive();
+      }
+      return total;
+    }
+    if(e.id() == ID_sva_boolean)
+      return {1, 1, false, 1};
+    if(
+      e.id() == ID_sva_sequence_goto_repetition ||
+      e.id() == ID_sva_sequence_non_consecutive_repetition)
+    {
+      const auto count = numeric_cast_v<std::size_t>(
+        to_sva_sequence_repetition_expr(e).repetitions());
+      if(count > limit)
+        excessive();
+      // Iteration may inspect every remaining tick. Do not multiply
+      // these histories by another set of possible match points.
+      return {count, limit, false, limit};
+    }
+    if(e.id() == ID_sva_sequence_repetition_star)
+    {
+      const auto &rep = to_sva_sequence_repetition_star_expr(e);
+      const auto lo = numeric_cast_v<std::size_t>(
+        rep.is_range() ? rep.from() : rep.repetitions());
+      const auto hi =
+        rep.is_range() ? numeric_cast_v<std::size_t>(rep.to()) : lo;
+      if(hi > limit)
+        excessive();
+      const auto child = self(self, rep.op());
+      if(child.has_empty)
+        gap(at, "repeated sequence with empty match");
+      // Sum n copies and m^n match paths for each allowed length n.
+      sizet result{0, 0, lo == 0, std::min(limit + 1, hi * child.span)};
+      std::size_t paths = 1;
+      for(std::size_t n = 0; n <= hi; ++n)
+      {
+        if(n)
+          paths = product(paths, child.matches);
+        if(n >= lo)
+        {
+          result.terms += n ? product(n, child.terms) : 1;
+          result.matches += paths;
+          if(result.terms > limit || result.matches > limit)
+            excessive();
+        }
+      }
+      return result;
+    }
+    sizet result;
+    const bool choice = e.id() == ID_sva_or;
+    if(choice)
+      result.matches = 0;
+    for(const auto &op : e.operands())
+      if(
+        op.type().id() == ID_verilog_sva_sequence ||
+        op.type().id() == ID_verilog_sva_property)
+      {
+        const auto child = self(self, op);
+        result.has_empty |= child.has_empty;
+        result.terms += child.terms;
+        result.span = e.id() == ID_sva_cycle_delay
+                        ? result.span + child.span
+                        : std::max(result.span, child.span);
+        result.matches = choice ? result.matches + child.matches
+                                : product(result.matches, child.matches);
+        if(result.terms > limit || result.matches > limit)
+          excessive();
+      }
+    if(e.id() == ID_sva_cycle_delay)
+    {
+      const auto &delay = to_sva_cycle_delay_expr(e);
+      const auto lo = numeric_cast_v<std::size_t>(delay.from());
+      auto hi = lo;
+      if(delay.is_range())
+      {
+        if(result.has_empty)
+          gap(at, "empty sequence in ranged delay");
+        hi = numeric_cast_v<std::size_t>(delay.to());
+        result.matches = product(result.matches, hi - lo + 1);
+      }
+      result.span += hi;
+      if(delay.lhs().is_not_nil() && result.span)
+        --result.span;
+      result.span = std::min(result.span, limit + 1);
+    }
+    if(e.id() == ID_sva_sequence_within)
+    {
+      // Each endpoint of the containing sequence permits a fresh start
+      // of the inner sequence at every tick through that endpoint.
+      result.matches =
+        product(result.matches, std::max<std::size_t>(1, result.span));
+    }
+    if(e.id() == ID_sva_sequence_first_match && result.has_empty)
+      gap(at, "empty sequence in first_match");
+    return result;
+  };
+  visit(visit, property);
+}
+
+exprt loweringt::assertion_expr(
+  const AssertionExpr &a,
+  AssertionKind kind,
+  bool sequence) const
+{
+  const auto at = a.syntax ? a.syntax->sourceRange().start() : SourceLocation{};
+  const auto finish = [&](exprt value) -> exprt
+  {
+    if(sequence)
+      return value;
+    return sva_sequence_property_exprt{std::move(value)};
+  };
+  if(!sequence)
+    if(auto value = temporal_property(a, kind, at))
+      return std::move(*value);
+  if(const auto *simple = a.as_if<SimpleAssertionExpr>())
+  {
+    if(const auto *call = simple->expr.as_if<AssertionInstanceExpression>())
+    {
+      if(simple->repetition)
+        gap(at, "repeated named sequence");
+      return named_call(*call, kind, sequence);
+    }
+    auto value = boolean(expression(simple->expr));
+    if(!simple->repetition)
+    {
+      if(!sequence)
+        return value;
+      return sva_boolean_exprt{std::move(value), verilog_sva_sequence_typet{}};
+    }
+    if(simple->repetition->kind == SequenceRepetition::Consecutive)
+      value = sva_boolean_exprt{std::move(value), verilog_sva_sequence_typet{}};
+    return finish(repeat_sequence(
+      *simple->repetition,
+      simple->expr.unwrapImplicitConversions().syntax,
+      std::move(value),
+      at));
+  }
+  if(const auto *group = a.as_if<SequenceWithMatchExpr>())
+  {
+    if(!group->matchItems.empty() && !group->repetition)
+      return finish(match_items(
+        assertion_expr(group->expr, kind, true), group->matchItems, at));
+    if(
+      !group->matchItems.empty() || !group->repetition ||
+      group->repetition->kind != SequenceRepetition::Consecutive ||
+      !group->expr.syntax)
+      gap(at, "sequence match items or repetition");
+    return finish(repeat_sequence(
+      *group->repetition,
+      group->expr.syntax->parent,
+      assertion_expr(group->expr, kind, true),
+      at));
+  }
+  if(const auto *first = a.as_if<FirstMatchAssertionExpr>())
+  {
+    auto matched = node(
+      ID_sva_sequence_first_match,
+      verilog_sva_sequence_typet{},
+      {assertion_expr(first->seq, kind, true), nil_exprt{}});
+    return finish(match_items(std::move(matched), first->matchItems, at));
+  }
+  if(const auto *sw = a.as_if<StrongWeakAssertionExpr>(); sw && !sequence)
+  {
+    auto s = assertion_expr(sw->expr, kind, true);
+    if(sw->strength == StrongWeakAssertionExpr::Strong)
+      return sva_strong_exprt{ID_sva_strong, std::move(s)};
+    return sva_weak_exprt{ID_sva_weak, std::move(s)};
+  }
+
+  if(const auto *concat = a.as_if<SequenceConcatExpr>())
+  {
+    exprt lhs = nil_exprt{};
+    for(const auto &element : concat->elements)
+    {
+      auto rhs = assertion_expr(*element.sequence, kind, true);
+      const auto start = element.delayRange.start();
+      if(!start)
+      {
+        if(lhs.is_not_nil())
+          gap(at, "missing sequence delay");
+        lhs = std::move(rhs);
+        continue;
+      }
+
+      const auto &range = element.delay;
+      auto it = delays.find(start);
+      if(!range.max || *range.max < range.min || it == delays.end())
+        gap(start, "unbounded or invalid sequence delay");
+      const auto &written = *it->second;
+      if(written.delayVal)
+        lhs = sva_cycle_delay_exprt{
+          std::move(lhs),
+          delay_bound(*written.delayVal, range.min),
+          std::move(rhs)};
+      else if(
+        const auto *bounds = written.range->as_if<syntax::RangeSelectSyntax>())
+        lhs = sva_cycle_delay_exprt{
+          std::move(lhs),
+          delay_bound(*bounds->left, range.min),
+          delay_bound(*bounds->right, *range.max),
+          std::move(rhs)};
+      else
+        gap(start, "cycle delay selector");
+      lhs.add_source_location() = location(sources, start);
+    }
+    if(lhs.id() != ID_sva_cycle_delay)
+      gap(at, "missing delayed sequence");
+    return finish(std::move(lhs));
+  }
+
+  if(const auto *binary = a.as_if<BinaryAssertionExpr>())
+  {
+    using B = BinaryAssertionOperator;
+    if(
+      binary->op == B::And || binary->op == B::Or ||
+      binary->op == B::Intersect || binary->op == B::Within ||
+      binary->op == B::Throughout)
+    {
+      // Property-level and/or are not sequence composition. Require a
+      // sequence on each side, except for the Boolean guard of throughout.
+      const bool throughout = binary->op == B::Throughout;
+      auto lhs = assertion_expr(binary->left, kind, !throughout);
+      if(throughout && lhs.type().id() != ID_bool)
+        gap(at, "non-Boolean throughout guard");
+      auto rhs = assertion_expr(binary->right, kind, true);
+      const auto id = binary->op == B::And         ? ID_sva_and
+                      : binary->op == B::Or        ? ID_sva_or
+                      : binary->op == B::Intersect ? ID_sva_sequence_intersect
+                      : binary->op == B::Within    ? ID_sva_sequence_within
+                                                   : ID_sva_sequence_throughout;
+      return finish(node(
+        id, verilog_sva_sequence_typet{}, {std::move(lhs), std::move(rhs)}));
+    }
+    if(sequence)
+      gap(at, "sequence operand required");
+    // The shared followed-by evaluator can refute a still-pending alternative.
+    if(
+      binary->op == B::OverlappedFollowedBy ||
+      binary->op == B::NonOverlappedFollowedBy)
+      gap(at, "followed-by");
+    if(
+      binary->op == B::OverlappedImplication ||
+      binary->op == B::NonOverlappedImplication)
+    {
+      auto lhs = assertion_expr(binary->left, kind, true);
+      auto rhs = assertion_expr(binary->right, kind, false);
+      if(binary->op == B::OverlappedImplication)
+        return sva_overlapped_implication_exprt{std::move(lhs), std::move(rhs)};
+      return sva_non_overlapped_implication_exprt{
+        std::move(lhs), std::move(rhs)};
+    }
+  }
+  gap(at, "property " + std::string(toString(kind)));
+}
+
+exprt loweringt::property_condition(
+  const ConcurrentAssertionStatement &a,
+  bool module_level)
+{
+  const auto at = a.sourceRange.start();
+  const auto *timing = a.propertySpec.as_if<ClockingAssertionExpr>();
+  const auto &spec = timing ? timing->expr : a.propertySpec;
+  const auto *disable = spec.as_if<DisableIffAssertionExpr>();
+  const auto *fallback = compilation.getDefaultDisable(*current.scope);
+  const bool inherited = fallback && !disable && !declared_disable(spec);
+  if(inherited)
+  {
+    auto rejected = current.invalid_defaults.find(fallback);
+    if(rejected != current.invalid_defaults.end())
+      throw rejected->second;
+  }
+  const auto &body = disable ? disable->expr : spec;
+  const auto kind = a.assertionKind;
+  const auto *event =
+    timing ? timing->clocking.as_if<SignalEventControl>() : nullptr;
+  const bool named_clock = event && event->edge == EdgeKind::None;
+  const bool flat = module_level && timing && !named_clock &&
+                    current.scope == flat_scope && !disable && !fallback;
+  // A procedural guard becomes an implication in the RTL builder. A
+  // disabled check would therefore satisfy a cover without a match.
+  if(
+    kind == AssertionKind::CoverSequence ||
+    (kind == AssertionKind::CoverProperty && !flat))
+    gap(at, "property " + std::string(toString(kind)));
+
+  bool check_domain = named_clock || disable || fallback;
+  bool sampled = false;
+  const Symbol *clock = current.process_clock;
+  if(timing)
+  {
+    if(!module_level)
+      gap(at, "procedural clocking event");
+    clock = assertion_clock(timing->clocking);
+  }
+  else if(!clock)
+  {
+    if(const auto *block = compilation.getDefaultClocking(*current.scope))
+    {
+      clock = clocking_block(block->as<ClockingBlockSymbol>(), true);
+      check_domain = true;
+    }
+  }
+  if(
+    fallback && !disable &&
+    (current.scope->asSymbol().kind == SymbolKind::GenerateBlock ||
+     current.generate_region))
+  {
+    auto parent = current.scope->asSymbol().getParentScope();
+    if(
+      current.generate_region ||
+      (parent && compilation.getDefaultDisable(*parent) == fallback))
+      gap(at, "inherited generate disable iff");
+  }
+  const bool bound_input = !flat_scope && module_level && disable && timing &&
+                           !fallback && state_predicate(body) &&
+                           shared_clock(clock);
+  if(
+    !flat_scope && !process_clocks.empty() && (disable || fallback) &&
+    !bound_input)
+    gap(at, "disable iff across instance clocks");
+
+  const auto *simple = body.as_if<SimpleAssertionExpr>();
+  // In a multi-module design a clocked temporal property without any disable
+  // iff takes the flat path's terms when every sampling event in it is the
+  // recorded shared clock and every four-state operand is an undriven
+  // top-level input port (free in both front ends), combined only through
+  // allow-listed operators that cannot synthesize X from two-valued inputs.
+  // Every unlisted node keeps E104's per-node four-state type veto.
+  const auto widened = [&]
+  {
+    if(
+      flat_scope || !clock || !module_level || disable || fallback ||
+      (kind != AssertionKind::Assert && kind != AssertionKind::Assume) ||
+      !shared_clock(clock))
+      return false;
+    bool ok = true;
+    const auto folded_int = [&](const Expression &e) -> std::optional<int64_t>
+    {
+      EvalContext context(current.scope->asSymbol());
+      const auto value = e.eval(context);
+      if(!value.isInteger() || value.integer().hasUnknown())
+        return {};
+      const auto result = value.integer().as<int64_t>();
+      if(!result || (!value.integer().isSigned() && *result < 0))
+        return {};
+      return result;
+    };
+    const auto event = [&](const TimingControl &t)
+    {
+      const auto *s = process_edge(t);
+      ok &= s && assertion_clocks.count(s) != 0;
+    };
+    auto check = makeVisitor(
+      [&](auto &v, const ClockingAssertionExpr &c)
+      {
+        event(c.clocking);
+        c.expr.visit(v);
+      },
+      [&](auto &, const ClockingEventExpression &e) { event(e.timingControl); },
+      // A declared disable keeps the property on the existing named rule.
+      [&](auto &, const DisableIffAssertionExpr &) { ok = false; },
+      // Backstop: every unlisted expression node keeps E104's type veto.
+      [&]<typename T>(auto &v, const T &e)
+        requires std::is_base_of_v<Expression, T>
+      {
+        ok &= !e.type->isFourState();
+        v.visitDefault(e);
+      },
+      // Four-state symbols are admitted only for undriven top-level input
+      // ports; child ports, variables, outputs, inouts and nets stay vetoed.
+      [&](auto &, const NamedValueExpression &e)
+      { ok &= !e.type->isFourState() || top_inputs.count(&e.symbol) != 0; },
+      // Hierarchical and other symbol references stay on the old rules.
+      [&](auto &, const HierarchicalValueExpression &) { ok = false; },
+      [&](auto &, const ArbitrarySymbolExpression &) { ok = false; },
+      [&](auto &, const IntegerLiteral &l)
+      { ok &= !l.getValue().hasUnknown(); },
+      [&](auto &, const UnbasedUnsizedIntegerLiteral &l)
+      { ok &= !l.getLiteralValue().isUnknown(); },
+      [&](auto &v, const UnaryExpression &u)
+      {
+        using U = UnaryOperator;
+        switch(u.op)
+        {
+        case U::Plus:
+        case U::Minus:
+        case U::BitwiseNot:
+        case U::BitwiseAnd:
+        case U::BitwiseOr:
+        case U::BitwiseXor:
+        case U::BitwiseNand:
+        case U::BitwiseNor:
+        case U::BitwiseXnor:
+        case U::LogicalNot:
+          break;
+        default:
+          ok = false;
+          break;
+        }
+        u.operand().visit(v);
+      },
+      [&](auto &v, const BinaryExpression &b)
+      {
+        using B = BinaryOperator;
+        switch(b.op)
+        {
+        case B::Add:
+        case B::Subtract:
+        case B::Multiply:
+        case B::BinaryAnd:
+        case B::BinaryOr:
+        case B::BinaryXor:
+        case B::BinaryXnor:
+        case B::LogicalAnd:
+        case B::LogicalOr:
+        case B::LogicalImplication:
+        case B::LogicalEquivalence:
+        case B::Equality:
+        case B::Inequality:
+        case B::LessThan:
+        case B::LessThanEqual:
+        case B::GreaterThan:
+        case B::GreaterThanEqual:
+        case B::LogicalShiftLeft:
+        case B::LogicalShiftRight:
+        case B::ArithmeticShiftLeft:
+        case B::ArithmeticShiftRight:
+          break;
+        default:
+          // Divide, Mod, Power, case/wildcard equalities stay rejected.
+          ok = false;
+          break;
+        }
+        b.left().visit(v);
+        b.right().visit(v);
+      },
+      [&](auto &v, const ConversionExpression &c)
+      {
+        // Integral conversions (including logic'(x)) follow their operand.
+        ok &= c.type->isIntegral();
+        c.operand().visit(v);
+      },
+      [&](auto &v, const ConcatenationExpression &c)
+      {
+        for(const auto *op : c.operands())
+          op->visit(v);
+      },
+      [&](auto &v, const ReplicationExpression &r)
+      {
+        const auto count = folded_int(r.count());
+        ok &= count && *count > 0;
+        r.count().visit(v);
+        r.concat().visit(v);
+      },
+      [&](auto &v, const ConditionalExpression &c)
+      {
+        ok &= c.conditions.size() == 1 && !c.conditions.front().pattern;
+        v.visitDefault(c);
+      },
+      [&](auto &v, const ElementSelectExpression &s)
+      {
+        if(s.type->isFourState())
+        {
+          const auto idx = folded_int(s.selector());
+          const bool vec = s.value().type->isPackedArray() ||
+                           s.value().type->isPredefinedInteger();
+          if(!vec || !idx)
+            ok = false;
+          else
+          {
+            const auto range = s.value().type->getFixedRange();
+            ok &= *idx >= range.lower() && *idx <= range.upper();
+          }
+        }
+        s.value().visit(v);
+        s.selector().visit(v);
+      },
+      [&](auto &v, const RangeSelectExpression &s)
+      {
+        if(s.type->isFourState())
+        {
+          const auto left = folded_int(s.left());
+          const auto right = folded_int(s.right());
+          const bool vec = s.value().type->isPackedArray() ||
+                           s.value().type->isPredefinedInteger();
+          if(!vec || !left || !right)
+            ok = false;
+          else
+          {
+            const auto range = s.value().type->getFixedRange();
+            const auto in_bounds = [&](int64_t pt)
+            { return pt >= range.lower() && pt <= range.upper(); };
+            if(s.getSelectionKind() == RangeSelectionKind::Simple)
+              ok &= in_bounds(*left) && in_bounds(*right);
+            else
+            {
+              const bool up =
+                s.getSelectionKind() == RangeSelectionKind::IndexedUp;
+              ok &= *right > 0 && in_bounds(*left) &&
+                    *right - 1 <=
+                      (up ? range.upper() - *left : *left - range.lower());
+            }
+          }
+        }
+        s.value().visit(v);
+        s.left().visit(v);
+        s.right().visit(v);
+      },
+      [&](auto &v, const AssignmentExpression &a)
+      {
+        ok &= !a.isCompound() && !a.isNonBlocking();
+        a.left().visit(v);
+        a.right().visit(v);
+      },
+      [&](auto &v, const CallExpression &c)
+      {
+        // X-observing system functions ($isunknown, $countbits, $countones,
+        // etc.) must stay rejected on the multi-module route even if a later
+        // change admits non-sampled system calls in expression().
+        const auto name =
+          c.isSystemCall() ? c.getSubroutineName() : std::string_view{};
+        const bool x_observing = name == "$isunknown" || name == "$countbits" ||
+                                 name == "$countones" || name == "$onehot" ||
+                                 name == "$onehot0";
+        if(!c.isSystemCall() || x_observing)
+        {
+          ok = false;
+          return;
+        }
+        const bool sampled_fn = name == "$past" || name == "$rose" ||
+                                name == "$fell" || name == "$stable" ||
+                                name == "$changed";
+        if(sampled_fn)
+        {
+          for(const auto *arg : c.arguments())
+          {
+            if(arg->kind == ExpressionKind::EmptyArgument)
+              ok = false;
+            else
+              arg->visit(v);
+          }
+          return;
+        }
+        // Preserve E104 for constant system calls folded by elaboration
+        // (e.g. $clog2(N) in select bounds, $bits(x) in counts); SV types
+        // $clog2 and $bits as four-state integer, so admit those two when
+        // folded_int proves a known integer value.
+        const bool const_query = name == "$clog2" || name == "$bits";
+        ok &=
+          (const_query || !c.type->isFourState()) && folded_int(c).has_value();
+      },
+      [&](auto &v, const AssertionInstanceExpression &call)
+      {
+        for(const auto *var : call.localVars)
+          ok &= !var->getType().isFourState();
+        v.visitDefault(call);
+      });
+    body.visit(check);
+    return ok;
+  };
+  // Only the established flat Boolean cover twin uses this special path.
+  bool dual = false;
+  if(const auto *neg = body.as_if<UnaryAssertionExpr>();
+     neg && neg->op == UnaryAssertionOperator::Not && !neg->range)
+  {
+    if(auto *strong = neg->expr.as_if<StrongWeakAssertionExpr>();
+       strong && strong->strength == StrongWeakAssertionExpr::Strong)
+    {
+      simple = strong->expr.as_if<SimpleAssertionExpr>();
+      if(
+        !flat || kind != AssertionKind::Assert || !simple || simple->repetition)
+        gap(at, "property " + std::string(toString(kind)));
+      dual = true;
+    }
+  }
+  if(!simple || simple->repetition)
+  {
+    if(kind == AssertionKind::CoverProperty)
+      gap(at, "property " + std::string(toString(kind)));
+    if((!clock || !flat_scope) && !widened())
+    {
+      const auto *u = body.as_if<UnaryAssertionExpr>();
+      if(
+        !module_level || !current.top || disable || fallback ||
+        (kind != AssertionKind::Assert && kind != AssertionKind::Assume) ||
+        !u || u->op != UnaryAssertionOperator::Always || u->range)
+        gap(at, "property " + std::string(toString(kind)));
+      // The generated wrapper can also carry a same-tick implication.
+      if(!state_predicate(u->expr))
+      {
+        auto *b = u->expr.as_if<BinaryAssertionExpr>();
+        if(
+          !clock || !b ||
+          b->op != BinaryAssertionOperator::OverlappedImplication ||
+          !state_predicate(b->left) || !state_predicate(b->right))
+          gap(at, "non-Boolean invariant");
+      }
+      if(
+        clock ? !shared_clock(clock) : (!flat_scope || !process_clocks.empty()))
+        gap(at, "unverified invariant clock");
+    }
+    check_domain = true;
+  }
+  // Count the elaborated call tree before copying any declaration bodies.
+  std::size_t instances = 0;
+  auto check_calls = makeVisitor(
+    [&](auto &visitor, const CaseAssertionExpr &cases)
+    {
+      cases.expr.visit(visitor);
+      for(const auto &arm : ordered_case(cases, at))
+      {
+        for(const auto *label : arm.expressions)
+          label->visit(visitor);
+        arm.body->visit(visitor);
+      }
+    },
+    [&](auto &visitor, const AssertionInstanceExpression &call)
+    {
+      if(!module_level)
+        gap(at, "procedural named assertion");
+      if(++instances > 4096)
+        gap(at, "named assertion expansion exceeds 4096 calls");
+      // Native numbers all named property and sequence uses, including
+      // those without locals. Keep declaration symbols out of the RTL.
+      const auto number = ++current.assertion_instance;
+      for(const auto *var : call.localVars)
+      {
+        exprt local{ID_sva_local, type(var->getType(), var->location, var)};
+        local.set(ID_base_name, std::string(var->name));
+        local.set(
+          ID_identifier,
+          current.prefix + std::string(call.symbol.name) + "." +
+            std::string(var->name) + "::" + std::to_string(number));
+        local.add_source_location() = location(sources, var->location);
+        if(!current.assertion_locals.emplace(var, std::move(local)).second)
+          gap(at, "shared assertion local");
+      }
+      if(dual || kind == AssertionKind::CoverProperty)
+        gap(at, "named cover or dual");
+      check_domain = true;
+      const auto *timed = call.body.as_if<ClockingAssertionExpr>();
+      if(timed)
+      {
+        const auto *signal = assertion_clock(timed->clocking);
+        if(clock && clock != signal)
+          gap(at, "conflicting named assertion clock");
+        clock = signal;
+      }
+      if(!flat_scope && !call.body.as_if<SimpleAssertionExpr>() && !widened())
+      {
+        const auto *guard =
+          (timed ? timed->expr : call.body).as_if<DisableIffAssertionExpr>();
+        if(
+          !current.top || !simple || &simple->expr != &call || !guard ||
+          !call.localVars.empty() || !state_predicate(guard->expr) ||
+          !shared_clock(clock))
+          gap(at, "unverified named assertion clock");
+      }
+      visitor.visitDefault(call);
+    },
+    [&](auto &visitor, const CallExpression &call)
+    {
+      if(call.isSystemCall())
+      {
+        if(dual || kind == AssertionKind::CoverProperty)
+          gap(at, "sampled cover or dual");
+        check_domain = true;
+        sampled = true;
+      }
+      visitor.visitDefault(call);
+    });
+  const ScopeGuard clear_locals([&] { current.assertion_locals.clear(); });
+  body.visit(check_calls);
+  if(
+    const auto hazard = temporal_hazard(
+      body, disable || inherited, kind == AssertionKind::CoverProperty))
+    gap(at, hazard.reason);
+  if(check_domain)
+  {
+    auto domain = process_clocks.find(current.module);
+    // A flat design whose only extra edges are recognized asynchronous
+    // resets: a same-tick check on the clock sees the per-transition model
+    // native builds for the same processes.
+    std::vector<const Expression *> disables;
+    if(disable)
+      disables.push_back(&disable->condition);
+    bool reset_exempt = module_level && !fallback && flat_scope &&
+                        current.scope == flat_scope && clock &&
+                        reset_domain(clock) && !sampled &&
+                        same_tick(body, clock, disables);
+    // Every disable condition, at the site or in a named body, reads
+    // module inputs only and calls nothing.
+    for(const auto *condition : disables)
+      condition->visit(makeVisitor(
+        [&](auto &, const NamedValueExpression &n)
+        { reset_exempt &= direct_input(n.symbol); },
+        [&](auto &, const HierarchicalValueExpression &)
+        { reset_exempt = false; },
+        [&](auto &, const ArbitrarySymbolExpression &)
+        { reset_exempt = false; },
+        [&](auto &, const CallExpression &) { reset_exempt = false; }));
+    if(
+      domain != process_clocks.end() && !reset_exempt &&
+      (domain->second.mixed || (clock && domain->second.signal != clock)))
+      gap(at, "conflicting sampling event");
+  }
+  current.sampling = clock != nullptr;
+  const bool no_mixed = std::none_of(
+    process_clocks.begin(),
+    process_clocks.end(),
+    [](const auto &entry) { return entry.second.mixed; });
+  current.shared_sampling =
+    current.sampling && (flat_scope || (shared_clock(clock) && no_mixed));
+  current.sample_frames = history_frames(body);
+  const ScopeGuard restore(
+    [&]
+    {
+      current.sampling = false;
+      current.shared_sampling = false;
+      current.sample_frames.clear();
+    });
+  auto result = dual ? boolean(expression(simple->expr))
+                     : assertion_expr(body, kind, false);
+  if(disable)
+    result = sva_disable_iff_exprt{
+      disable_condition(disable->condition, bound_input), std::move(result)};
+  if(dual)
+    result = sva_not_exprt{sva_strong_exprt{
+      ID_sva_strong,
+      sva_boolean_exprt{std::move(result), verilog_sva_sequence_typet{}}}};
+  check_sequence(result, at);
+  if(clock && !current.process_clock)
+    current.clock = clock;
+  return result;
+}
+
+verilog_statementt loweringt::assertion(
+  const Statement &s,
+  const std::string &label,
+  bool module_level)
+{
+  const auto *immediate = s.as_if<ImmediateAssertionStatement>();
+  const auto *concurrent = s.as_if<ConcurrentAssertionStatement>();
+  const auto at = s.sourceRange.start();
+  if(!immediate && !concurrent)
+    gap(at, "assertion statement");
+  const auto kind =
+    immediate ? immediate->assertionKind : concurrent->assertionKind;
+  const auto *pass = immediate ? immediate->ifTrue : concurrent->ifTrue;
+  const auto *fail = immediate ? immediate->ifFalse : concurrent->ifFalse;
+  // Reject actions before any property-local recovery. They may write RTL
+  // or contain another assertion, even when the outer check is unsupported.
+  if((pass && pass->kind != StatementKind::Empty) || fail)
+    gap(at, "assertion action");
+  if(current.subroutine || current.loop_depth || kind == AssertionKind::Expect)
+    gap(at, "assertion in an unsupported procedural context");
+  if(immediate && immediate->isDeferred && !immediate->isFinal)
+    gap(at, "deferred #0 assertion");
+  if(immediate)
+    immediate->cond.visit(makeVisitor(
+      // The expression visitor sees arguments, not the called body.
+      // Skipping a check must never discard a hidden write.
+      [&](auto &, const CallExpression &)
+      { gap(at, "call in immediate assertion"); },
+      [&](auto &, const AssignmentExpression &)
+      { gap(at, "assignment in immediate assertion"); },
+      [&](auto &visitor, const UnaryExpression &op)
+      {
+        using U = UnaryOperator;
+        if(
+          op.op == U::Preincrement || op.op == U::Postincrement ||
+          op.op == U::Predecrement || op.op == U::Postdecrement)
+          gap(at, "side effect in immediate assertion");
+        visitor.visitDefault(op);
+      }));
+
+  auto symbol = new_property(kind, label, at);
+  exprt condition;
+  ++property_depth;
+  const ScopeGuard local([&] { --property_depth; });
+  try
+  {
+    if(immediate)
+    {
+      if(kind != AssertionKind::Assert && kind != AssertionKind::Assume)
+        gap(at, "immediate cover");
+      condition = boolean(expression(immediate->cond));
+    }
+    else
+    {
+      if(kind == AssertionKind::CoverProperty && label.empty())
+        gap(at, "unlabeled cover property");
+      condition = property_condition(*concurrent, module_level);
+    }
+  }
+  catch(const lowering_gapt &e)
+  {
+    unsupported_property(symbol, kind, e);
+    add(std::move(symbol));
+    return verilog_statementt{ID_skip};
+  }
+  const auto id =
+    kind == AssertionKind::Restrict        ? ID_verilog_restrict_property
+    : kind == AssertionKind::CoverProperty ? ID_verilog_cover_property
+    : kind == AssertionKind::Assume
+      ? (immediate ? ID_verilog_immediate_assume : ID_verilog_assume_property)
+      : (immediate ? ID_verilog_immediate_assert : ID_verilog_assert_property);
+  verilog_assert_assume_cover_statementt item{id};
+  item.condition() = std::move(condition);
+  if(kind != AssertionKind::Restrict)
+    item.operands()[1] =
+      verilog_statementt{ID_verilog_action_then, {verilog_statementt{ID_skip}}};
+  item.identifier(symbol.name);
+  if(!label.empty())
+    item.base_name(label);
+  item.add_source_location() = symbol.location;
+  add(std::move(symbol));
+  if(module_level || label.empty())
+    return item;
+  verilog_label_statementt wrapper;
+  wrapper.set(ID_base_name, label);
+  wrapper.statement() = std::move(item);
+  wrapper.add_source_location() = location(sources, at);
+  return wrapper;
+}
+
+void loweringt::assertion_item(const Statement &body, SourceLocation at)
+{
+  const auto *block = body.as_if<BlockStatement>();
+  const auto &check = block ? block->body : body;
+  const auto label =
+    block && block->blockSymbol ? std::string(block->blockSymbol->name) : "";
+  auto item = assertion(check, label, true);
+  if(item.id() == ID_skip)
+    return;
+  if(check.as_if<ImmediateAssertionStatement>())
+  {
+    auto &wrapper =
+      current.items.module_items().emplace_back(ID_verilog_assertion_item);
+    wrapper.add_source_location() = location(sources, at);
+    wrapper.add_to_operands(std::move(item));
+  }
+  else
+    current.items.module_items().emplace_back().swap(item);
+}
+} // namespace slang_to_ebmc
