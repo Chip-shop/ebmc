@@ -7150,6 +7150,20 @@ void verilog_rtl_buildert::build_module_item(
   {
     build_always(to_verilog_always_base(module_item));
   }
+  else if(module_item.id() == ID_alias)
+  {
+    // Whole-net aliases collapse exactly like equal-width inout ports.
+    const auto &nets = module_item.operands();
+    for(std::size_t i = 1; i < nets.size(); ++i)
+    {
+      std::size_t offset = 0;
+      connect_inout(
+        to_symbol_expr(nets.front()),
+        nets[i],
+        offset,
+        module_item.source_location());
+    }
+  }
   else if(module_item.id() == ID_continuous_assign)
   {
     build_continuous_assign(to_verilog_continuous_assign(module_item));

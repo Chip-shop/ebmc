@@ -1595,6 +1595,32 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     case SymbolKind::StatementBlock:
       // A block is lowered through the owning procedural statement.
       break;
+    case SymbolKind::NetAlias:
+    {
+      // Slang checks the common net type and width (IEEE 1800 10.11).
+      // Keep all names so drivers can be collected from either side.
+      verilog_module_itemt item{ID_alias};
+      item.add_source_location() = location(ctx.sources, s.location);
+      for(const auto *ref : s.as<NetAliasSymbol>().getNetReferences())
+      {
+        const auto *name = ref->as_if<NamedValueExpression>();
+        const auto *net = name ? name->symbol.as_if<NetSymbol>() : nullptr;
+        if(
+          !net ||
+          (net->netType.netKind != NetType::Wire &&
+           net->netType.netKind != NetType::Tri) ||
+          !ref->type->isIntegral() || ref->type->isEnum())
+          ctx.gap(s.location, "alias other than whole wire or tri nets");
+        auto value = exprs.expression(*ref, true);
+        if(
+          value.id() != ID_symbol || aggregate(value.type()) ||
+          !value.type().get("#verilog_any").empty())
+          ctx.gap(s.location, "aggregate or attributed net alias");
+        item.add_to_operands(std::move(value));
+      }
+      current.items.module_items().push_back(std::move(item));
+      break;
+    }
     case SymbolKind::ContinuousAssign:
     {
       const auto &ca = s.as<ContinuousAssignSymbol>();

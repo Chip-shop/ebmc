@@ -1,0 +1,6 @@
+CORE
+alias-slice.sv
+--frontend slang-strict --bound 3
+slang frontend: alias other than whole wire or tri nets not supported
+^EXIT=2$
+^SIGNAL=0$
