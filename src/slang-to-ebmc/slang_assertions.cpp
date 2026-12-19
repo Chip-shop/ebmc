@@ -572,10 +572,13 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
   }
   if(auto *s = n.as_if<InvocationExpressionSyntax>();
      s && s->attributes.empty() && s->left->kind == K::SystemName &&
-     s->left->getFirstToken().rawText() == "$past" && s->arguments)
+     s->arguments &&
+     (s->left->getFirstToken().rawText() == "$past" ||
+      system_function(s->left->getFirstToken().rawText()) ==
+        system_functiont::bit_vector))
   {
     exprt function{ID_verilog_identifier};
-    function.set(ID_base_name, "$past");
+    function.set(ID_base_name, std::string(s->left->getFirstToken().rawText()));
     exprt arguments;
     for(const auto *argument : s->arguments->parameters)
     {

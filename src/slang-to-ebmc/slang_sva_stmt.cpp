@@ -1055,13 +1055,10 @@ exprt sva_lowerert::property_condition(
       },
       [&](auto &v, const CallExpression &c)
       {
-        // X-observing system functions ($isunknown, $countbits, $countones,
-        // etc.) must stay rejected on the multi-module route even if a later
-        // change admits non-sampled system calls in expression().
         const auto function = c.isSystemCall()
                                 ? system_function(c.getSubroutineName())
                                 : system_functiont::unknown;
-        if(!c.isSystemCall() || function == system_functiont::x_observing)
+        if(!c.isSystemCall() || function == system_functiont::countbits)
         {
           ok = false;
           return;
@@ -1077,13 +1074,21 @@ exprt sva_lowerert::property_condition(
           }
           return;
         }
-        // Preserve E104 for constant system calls folded by elaboration
-        // (e.g. $clog2(N) in select bounds, $bits(x) in counts); SV types
-        // $clog2 and $bits as four-state integer, so admit those two when
-        // folded_int proves a known integer value.
-        const bool const_query = function == system_functiont::constant_query;
-        ok &=
-          (const_query || !c.type->isFourState()) && folded_int(c).has_value();
+        if(function == system_functiont::bit_vector)
+        {
+          // Keep the hierarchy guard against observing projected X/Z bits.
+          // Size queries on four-state types must still fold to a constant.
+          const auto name = c.getSubroutineName();
+          if(c.arguments().size() != 1)
+            ok = false;
+          else if(name == "$bits" || c.arguments()[0]->type->isFourState())
+            ok &= (name == "$bits" || name == "$clog2") &&
+                  folded_int(c).has_value();
+          else
+            c.arguments()[0]->visit(v);
+          return;
+        }
+        ok &= !c.type->isFourState() && folded_int(c).has_value();
       },
       [&](auto &v, const AssertionInstanceExpression &call)
       {
@@ -1200,7 +1205,9 @@ exprt sva_lowerert::property_condition(
     },
     [&](auto &visitor, const CallExpression &call)
     {
-      if(call.isSystemCall())
+      if(
+        call.isSystemCall() && system_function(call.getSubroutineName()) !=
+                                 system_functiont::bit_vector)
       {
         if(dual || kind == AssertionKind::CoverProperty)
           ctx.gap(at, "sampled cover or dual");

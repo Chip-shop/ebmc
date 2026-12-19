@@ -266,12 +266,62 @@ system_functiont system_function(std::string_view name)
     name == "$stable" || name == "$changed")
     return system_functiont::sampled;
   if(
-    name == "$isunknown" || name == "$countbits" || name == "$countones" ||
-    name == "$onehot" || name == "$onehot0")
-    return system_functiont::x_observing;
-  if(name == "$clog2" || name == "$bits")
-    return system_functiont::constant_query;
+    name == "$isunknown" || name == "$countones" || name == "$onehot" ||
+    name == "$onehot0" || name == "$clog2" || name == "$bits")
+    return system_functiont::bit_vector;
+  if(name == "$countbits")
+    return system_functiont::countbits;
   return system_functiont::unknown;
+}
+
+exprt expr_lowerert::bit_vector_call(const CallExpression &call) const
+{
+  const auto at = call.sourceRange.start();
+  const auto name = call.getSubroutineName();
+  if(call.arguments().size() != 1 || has_effect(call, false))
+    ctx.gap(at, "bit-vector system function argument");
+  const auto &arg = *call.arguments().front();
+  const auto result = types.type(*call.type, at);
+  // $bits also accepts a data type. Never read its operand at runtime.
+  if(name == "$bits" || name == "$clog2")
+  {
+    if(const auto n = integer_constant(call))
+      return from_integer(*n, result);
+    if(name == "$bits")
+      ctx.gap(at, "nonconstant $bits");
+  }
+  if(!arg.type->isIntegral())
+    ctx.gap(at, "nonintegral bit-vector system function argument");
+  auto value = integral_operand(expression(arg));
+  if(is_four_valued(value))
+    ctx.gap(at, "four-state bit-vector system function argument");
+  if(name == "$isunknown")
+  {
+    // Storage projects logic to two states. Its original X/Z bits cannot
+    // be recovered from the projected value.
+    if(arg.type->isFourState())
+      ctx.gap(at, "four-state $isunknown argument");
+    return false_exprt{};
+  }
+  const auto width = arg.type->getBitWidth();
+  const unsignedbv_typet bits{width};
+  value = typecast_exprt::conditional_cast(value, bits);
+  if(name == "$countones")
+    return popcount_exprt{std::move(value), result};
+  if(name == "$onehot")
+    return onehot_exprt{std::move(value)};
+  if(name == "$onehot0")
+    return onehot0_exprt{std::move(value)};
+
+  // $clog2 treats the argument as unsigned. For n > 0 the answer is
+  // the number of significant bits of n-1, including zero bits for n=1.
+  PRECONDITION(name == "$clog2");
+  auto zeros = count_leading_zeros_exprt{
+    minus_exprt{value, from_integer(1, bits)}, true, result};
+  return if_exprt{
+    equal_exprt{value, from_integer(0, bits)},
+    from_integer(0, result),
+    minus_exprt{from_integer(width, result), std::move(zeros)}};
 }
 
 verilog_function_callt
@@ -304,8 +354,15 @@ expr_lowerert::sampled_call(const CallExpression &call) const
       *depth > frame->second)
       ctx.gap(at, "non-two-state sample");
   }
-  input.visit(makeVisitor([&](auto &, const CallExpression &)
-                          { ctx.gap(at, "nested sampled call"); }));
+  input.visit(makeVisitor(
+    [&](auto &v, const CallExpression &nested)
+    {
+      if(
+        !nested.isSystemCall() || system_function(nested.getSubroutineName()) !=
+                                    system_functiont::bit_vector)
+        ctx.gap(at, "nested sampled call");
+      v.visitDefault(nested);
+    }));
   auto value = expression(input);
   if(aggregate(value.type()) || is_four_valued(value))
     ctx.gap(at, "aggregate or four-state sample");
@@ -536,16 +593,10 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     const auto function = invocation->isSystemCall()
                             ? system_function(invocation->getSubroutineName())
                             : system_functiont::unknown;
-    if(
-      ctx.design.clocks && ctx.design.clocks->has_contract() &&
-      invocation->isSystemCall() &&
-      invocation->getSubroutineName() == "$onehot0" &&
-      invocation->arguments().size() == 1 && !has_effect(e, false))
+    if(function == system_functiont::bit_vector)
     {
-      auto argument = expression(*invocation->arguments().front());
-      if(is_four_valued(argument) || aggregate(argument.type()))
-        ctx.gap(at, "four-state or aggregate $onehot0 argument");
-      return onehot0_exprt{integral_operand(argument)};
+      ctx.recovery.widen(at, "system or method call");
+      return bit_vector_call(*invocation);
     }
     if(function == system_functiont::signedness_cast)
     {

@@ -40,8 +40,8 @@ enum class system_functiont
 {
   signedness_cast,
   sampled,
-  x_observing,
-  constant_query,
+  bit_vector,
+  countbits,
   unknown
 };
 
@@ -71,6 +71,7 @@ struct expr_lowerert
   void constant_call_spelling(const CallExpression &call, exprt &value) const;
 
 private:
+  exprt bit_vector_call(const CallExpression &) const;
   exprt membership(
     const Expression &left,
     std::span<const Expression *const> items) const;
