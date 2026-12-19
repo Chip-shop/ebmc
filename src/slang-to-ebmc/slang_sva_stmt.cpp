@@ -186,6 +186,119 @@ bool sva_lowerert::shared_clock(const Symbol *clock) const
     matches);
 }
 
+// A conjunct !first excludes frame zero only if first is initialized high
+// and its sole writer clears it unconditionally on the sampling edge.
+bool sva_lowerert::excludes_first_frame(const Expression &test) const
+{
+  if(const auto *both = test.as_if<BinaryExpression>();
+     both && both->op == BinaryOperator::LogicalAnd)
+    return excludes_first_frame(both->left()) ||
+           excludes_first_frame(both->right());
+  const auto *neg = test.as_if<UnaryExpression>();
+  if(!neg || neg->op != UnaryOperator::LogicalNot)
+    return false;
+  const auto *ref = neg->operand().as_if<NamedValueExpression>();
+  if(
+    !ref || ref->symbol.kind != SymbolKind::Variable ||
+    !ref->type->isScalar() || !ref->symbol.getInitializer() ||
+    has_effect(*ref->symbol.getInitializer(), false) ||
+    exprs.integer_constant(*ref->symbol.getInitializer(), true) != 1)
+    return false;
+
+  const ProceduralBlockSymbol *writer = nullptr;
+  for(const auto *driver : history_drivers->getDrivers(ref->symbol))
+  {
+    if(driver->flags.has(analysis::DriverFlags::Initializer))
+      continue;
+    if(writer)
+      return false;
+    writer = driver->containingSymbol->as_if<ProceduralBlockSymbol>();
+    if(!writer)
+      return false;
+  }
+  if(
+    !writer || (writer->procedureKind != ProceduralBlockKind::Always &&
+                writer->procedureKind != ProceduralBlockKind::AlwaysFF))
+    return false;
+  const auto *timed = writer->getBody().as_if<TimedStatement>();
+  if(!timed || process_edge(timed->timing) != current.process_clock)
+    return false;
+  // Driver analysis coalesces writes in a process. Reject another use
+  // of the flag there, including a conditional reset that re-arms it.
+  unsigned uses = 0;
+  timed->stmt.visit(makeVisitor([&](auto &, const ValueExpressionBase &value)
+                                { uses += &value.symbol == &ref->symbol; }));
+  if(uses != 1)
+    return false;
+  const auto clears = [&](const Statement &s)
+  {
+    const auto *stmt = s.as_if<ExpressionStatement>();
+    const auto *a = stmt ? stmt->expr.as_if<AssignmentExpression>() : nullptr;
+    return a && a->isNonBlocking() && !a->timingControl &&
+           a->left().kind == ExpressionKind::NamedValue &&
+           a->left().getSymbolReference() == &ref->symbol &&
+           !has_effect(a->right(), false) &&
+           exprs.integer_constant(a->right(), true) == 0;
+  };
+  const auto *block = timed->stmt.as_if<BlockStatement>();
+  const auto &body = block ? block->body : timed->stmt;
+  if(const auto *list = body.as_if<StatementList>())
+    return std::any_of(
+      list->list.begin(),
+      list->list.end(),
+      [&](const Statement *s) { return clears(*s); });
+  return clears(body);
+}
+
+// Restrict sampling to processes containing just guards and checks. A
+// prior blocking assignment would change the preponed value being sampled.
+void sva_lowerert::guard_history(const Statement &body)
+{
+  if(!history_drivers || !ctx.design.top_inputs.contains(current.process_clock))
+    return;
+  std::vector<const Expression *> guards;
+  const auto checks = [&](auto &&self, const Statement &s) -> bool
+  {
+    if(const auto *block = s.as_if<BlockStatement>())
+      return self(self, block->body);
+    if(const auto *list = s.as_if<StatementList>())
+      return std::all_of(
+        list->list.begin(),
+        list->list.end(),
+        [&](const Statement *stmt) { return self(self, *stmt); });
+    if(const auto *cond = s.as_if<ConditionalStatement>())
+    {
+      if(cond->conditions.size() != 1 || cond->conditions.front().pattern)
+        return false;
+      guards.push_back(cond->conditions.front().expr);
+      return self(self, cond->ifTrue) &&
+             (!cond->ifFalse || self(self, *cond->ifFalse));
+    }
+    return s.kind == StatementKind::ImmediateAssertion ||
+           s.kind == StatementKind::Empty;
+  };
+  if(
+    !checks(checks, body) || guards.empty() ||
+    !shared_clock(current.process_clock))
+    return;
+  for(const auto *guard : guards)
+    if(has_effect(*guard, false))
+      return;
+
+  auto &samples = assertions.samples;
+  for(const auto *guard : guards)
+    if(excludes_first_frame(*guard))
+      guard->visit(makeVisitor(
+        [&](auto &, const CallExpression &call)
+        {
+          if(
+            call.isSystemCall() && call.getSubroutineName() == "$past" &&
+            call.arguments().size() == 1)
+            samples.frames.emplace(&call, 1);
+        }));
+  samples.shared = !samples.frames.empty();
+}
+
 std::optional<exprt> sva_lowerert::default_disable(const Expression &pending)
 {
   try
@@ -1191,8 +1304,12 @@ verilog_statementt sva_lowerert::assertion(
     immediate->cond.visit(makeVisitor(
       // The expression visitor sees arguments, not the called body.
       // Skipping a check must never discard a hidden write.
-      [&](auto &, const CallExpression &)
-      { ctx.gap(at, "call in immediate assertion"); },
+      [&](auto &visitor, const CallExpression &call)
+      {
+        if(!ctx.design.pure_call(call))
+          ctx.gap(at, "call in immediate assertion");
+        visitor.visitDefault(call);
+      },
       [&](auto &, const AssignmentExpression &)
       { ctx.gap(at, "assignment in immediate assertion"); },
       [&](auto &visitor, const UnaryExpression &op)

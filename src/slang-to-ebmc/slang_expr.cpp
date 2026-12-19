@@ -289,12 +289,12 @@ expr_lowerert::sampled_call(const CallExpression &call) const
     (args.size() == 2 && args[1]->kind == ExpressionKind::EmptyArgument))
     ctx.gap(at, "sampled gate or clock argument");
 
-  // Native cold samples are zero. A four-state sample can instead be X, so
-  // $past of a four-state operand must read a frame >= 0 in every attempt.
+  // Native cold samples are zero. Require history for every procedural
+  // guard (even a bit can start high) and for four-state SVA operands.
   const auto &input = *args[0];
   if(!input.type->isIntegral())
     ctx.gap(at, "non-two-state sample");
-  if(input.type->isFourState())
+  if(!samples.active || input.type->isFourState())
   {
     const auto frame = samples.frames.find(&call);
     const auto depth =
@@ -428,7 +428,12 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       ctx.recovery.widen(at, "system or method call");
       return typecast_exprt::conditional_cast(value, t);
     }
-    if(samples.active && invocation->isSystemCall())
+    // Outside concurrent assertions only individually proven guard calls
+    // have a frame in the shared clock domain.
+    if(
+      (samples.active ||
+       (samples.shared && samples.frames.contains(invocation))) &&
+      invocation->isSystemCall())
     {
       if(function != system_functiont::sampled)
         ctx.gap(at, "system or method call");
