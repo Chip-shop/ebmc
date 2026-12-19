@@ -719,6 +719,23 @@ void loweringt::nonansi_port_declarations(
   }
 }
 
+// Slang leaves array element names empty and numbers each dimension
+// from its lower bound, independent of the direction of its range.
+static std::string instance_base_name(const InstanceSymbolBase &instance)
+{
+  if(instance.arrayPath.empty())
+    return std::string(instance.name);
+  std::string name{instance.getArrayName()};
+  SmallVector<ConstantRange> ranges;
+  instance.getArrayDimensions(ranges);
+  for(size_t i = 0; i < ranges.size(); ++i)
+  {
+    const auto index = ranges[i].lower() + int64_t(instance.arrayPath[i]);
+    name += "[" + std::to_string(index) + "]";
+  }
+  return name;
+}
+
 std::string loweringt::instance_name(const InstanceSymbol &instance) const
 {
   return id2string(ctx.root) + "." + instance.getHierarchicalPath();
@@ -783,17 +800,7 @@ void loweringt::declare_modules(
   symbolt symbol{
     instance_name(instance), verilog_module_instance_typet{}, ID_Verilog};
   symbol.module = ctx.root;
-  symbol.base_name = std::string(instance.name);
-  if(!instance.arrayPath.empty())
-  {
-    // Slang leaves element names empty and numbers from the lower bound.
-    const auto &array =
-      instance.getParentScope()->asSymbol().as<InstanceArraySymbol>();
-    const auto index =
-      array.range.lower() + int64_t(instance.arrayPath.front());
-    symbol.base_name =
-      std::string(array.name) + "[" + std::to_string(index) + "]";
-  }
+  symbol.base_name = instance_base_name(instance);
   symbol.pretty_name = strip_verilog_root_prefix(symbol.name);
   symbol.value = verilog_module_instancet{module_name(instance)};
   ctx.add(std::move(symbol));
@@ -944,6 +951,8 @@ void loweringt::primitive_item(
   const bool udp = primitive == PrimitiveSymbol::UserDefined;
   const bool logic = udp || primitive == PrimitiveSymbol::NInput ||
                      primitive == PrimitiveSymbol::NOutput;
+  if(!gate.arrayPath.empty() && (gate.arrayPath.size() != 1 || !logic || udp))
+    ctx.gap(at, "unsupported primitive array");
   if(logic)
     ctx.recovery.widen(at, udp ? "user-defined primitive" : "logic gate");
   if(
@@ -961,7 +970,7 @@ void loweringt::primitive_item(
   const auto anon = ctx.design.block_ids.find(instance);
   if(!instance->decl && anon == ctx.design.block_ids.end())
     ctx.gap(at, "unindexed primitive instance");
-  const auto base = instance->decl ? std::string(gate.name) : anon->second;
+  const auto base = instance->decl ? instance_base_name(gate) : anon->second;
 
   verilog_inst_baset::instancet item;
   item.id(ID_inst);
@@ -1555,18 +1564,9 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     if(const auto *array = s.as_if<InstanceArraySymbol>())
     {
       ctx.recovery.widen(s.location, "instance array");
-      // Each element already has its own body and sliced or broadcast
-      // connections. Emit scalar instances with the elaborated paths.
-      for(const auto *element : array->elements)
-      {
-        const auto *child = element->as_if<InstanceSymbol>();
-        if(!child)
-          ctx.gap(s.location, "nested or non-module instance array");
-        if(declarations)
-          declarations->children.push_back(child);
-        else
-          instance_item(*child, groups);
-      }
+      // Each dimension is a scope. The leaf instances already have their
+      // sliced or broadcast connections, including primitive terminals.
+      members(*array, declarations);
       continue;
     }
     if(const auto *instance = s.as_if<CheckerInstanceSymbol>())
