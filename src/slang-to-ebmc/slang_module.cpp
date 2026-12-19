@@ -747,7 +747,11 @@ void loweringt::declare_modules(
       const auto *ports = current.names.module_source->header->ports
                             ->as_if<syntax::NonAnsiPortListSyntax>())
       for(const auto *port : ports->ports)
-        if(port->kind == syntax::SyntaxKind::ExplicitNonAnsiPort)
+        if(const auto *explicit_port =
+             port->as_if<syntax::ExplicitNonAnsiPortSyntax>();
+           explicit_port &&
+           (!explicit_port->expr ||
+            explicit_port->expr->kind != syntax::SyntaxKind::PortConcatenation))
           ctx.gap(port->sourceRange().start(), "non-ANSI port expression");
 
   symbolt symbol{
@@ -795,6 +799,41 @@ void loweringt::declare_modules(
     {
       if(!iface->getConnection().first)
         ctx.gap(p->location, "unconnected interface port");
+      continue;
+    }
+    if(const auto *multi = p->as_if<MultiPortSymbol>())
+    {
+      // Slang expands the external connection into one bound expression
+      // per part. Index them by identity, including repeated selections.
+      for(const auto *part : multi->ports)
+      {
+        const bool input = part->direction == ArgumentDirection::In;
+        if(
+          !part->internalSymbol ||
+          (!input && part->direction != ArgumentDirection::Out))
+          ctx.gap(p->location, "bidirectional compound port");
+        if(!part->getInternalExpr())
+        {
+          if(ctx.identifiers.contains(part->internalSymbol))
+            ctx.gap(p->location, "duplicate compound port");
+          declare(part->internalSymbol->as<ValueSymbol>(), part, declarations);
+          continue;
+        }
+        auto formal = current.named_symbol(
+          ctx,
+          "$port" + std::to_string(ports.size()),
+          types.type(part->getType(), p->location),
+          p->location);
+        formal.is_input = input;
+        formal.is_output = !input;
+        ports.emplace_back(
+          formal.name,
+          formal.base_name,
+          formal.type,
+          input ? ID_input : ID_output);
+        ctx.identifiers.emplace(part, formal.name);
+        ctx.add(std::move(formal));
+      }
       continue;
     }
     const auto *port = p->as_if<PortSymbol>();
@@ -986,7 +1025,12 @@ void loweringt::instance_item(
   item.instance_array() = typet{ID_nil};
   item.add_source_location() = location(ctx.sources, child.location);
 
-  bool named = false;
+  // A connected compound port expands low part first, an open one in
+  // declaration order. Use the resolved formal even for positional syntax.
+  bool named = std::any_of(
+    child.body.getPortList().begin(),
+    child.body.getPortList().end(),
+    [](const Symbol *s) { return s->kind == SymbolKind::MultiPort; });
   for(const auto *connection : instance->connections)
   {
     if(!connection->attributes.empty())
@@ -1008,7 +1052,9 @@ void loweringt::instance_item(
       ctx.gap(child.location, "unbound port");
     const auto *actual = binding->getExpression();
     const auto formal_symbol =
-      ctx.symbols.lookup_ref(ctx.identifiers.at(port->internalSymbol))
+      ctx.symbols
+        .lookup_ref(ctx.identifiers.at(
+          port->getInternalExpr() ? port : port->internalSymbol))
         .symbol_expr();
     exprt value = nil_exprt{};
     if(actual)
@@ -1600,6 +1646,21 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
         current.names.module_source->header->ports->kind !=
           syntax::SyntaxKind::NonAnsiPortList)
         parameter_item(s.as<ParameterSymbol>());
+      break;
+    case SymbolKind::MultiPort:
+      for(const auto *part : s.as<MultiPortSymbol>().ports)
+        if(const auto *select = part->getInternalExpr())
+        {
+          const auto &formal = ctx.symbols.lookup_ref(ctx.identifiers.at(part));
+          auto connection = equal_exprt{
+            formal.symbol_expr(), exprs.expression(*select, formal.is_input)};
+          if(formal.is_input)
+            std::swap(connection.lhs(), connection.rhs());
+          verilog_module_itemt item{ID_continuous_assign};
+          item.operands().push_back(std::move(connection));
+          item.add_source_location() = formal.location;
+          current.items.module_items().push_back(std::move(item));
+        }
       break;
     case SymbolKind::Genvar:
     case SymbolKind::Port:
