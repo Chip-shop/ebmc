@@ -845,6 +845,12 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
        (samples.shared && samples.frames.contains(invocation))) &&
       invocation->isSystemCall())
     {
+      if(invocation->getSubroutineName() == "$inferred_disable")
+      {
+        const auto *guard =
+          ctx.compilation.getDefaultDisable(*current.names.scope);
+        return guard ? boolean(expression(*guard)) : false_exprt{};
+      }
       if(function != system_functiont::sampled)
         ctx.gap(at, "system or method call");
       return sampled_call(*invocation);

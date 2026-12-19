@@ -1424,9 +1424,15 @@ std::optional<exprt> sva_lowerert::temporal_property(
   if(auto *u = a.as_if<UnaryAssertionExpr>())
   {
     const auto op = u->op;
-    // Only the flat Boolean dual handled by property_condition is admitted.
-    if(op == U::Not && u->expr.as_if<StrongWeakAssertionExpr>())
-      ctx.gap(at, "nested assertion strength under negation");
+    // Keep the compound-sequence guard. A repetition of a Boolean term
+    // carries its explicit strength through the ordinary property path.
+    if(const auto *sw = u->expr.as_if<StrongWeakAssertionExpr>();
+       op == U::Not && sw)
+    {
+      const auto *term = sw->expr.as_if<SimpleAssertionExpr>();
+      if(!term || !term->repetition)
+        ctx.gap(at, "nested assertion strength under negation");
+    }
     if(!u->range)
     {
       const auto id = unary_property_id(op);
