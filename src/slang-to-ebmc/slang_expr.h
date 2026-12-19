@@ -70,6 +70,9 @@ struct expr_lowerert
   void constant_call_spelling(const CallExpression &call, exprt &value) const;
 
 private:
+  exprt membership(
+    const Expression &left,
+    std::span<const Expression *const> items) const;
   int64_t part_select_bound(const Expression &e) const;
   void check_index(const Expression &selected, int64_t index, SourceLocation at)
     const;

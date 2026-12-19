@@ -390,6 +390,71 @@ irep_idt expr_lowerert::binary_id(BinaryOperator op)
   return it == ids.end() ? ID_nil : it->second;
 }
 
+// Slang has already propagated the common comparison width and sign to
+// the operands, including each endpoint of a simple range (11.4.13).
+exprt expr_lowerert::membership(
+  const Expression &left,
+  std::span<const Expression *const> items) const
+{
+  const auto at = left.sourceRange.start();
+  if(!left.type->isIntegral() || has_effect(left, false))
+    ctx.gap(at, "nonintegral or effectful membership operand");
+  const auto width = left.type->getBitWidth();
+  const typet type = left.type->isSigned() ? typet{signedbv_typet{width}}
+                                           : typet{unsignedbv_typet{width}};
+  const auto operand = [&](const Expression &e)
+  {
+    if(!e.type->isIntegral() || e.type->getBitWidth() != width)
+      ctx.gap(e.sourceRange.start(), "membership operand type");
+    auto value = integral_operand(expression(e));
+    if(is_four_valued(value))
+      ctx.gap(e.sourceRange.start(), "four-state membership operand");
+    return typecast_exprt::conditional_cast(value, type);
+  };
+  const auto lhs = operand(left);
+  exprt::operandst matches;
+  for(const auto *item : items)
+  {
+    const auto pos = item->sourceRange.start();
+    if(has_effect(*item, false))
+      ctx.gap(pos, "effectful membership item");
+    if(const auto *range = item->as_if<ValueRangeExpression>())
+    {
+      if(range->rangeKind != ValueRangeKind::Simple)
+        ctx.gap(pos, "inside tolerance range");
+      matches.push_back(and_exprt{
+        binary_relation_exprt{lhs, ID_ge, operand(range->left())},
+        binary_relation_exprt{lhs, ID_le, operand(range->right())}});
+      continue;
+    }
+
+    // Only RHS X/Z/? bits are wildcards. Inspect the elaborated constant
+    // before the usual conversion to two-valued storage loses its mask.
+    EvalContext context(current.names.scope->asSymbol());
+    const auto value = item->eval(context);
+    if(value.isInteger() && value.integer().hasUnknown())
+    {
+      auto bits = value.integer();
+      mp_integer mask = 0;
+      for(unsigned i = bits.getBitWidth(); i > 0; --i)
+        mask = mask * 2 + !bits[int(i - 1)].isUnknown();
+      bits.flattenUnknowns();
+      matches.push_back(equal_exprt{
+        bitand_exprt{lhs, from_integer(mask, type)},
+        types.literal(bits, type, pos)});
+    }
+    else
+    {
+      if(
+        !value.isInteger() &&
+        item->unwrapImplicitConversions().type->isFourState())
+        ctx.gap(pos, "dynamic four-state wildcard pattern");
+      matches.push_back(equal_exprt{lhs, operand(*item)});
+    }
+  }
+  return disjunction(matches);
+}
+
 // Dynamic selects use the declared coordinates retained on the IR vector.
 static bool
 dynamic_select(const typet &src, ConstantRange range, const typet &index)
@@ -618,9 +683,21 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       ctx.gap(at, "unary operator " + std::string(toString(u->op)));
     return node(id, std::move(t), {std::move(value)});
   }
+  if(const auto *inside = e.as_if<InsideExpression>())
+  {
+    ctx.recovery.widen(at, "expression Inside");
+    return membership(inside->left(), inside->rangeList());
+  }
   if(const auto *b = e.as_if<BinaryExpression>())
   {
     using B = BinaryOperator;
+    if(b->op == B::WildcardEquality || b->op == B::WildcardInequality)
+    {
+      const auto *pattern = &b->right();
+      ctx.recovery.widen(at, "binary operator " + std::string(toString(b->op)));
+      auto match = membership(b->left(), {&pattern, 1});
+      return b->op == B::WildcardEquality ? match : not_exprt{match};
+    }
     if(b->op == B::Power)
     {
       // 1800-2017 Table 11-21: the base is context-determined (slang gives it
