@@ -114,29 +114,23 @@ void sva_lowerert::clocking_item(const ClockingBlockSymbol &block)
   if(!decl || !decl->items.empty())
     ctx.gap(block.location, "unsupported clocking block");
   if(ctx.recovery.strict)
-    clocking_block(block, false);
+    clocking_block(block);
   auto &item = current.items.module_items().emplace_back(ID_verilog_clocking);
   item.add_source_location() = location(ctx.sources, block.location);
 }
 
-const Symbol *
-sva_lowerert::clocking_block(const ClockingBlockSymbol &block, bool implicit)
+const Symbol *sva_lowerert::clocking_block(const ClockingBlockSymbol &block)
 {
   const auto *node = block.getSyntax();
   const auto *decl =
     node ? node->as_if<syntax::ClockingDeclarationSyntax>() : nullptr;
   if(
-    !flat_scope || !decl || !decl->items.empty() ||
+    !decl || !decl->items.empty() ||
     decl->globalOrDefault.kind == parsing::TokenKind::GlobalKeyword ||
     !decl->parent ||
-    decl->parent->kind != syntax::SyntaxKind::ModuleDeclaration ||
-    block.getParentScope() != flat_scope)
+    (decl->parent->kind != syntax::SyntaxKind::ModuleDeclaration &&
+     decl->parent->kind != syntax::SyntaxKind::InterfaceDeclaration))
     ctx.gap(block.location, "unsupported clocking block");
-  if(
-    (implicit || (ctx.recovery.strict &&
-                  ctx.compilation.getDefaultClocking(*flat_scope) == &block)) &&
-    decl->globalOrDefault.kind != parsing::TokenKind::DefaultKeyword)
-    ctx.gap(block.location, "default clocking reference");
   const auto &event = current.posedge(ctx, block.getEvent());
   if(ctx.design.clocks && ctx.design.clocks->data_use(event.expr))
     ctx.gap(block.location, "gated clocking block");
@@ -145,13 +139,8 @@ sva_lowerert::clocking_block(const ClockingBlockSymbol &block, bool implicit)
 
 const Symbol *sva_lowerert::assertion_clock(const TimingControl &timing)
 {
-  if(const auto *event = timing.as_if<SignalEventControl>();
-     event && event->edge == EdgeKind::None && !event->iffCondition)
-  {
-    const auto *ref = event->expr.getSymbolReference();
-    if(ref && ref->kind == SymbolKind::ClockingBlock)
-      return clocking_block(ref->as<ClockingBlockSymbol>(), false);
-  }
+  if(const auto *block = clocking_reference(timing))
+    return clocking_block(*block);
   const auto &event = current.posedge(ctx, timing);
   if(ctx.design.clocks && ctx.design.clocks->data_use(event.expr))
     ctx.gap(timing.sourceRange.start(), "nested gated assertion clock");
@@ -170,15 +159,10 @@ module_assertion(const ProceduralBlockSymbol &p)
 
 bool sva_lowerert::shared_clock(const Symbol *clock) const
 {
-  auto source = ctx.design.input_origins.find(clock);
-  if(source == ctx.design.input_origins.end())
+  if(!ctx.design.input_origins.contains(clock))
     return false;
   const auto matches = [&](const Symbol *signal)
-  {
-    auto edge = ctx.design.input_origins.find(signal);
-    return edge != ctx.design.input_origins.end() &&
-           edge->second == source->second;
-  };
+  { return ctx.design.same_clock(clock, signal); };
   for(const auto &[module, domain] : ctx.design.process_clocks)
     if(domain.mixed || !matches(domain.signal))
       return false;
@@ -949,12 +933,12 @@ exprt sva_lowerert::property_condition(
     if(
       const auto *block =
         ctx.compilation.getDefaultClocking(*current.names.scope))
-      clock = clocking_block(block->as<ClockingBlockSymbol>(), true);
+      clock = clocking_block(block->as<ClockingBlockSymbol>());
   }
   const bool checker_clock =
     current.names.in_checker() && clock && shared_clock(clock);
   const bool flat =
-    contract_root || (module_level && timing && !named_clock &&
+    contract_root || (module_level && clock &&
                       (current.names.scope == flat_scope || checker_clock) &&
                       !disable && !fallback);
   // A procedural guard becomes an implication in the RTL builder. A
@@ -1374,7 +1358,7 @@ exprt sva_lowerert::property_condition(
           inferred_clock(*timed) ? clock : assertion_clock(timed->clocking);
         if(!signal)
           ctx.gap(at, "unresolved inferred clock");
-        if(clock && clock != signal)
+        if(clock && !ctx.design.same_clock(clock, signal))
           ctx.gap(at, "conflicting named assertion clock");
         clock = signal;
       }
@@ -1457,7 +1441,8 @@ exprt sva_lowerert::property_condition(
         [&](auto &, const CallExpression &) { reset_exempt = false; }));
     if(
       !reset_exempt &&
-      (domain->second.mixed || (clock && domain->second.signal != clock)))
+      (domain->second.mixed ||
+       (clock && !ctx.design.same_clock(domain->second.signal, clock))))
       ctx.gap(at, "conflicting sampling event");
   }
   assertions.samples.active = clock != nullptr;

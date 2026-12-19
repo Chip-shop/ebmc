@@ -37,7 +37,7 @@ struct sva_lowerert
   std::optional<exprt> default_disable(const Expression &);
 
 private:
-  const Symbol *clocking_block(const ClockingBlockSymbol &, bool implicit);
+  const Symbol *clocking_block(const ClockingBlockSymbol &);
   exprt disable_condition(const Expression &, bool bound_input = false) const;
   void assertion_declarations(
     const Symbol &,

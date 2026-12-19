@@ -1316,7 +1316,7 @@ const SignalEventControl &module_contextt::posedge(
   const auto *signal = process_edge(timing);
   if(
     !signal || signal->kind == SymbolKind::Parameter ||
-    (clock && clock != ctx.design.canonical(signal)))
+    (clock && !ctx.design.same_clock(clock, ctx.design.canonical(signal))))
     ctx.gap(timing.sourceRange.start(), "non-single-clock posedge");
   return *event;
 }
