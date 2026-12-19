@@ -154,6 +154,10 @@ protected:
     };
     std::vector<scheduledt> *scheduled = nullptr;
 
+    // While sampling a procedural concurrent assertion, disable iff
+    // still uses the live procedural bindings.
+    statet *unsampled = nullptr;
+
     /// the path condition; 'false' is pushed by break, continue
     /// and return statements to mark the rest of the path dead
     exprt::operandst guard;
@@ -679,6 +683,9 @@ protected:
     const verilog_rtl_slicet &,
     const exprt &value);
   std::size_t committed_unknowns = 0;
+  // Automatic variables are captured when a procedural assertion executes.
+  std::set<irep_idt> automatic_variables;
+
   // fresh values of automatic variables without an initializer
   std::size_t automatic_unknowns = 0;
   std::optional<exprt>
@@ -2380,6 +2387,15 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
         }
       }
     }
+  }
+  else if(
+    state.unsampled && (expr.id() == ID_sva_disable_iff ||
+                        expr.id() == ID_sva_sequence_disable_iff))
+  {
+    auto &ops = expr.operands();
+    ops[0] = substitute(ops[0], *state.unsampled);
+    ops[1] = substitute(ops[1], state);
+    return expr;
   }
   else if(expr.id() == ID_sva_sequence_property_instance)
   {
@@ -4127,6 +4143,7 @@ void verilog_rtl_buildert::build_for(
         DATA_INVARIANT(
           declarator.value().is_not_nil(),
           "for-init declarator must have value");
+        automatic_variables.insert(declarator.identifier());
         assign_to(
           declarator.symbol_expr(),
           substitute(declarator.value(), state),
@@ -4357,7 +4374,7 @@ void verilog_rtl_buildert::build_check(
   auto kind_opt = property_kind(statement.id());
   CHECK_RETURN(kind_opt.has_value());
 
-  auto condition = substitute(statement.condition(), state);
+  auto condition = statement.condition();
 
   // A 'default disable iff (expr)' (1800-2017 16.15) applies to all
   // concurrent assertions in the module, including procedural concurrent
@@ -4378,7 +4395,23 @@ void verilog_rtl_buildert::build_check(
       sva_disable_iff_exprt{*default_disable_iff, std::move(condition)};
   }
 
-  // apply the path condition, if any
+  if(is_concurrent_assertion)
+  {
+    // Static variables are sampled before the active region. Only automatic
+    // values are captured at the assertion site (1800-2017 16.5.1, 16.14.6).
+    statet sampled;
+    sampled.unsampled = &state;
+    for(const auto &binding : state.blocking_values)
+      if(
+        automatic_variables.count(binding.first) ||
+        is_cycle_local(binding.first))
+        sampled.blocking_values.insert(binding);
+    condition = substitute(std::move(condition), sampled);
+  }
+  else
+    condition = substitute(std::move(condition), state);
+
+  // The procedural guard uses the active region values in either case.
   if(!state.guard.empty())
   {
     condition = verilog_implies_exprt{
@@ -4611,6 +4644,7 @@ void verilog_rtl_buildert::build_statement(
         // to a four-state variable (see sample_committed_unknowns).
         if(automatic)
         {
+          automatic_variables.insert(lhs.get_identifier());
           // assignments to reals are ignored: no value on entry is modelled
           if(has_real(lhs.type()))
           {
