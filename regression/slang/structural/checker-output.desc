@@ -1,0 +1,8 @@
+CORE
+checker-output.sv
+--frontend slang-strict --bound 4
+slang frontend: checker output or attributed connection not supported
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc

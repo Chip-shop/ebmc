@@ -202,6 +202,11 @@ struct module_scopet
   const syntax::ModuleDeclarationSyntax *module_source = nullptr;
   bool top = false;
   bool generate_region = false;
+  bool in_checker() const
+  {
+    const auto *owner = scope->getContainingInstanceOrChecker();
+    return owner && owner->kind == SymbolKind::CheckerInstanceBody;
+  }
 };
 
 // Names, output and clock constraints shared by RTL and assertions.
@@ -228,6 +233,7 @@ enum class assertion_sitet
 {
   module,
   procedural,
+  unguarded,
   restricted
 };
 
@@ -248,9 +254,10 @@ struct procedure_statet
   struct gated_writest *gated_writes = nullptr;
   bool unevaluated_branch = false;
 
-  assertion_sitet assertion_site() const
+  assertion_sitet assertion_site(bool unguarded = false) const
   {
     return subroutine || loop_depth ? assertion_sitet::restricted
+           : unguarded              ? assertion_sitet::unguarded
                                     : assertion_sitet::procedural;
   }
 };

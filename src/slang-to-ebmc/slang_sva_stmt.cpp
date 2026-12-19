@@ -839,16 +839,6 @@ exprt sva_lowerert::property_condition(
                              ctx.design.clocks->has_contract() &&
                              current.names.top && module_level && timing &&
                              !named_clock && !disable && !fallback;
-  const bool flat = contract_root || (module_level && timing && !named_clock &&
-                                      current.names.scope == flat_scope &&
-                                      !disable && !fallback);
-  // A procedural guard becomes an implication in the RTL builder. A
-  // disabled check would therefore satisfy a cover without a match.
-  if(
-    kind == AssertionKind::CoverSequence ||
-    (kind == AssertionKind::CoverProperty && !flat))
-    ctx.gap(at, "property " + std::string(toString(kind)));
-
   bool check_domain = named_clock || disable || fallback;
   bool sampled = false;
   const Symbol *clock = current.process_clock;
@@ -868,6 +858,19 @@ exprt sva_lowerert::property_condition(
       check_domain = true;
     }
   }
+  const bool checker_clock =
+    current.names.in_checker() && clock && shared_clock(clock);
+  const bool flat =
+    contract_root || (module_level && timing && !named_clock &&
+                      (current.names.scope == flat_scope || checker_clock) &&
+                      !disable && !fallback);
+  // A procedural guard becomes an implication in the RTL builder. A
+  // disabled check would therefore satisfy a cover without a match.
+  if(
+    kind == AssertionKind::CoverSequence ||
+    (kind == AssertionKind::CoverProperty && !flat))
+    ctx.gap(at, "property " + std::string(toString(kind)));
+
   if(
     fallback && !disable &&
     (current.names.scope->asSymbol().kind == SymbolKind::GenerateBlock ||
@@ -1201,7 +1204,9 @@ exprt sva_lowerert::property_condition(
       kind == AssertionKind::CoverProperty &&
       !(contract_root && body.as_if<SequenceConcatExpr>()))
       ctx.gap(at, "property " + std::string(toString(kind)));
-    if((!clock || (!flat_scope && !contract_root)) && !widened())
+    if(
+      (!clock || (!flat_scope && !contract_root && !checker_clock)) &&
+      !widened())
     {
       const auto *u = body.as_if<UnaryAssertionExpr>();
       if(
@@ -1440,13 +1445,17 @@ verilog_statementt sva_lowerert::assertion(
   {
     if(immediate)
     {
-      if(kind != AssertionKind::Assert && kind != AssertionKind::Assume)
+      if(
+        kind == AssertionKind::CoverProperty &&
+        (!current.names.in_checker() || site != assertion_sitet::unguarded))
         ctx.gap(at, "immediate cover");
       condition = boolean(exprs.expression(immediate->cond));
     }
     else
     {
-      if(kind == AssertionKind::CoverProperty && label.empty())
+      if(
+        kind == AssertionKind::CoverProperty && label.empty() &&
+        !current.names.in_checker())
         ctx.gap(at, "unlabeled cover property");
       condition = gated ? std::move(*gated)
                         : property_condition(*concurrent, module_level);
@@ -1459,8 +1468,9 @@ verilog_statementt sva_lowerert::assertion(
     return verilog_statementt{ID_skip};
   }
   const auto id =
-    kind == AssertionKind::Restrict        ? ID_verilog_restrict_property
-    : kind == AssertionKind::CoverProperty ? ID_verilog_cover_property
+    kind == AssertionKind::Restrict ? ID_verilog_restrict_property
+    : kind == AssertionKind::CoverProperty
+      ? (immediate ? ID_verilog_immediate_cover : ID_verilog_cover_property)
     : kind == AssertionKind::Assume
       ? (immediate ? ID_verilog_immediate_assume : ID_verilog_assume_property)
       : (immediate ? ID_verilog_immediate_assert : ID_verilog_assert_property);

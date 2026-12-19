@@ -93,8 +93,8 @@ class loweringt
   void select_module(const InstanceSymbol &instance);
   void check_generate_loop(const GenerateBlockArraySymbol &loop) const;
   void members(const Scope &scope, declaration_passt *declarations);
-  void generate_block(
-    const GenerateBlockSymbol &block,
+  void scoped_items(
+    const Scope &scope,
     const std::string &name,
     declaration_passt *declarations);
   void declare_modules(

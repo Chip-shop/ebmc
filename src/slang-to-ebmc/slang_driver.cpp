@@ -280,6 +280,10 @@ static std::optional<verilog_elaborationt> elaborate(
   if(!strict)
     driver.diagEngine.setBaselineSeverity(
       diag::DeclarationsAtStart, DiagnosticSeverity::Warning);
+  // Accept clocked legacy checker processes as an extension. The lowering
+  // pass requires a single sampling edge for each such process.
+  driver.diagEngine.setBaselineSeverity(
+    diag::AlwaysInChecker, DiagnosticSeverity::Ignored);
   if(!driver.parseAllSources())
     throw ebmc_errort{}.with_exit_code(2)
       << "slang frontend could not read the input files";
