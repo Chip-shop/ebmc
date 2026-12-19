@@ -48,12 +48,12 @@ cprover_clean:
 
 .PHONY: goto-vv
 goto-vv: verilog.dir cprover.dir
-	$(MAKE) -C goto-vv $(GOTO_VV_TARGET)
+	$(MAKE) -C goto-vv $(SLANG_SOURCE_ARG)
 
 ifeq ($(SLANG),1)
-GOTO_VV_TARGET = goto-vv-after-slang
+SLANG_SOURCE_ARG = $(if $(SLANG_SOURCE),SLANG_SOURCE="$(abspath $(SLANG_SOURCE))")
 .PHONY: slang-ebmc.dir
-ebmc.dir goto-vv: slang-ebmc.dir
+ebmc.dir: slang-ebmc.dir
 slang-ebmc.dir:
-	$(MAKE) -C goto-vv slang-ebmc $(if $(SLANG_SOURCE),SLANG_SOURCE="$(abspath $(SLANG_SOURCE))")
+	$(MAKE) -C slang-to-ebmc $(SLANG_SOURCE_ARG)
 endif

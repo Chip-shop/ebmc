@@ -95,8 +95,8 @@ include ../config.inc
 include ../common
 
 ifeq ($(SLANG),1)
-  # A relative BUILD is interpreted by the goto-vv submake.
-  SLANG_BUILD := $(if $(filter /%,$(BUILD)),$(BUILD),../goto-vv/$(or $(BUILD),build))
+  # A relative BUILD is interpreted by the slang-to-ebmc submake.
+  SLANG_BUILD := $(if $(filter /%,$(BUILD)),$(BUILD),../slang-to-ebmc/$(or $(BUILD),build))
   SLANG_LIBS_FILE := $(SLANG_BUILD)/slang-ebmc.libs
   SLANG_LIBS := $(shell cat "$(SLANG_LIBS_FILE)")
   OBJ += $(SLANG_LIBS)
