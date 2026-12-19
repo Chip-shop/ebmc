@@ -170,6 +170,15 @@ static exprt integral_operand(const exprt &value)
   return typecast_exprt::conditional_cast(value, integral_type(value.type()));
 }
 
+// Convert X/Z to zero before selecting the low bit of a two-state
+// assignment. A cast directly to bool would test the entire vector.
+static exprt assignment_bit(exprt value, const typet &target)
+{
+  if(is_four_valued(value) && !is_four_state_vector(target))
+    value = typecast_exprt{std::move(value), unsignedbv_typet{1}};
+  return extractbit_exprt{std::move(value), from_integer(0, integer_typet{})};
+}
+
 // Ordinary irep equality skips comment keys, including array kind and
 // direction. Both are significant at every dimension.
 bool expr_lowerert::same_layout(const typet &lhs, const typet &rhs)
@@ -350,6 +359,13 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
     (args.size() == 2 && args[1]->kind == ExpressionKind::EmptyArgument))
     ctx.gap(at, "sampled gate or clock argument");
 
+  const auto depth =
+    args.size() == 2 ? integer_constant(*args[1]) : std::optional<int64_t>{1};
+  if(!depth || *depth <= 0)
+    ctx.gap(at, "invalid sample depth");
+  if(*depth > 4096)
+    ctx.gap(at, "$past depth exceeds 4096 cycles");
+
   // Native cold samples are zero. Require history for every procedural
   // guard (even a bit can start high) and for four-state SVA operands.
   const auto &input = *args[0];
@@ -387,11 +403,9 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   if(!samples.active || (input.type->isFourState() && !cold && !rose))
   {
     const auto frame = samples.frames.find(&call);
-    const auto depth =
-      args.size() == 2 ? integer_constant(*args[1]) : std::optional<int64_t>{1};
     if(
       (!past && (!samples.active || name != "$stable")) ||
-      frame == samples.frames.end() || !depth || *depth > frame->second)
+      frame == samples.frames.end() || *depth > frame->second)
     {
       // No declaration default exists for a sampled monitor expression.
       // Keep the old guard for procedural history and direct signal reads.
@@ -434,15 +448,12 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   if(args.size() == 2)
   {
     const auto &count = *args[1];
-    const auto ticks = integer_constant(count);
-    if(!ticks || *ticks <= 0 || *ticks > INT32_MAX)
-      ctx.gap(at, "invalid sample depth");
     auto n = expression(count);
     if(!n.is_constant())
     {
       if(n.type().id() != ID_signedbv && n.type().id() != ID_unsignedbv)
         ctx.gap(at, "sample depth type");
-      n = from_integer(*ticks, n.type());
+      n = from_integer(*depth, n.type());
     }
     result.arguments().push_back(std::move(n));
   }
@@ -847,7 +858,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
             type));
         else if(type.id() == ID_bool && original.type->getBitWidth() > 1)
           entries.push_back(
-            extractbit_exprt{integral_operand(expression(original)), 0});
+            assignment_bit(integral_operand(expression(original)), type));
         else
           entries.push_back(assignment_value(original, type));
       }
@@ -1519,9 +1530,8 @@ exprt expr_lowerert::assignment_value(
     if(
       conversion && conversion->isImplicit() &&
       conversion->operand().type->getBitWidth() > 1)
-      return extractbit_exprt{
-        integral_operand(expression(conversion->operand())),
-        from_integer(0, integer_typet{})};
+      return assignment_bit(
+        integral_operand(expression(conversion->operand())), target);
   }
   auto rhs = expression(source);
   // A direct assignment sizes the original four-state literal once.

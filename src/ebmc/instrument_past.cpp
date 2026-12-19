@@ -100,6 +100,12 @@ void complete_past_set(past_sett &past_set)
     if(!ticks_int_opt.has_value())
       throw ebmc_errort() << "$past with non-constant number of ticks";
 
+    // A frontend retry can bypass the slang depth check. Bound the
+    // expansion here too, before allocating a register for every tick.
+    if(*ticks_int_opt > 4096)
+      throw ebmc_errort{}.with_exit_code(2)
+        << "$past depth exceeds 4096 cycles";
+
     for(mp_integer i = 1; i < *ticks_int_opt; ++i)
     {
       auto new_past_expr = past_expr;
