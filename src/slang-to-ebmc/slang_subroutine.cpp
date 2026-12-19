@@ -81,7 +81,7 @@ irep_idt loweringt::local_lifetime(const VariableSymbol &var)
   return {};
 }
 
-bool loweringt::index_calls(const SubroutineSymbol &sub)
+bool design_indext::index_calls(const SubroutineSymbol &sub)
 {
   // An edge back to a subroutine still being visited closes a cycle.
   const auto [it, first] = reaches_recursion.emplace(&sub, true);
@@ -152,7 +152,9 @@ void loweringt::check_subroutine_exit(SourceLocation at) const
 
 // Register signatures before lowering any body, including mutually visible
 // functions. Each instance has its own slang symbols and native prefix.
-void loweringt::declare_subroutine(const SubroutineSymbol &sub)
+void loweringt::declare_subroutine(
+  const SubroutineSymbol &sub,
+  design_indext &builder)
 {
   const auto *syntax = sub.getSyntax();
   const auto *decl =
@@ -163,7 +165,7 @@ void loweringt::declare_subroutine(const SubroutineSymbol &sub)
   const bool task = sub.subroutineKind == SubroutineKind::Task;
   if(task && proto.lifetime)
     gap(sub.location, "explicit task lifetime");
-  if(index_calls(sub))
+  if(builder.index_calls(sub))
     check_recursion(sub);
 
   typet result{ID_verilog_void};
@@ -400,9 +402,9 @@ loweringt::call(const CallExpression &expr, bool as_statement) const
   }
   // The native statement-call path has no return slot for an explicit
   // return expression. Assignment to the function name remains valid.
-  if(as_statement && value_returns.count(sub))
+  if(as_statement && design.value_returns.count(sub))
     gap(at, "discarded function return expression");
-  if(!current.subroutine && reaches_recursion.at(sub))
+  if(!current.subroutine && design.reaches_recursion.at(sub))
   {
     // Native expands calls in RTL. Admit recursion only when slang can
     // establish a finite result at this entry, retaining the original call.

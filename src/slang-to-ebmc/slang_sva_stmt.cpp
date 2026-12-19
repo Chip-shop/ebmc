@@ -49,8 +49,8 @@ void loweringt::unsupported_property(
 
 bool loweringt::reset_domain(const Symbol *clock) const
 {
-  const auto it = process_clocks.find(current.module);
-  if(it == process_clocks.end())
+  const auto it = design.process_clocks.find(current.module);
+  if(it == design.process_clocks.end())
     return false;
   const auto &d = it->second;
   return d.reset_clock && d.reset_only &&
@@ -144,18 +144,19 @@ module_assertion(const ProceduralBlockSymbol &p)
 
 bool loweringt::shared_clock(const Symbol *clock) const
 {
-  auto source = input_origins.find(clock);
-  if(source == input_origins.end())
+  auto source = design.input_origins.find(clock);
+  if(source == design.input_origins.end())
     return false;
   const auto matches = [&](const Symbol *signal)
   {
-    auto edge = input_origins.find(signal);
-    return edge != input_origins.end() && edge->second == source->second;
+    auto edge = design.input_origins.find(signal);
+    return edge != design.input_origins.end() && edge->second == source->second;
   };
-  for(const auto &[module, domain] : process_clocks)
+  for(const auto &[module, domain] : design.process_clocks)
     if(domain.mixed || !matches(domain.signal))
       return false;
-  return std::all_of(assertion_clocks.begin(), assertion_clocks.end(), matches);
+  return std::all_of(
+    design.assertion_clocks.begin(), design.assertion_clocks.end(), matches);
 }
 
 exprt loweringt::disable_condition(const Expression &e, bool bound_input) const
@@ -170,7 +171,7 @@ exprt loweringt::disable_condition(const Expression &e, bool bound_input) const
       auto it = identifiers.find(&ref.symbol);
       if(
         (!current.top && !bound_input) ||
-        (bound_input && !input_origins.count(&ref.symbol)) ||
+        (bound_input && !design.input_origins.count(&ref.symbol)) ||
         it == identifiers.end() || !symbols.lookup_ref(it->second).is_input ||
         symbols.lookup_ref(it->second).is_output)
         gap(ref.sourceRange.start(), "state-dependent disable iff");
@@ -525,8 +526,8 @@ exprt loweringt::assertion_expr(
       }
 
       const auto &range = element.delay;
-      auto it = delays.find(start);
-      if(!range.max || *range.max < range.min || it == delays.end())
+      auto it = design.delays.find(start);
+      if(!range.max || *range.max < range.min || it == design.delays.end())
         gap(start, "unbounded or invalid sequence delay");
       const auto &written = *it->second;
       if(written.delayVal)
@@ -657,7 +658,7 @@ exprt loweringt::property_condition(
                            !fallback && state_predicate(body) &&
                            shared_clock(clock);
   if(
-    !flat_scope && !process_clocks.empty() && (disable || fallback) &&
+    !flat_scope && !design.process_clocks.empty() && (disable || fallback) &&
     !bound_input)
     gap(at, "disable iff across instance clocks");
 
@@ -690,7 +691,7 @@ exprt loweringt::property_condition(
     const auto event = [&](const TimingControl &t)
     {
       const auto *s = process_edge(t);
-      ok &= s && assertion_clocks.count(s) != 0;
+      ok &= s && design.assertion_clocks.count(s) != 0;
     };
     auto check = makeVisitor(
       [&](auto &v, const ClockingAssertionExpr &c)
@@ -710,8 +711,9 @@ exprt loweringt::property_condition(
       },
       // Four-state symbols are admitted only for undriven top-level input
       // ports; child ports, variables, outputs, inouts and nets stay vetoed.
-      [&](auto &, const NamedValueExpression &e)
-      { ok &= !e.type->isFourState() || top_inputs.count(&e.symbol) != 0; },
+      [&](auto &, const NamedValueExpression &e) {
+        ok &= !e.type->isFourState() || design.top_inputs.count(&e.symbol) != 0;
+      },
       // Hierarchical and other symbol references stay on the old rules.
       [&](auto &, const HierarchicalValueExpression &) { ok = false; },
       [&](auto &, const ArbitrarySymbolExpression &) { ok = false; },
@@ -938,7 +940,8 @@ exprt loweringt::property_condition(
           gap(at, "non-Boolean invariant");
       }
       if(
-        clock ? !shared_clock(clock) : (!flat_scope || !process_clocks.empty()))
+        clock ? !shared_clock(clock)
+              : (!flat_scope || !design.process_clocks.empty()))
         gap(at, "unverified invariant clock");
     }
     check_domain = true;
@@ -1019,7 +1022,7 @@ exprt loweringt::property_condition(
     gap(at, hazard.reason);
   if(check_domain)
   {
-    auto domain = process_clocks.find(current.module);
+    auto domain = design.process_clocks.find(current.module);
     // A flat design whose only extra edges are recognized asynchronous
     // resets: a same-tick check on the clock sees the per-transition model
     // native builds for the same processes.
@@ -1042,14 +1045,14 @@ exprt loweringt::property_condition(
         { reset_exempt = false; },
         [&](auto &, const CallExpression &) { reset_exempt = false; }));
     if(
-      domain != process_clocks.end() && !reset_exempt &&
+      domain != design.process_clocks.end() && !reset_exempt &&
       (domain->second.mixed || (clock && domain->second.signal != clock)))
       gap(at, "conflicting sampling event");
   }
   current.sampling = clock != nullptr;
   const bool no_mixed = std::none_of(
-    process_clocks.begin(),
-    process_clocks.end(),
+    design.process_clocks.begin(),
+    design.process_clocks.end(),
     [](const auto &entry) { return entry.second.mixed; });
   current.shared_sampling =
     current.sampling && (flat_scope || (shared_clock(clock) && no_mixed));

@@ -17,6 +17,7 @@ set(CBMC "${EBMC_SRC}/../lib/cbmc/src")
 add_library(slang-ebmc STATIC
   slang_driver.cpp
   slang_inject.cpp
+  slang_index.cpp
   slang_types.cpp
   slang_expr.cpp
   slang_stmt.cpp

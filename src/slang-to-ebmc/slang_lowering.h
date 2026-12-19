@@ -13,8 +13,8 @@
 #include <verilog/verilog_types.h>
 
 #include "slang_frontend.h"
+#include "slang_index.h"
 
-#include <filesystem>
 #include <map>
 #include <optional>
 #include <set>
@@ -132,29 +132,9 @@ class loweringt
   const bool strict;
   slang_scopest *scopes = nullptr;
   const Scope *flat_scope = nullptr;
-  struct clock_domaint
-  {
-    const Symbol *signal = nullptr;
-    bool mixed = false;
-    // Recognized async-reset processes: their clock, the clock of the plain
-    // posedge processes, and whether every edge-triggered process is one of
-    // the two. mixed stays set for an async-reset process.
-    const Symbol *reset_clock = nullptr, *plain = nullptr;
-    bool reset_only = true;
-  };
-  std::map<irep_idt, clock_domaint> process_clocks;
-  std::map<const Symbol *, const Symbol *> input_origins;
-  std::set<const Symbol *> top_inputs;
-  std::set<const Symbol *> assertion_clocks;
-  std::map<std::filesystem::path, std::string> input_paths;
+  const design_indext &design;
   const irep_idt root = verilog_module_symbol(verilog_root_module_name());
   std::map<const Symbol *, irep_idt> identifiers;
-  std::map<irep_idt, irept> declaration_attributes;
-  std::map<SourceLocation, const syntax::DelayedSequenceElementSyntax *> delays;
-  std::map<const syntax::SyntaxNode *, irep_idt> block_ids;
-  std::set<const syntax::SyntaxNode *> redeclarations;
-  std::map<const SubroutineSymbol *, bool> reaches_recursion;
-  std::set<const SubroutineSymbol *> value_returns;
   symbol_tablet symbols;
 
   struct module_contextt
@@ -200,32 +180,13 @@ class loweringt
   // so nothing lowered there widens the design.
   std::size_t property_depth = 0;
   std::map<const Symbol *, lowering_gapt> invalid_declarations;
-  // Enumerators by scope prefix and declarator, so a written initializer
-  // takes slang's evaluated value for this elaboration: one declaration is
-  // shared by every parameterization and generate iteration.
-  std::map<
-    std::pair<std::string, const syntax::SyntaxNode *>,
-    const EnumValueSymbol *>
-    enumerators;
-  // Elaborated enum types by scope prefix and syntax, so a 1-D packed base
-  // range whose written bounds cannot be expressed takes slang's evaluated
-  // range for this elaboration.
-  std::map<
-    std::pair<std::string, const syntax::EnumTypeSyntax *>,
-    const EnumType *>
-    enum_bases;
-  std::map<const Symbol *, const AssertionInstanceExpression *> local_examples;
   void assertion_declarations(
     const Symbol &,
     const syntax::SyntaxList<syntax::LocalVariableDeclarationSyntax> &,
     verilog_sequence_property_declaration_baset &);
   exprt match_items(exprt, std::span<const Expression *const>, SourceLocation)
     const;
-  void index_assertion_locals(const InstanceSymbol &);
-  // `#0 x = v;` statements of initial blocks that lower as the assignment.
-  std::set<const Statement *> zero_delay;
-  void index_zero_delay(const InstanceSymbol &);
-  void index_top_inputs(const InstanceSymbol &);
+  void index_assertion_locals(const InstanceSymbol &, design_indext &);
   void named_declaration(const Symbol &symbol);
   exprt declaration_body(const syntax::SyntaxNode &node) const;
   exprt named_call(
@@ -246,10 +207,10 @@ class loweringt
   symbolt named_symbol(irep_idt base, const typet &t, SourceLocation at) const;
   void add(symbolt symbol);
   void check_attributes(const Symbol &s) const;
-  void mark_any(const ValueSymbol &, symbolt &);
-  void declare_enum(const EnumType &);
+  void mark_any(const ValueSymbol &, symbolt &, design_indext &);
+  void declare_enum(const EnumType &, design_indext &);
   void declare_typedef(const TypeAliasType &);
-  void declare_unit_types(const InstanceSymbol &top);
+  void declare_unit_types(const InstanceSymbol &top, design_indext &);
 
   std::optional<int64_t>
   integer_constant(const Expression &e, bool conditional = false) const;
@@ -269,10 +230,17 @@ class loweringt
   exprt assignment_value(const Expression &source, const typet &target) const;
   exprt assertion_value(const Expression &source, const typet &target) const;
 
+  struct declaration_passt
+  {
+    design_indext &builder;
+    module_typet &type;
+    std::vector<const InstanceSymbol *> children;
+  };
+
   bool plain_nonansi_output(std::string_view name) const;
-  void declare(const ValueSymbol &s, const PortSymbol *port, module_typet &mt);
-  void declare_subroutine(const SubroutineSymbol &sub);
-  bool index_calls(const SubroutineSymbol &sub);
+  void
+  declare(const ValueSymbol &s, const PortSymbol *port, declaration_passt &);
+  void declare_subroutine(const SubroutineSymbol &sub, design_indext &);
   void check_recursion(const SubroutineSymbol &sub) const;
   void check_subroutine_exit(SourceLocation at) const;
   static irep_idt local_lifetime(const VariableSymbol &var);
@@ -301,7 +269,7 @@ class loweringt
   assertion(const Statement &, const std::string &label, bool module_level);
   void assertion_item(const Statement &body, SourceLocation at);
 
-  void index_blocks();
+  void index_blocks(design_indext &);
   verilog_statementt assignment(const Expression &e);
   verilog_statementt local_variable(const VariableSymbol &var, bool loop);
   verilog_statementt for_loop(const ForLoopStatement &loop);
@@ -354,12 +322,6 @@ class loweringt
 
   using modulet = std::pair<const InstanceSymbol *, module_typet>;
 
-  struct declaration_passt
-  {
-    module_typet &type;
-    std::vector<const InstanceSymbol *> children;
-  };
-
   void check_generate_loop(const GenerateBlockArraySymbol &loop) const;
   void members(const Scope &scope, declaration_passt *declarations);
   void generate_block(
@@ -368,7 +330,8 @@ class loweringt
     declaration_passt *declarations);
   void declare_modules(
     const InstanceSymbol &instance,
-    std::vector<modulet> &modules);
+    std::vector<modulet> &modules,
+    design_indext &);
   void instance_parameters(
     const syntax::HierarchyInstantiationSyntax &syntax,
     const InstanceSymbol &instance,
@@ -381,19 +344,31 @@ class loweringt
     std::map<const syntax::SyntaxNode *, std::size_t> &groups);
   void lower_module(const InstanceSymbol &instance, module_typet mt);
 
-public:
-  // Also the default clock injection (--slang-default-clock).
+  std::vector<modulet> build_index(
+    design_indext &,
+    const InstanceSymbol &top,
+    const std::vector<std::string> &files);
+  symbol_tablet lower_modules(std::vector<modulet> &modules);
+
   void widen(SourceLocation at, std::string what) const;
+  void snapshot(const InstanceSymbol &);
+
+public:
   loweringt(
     const driver::Driver &driver,
     const Compilation &c,
     message_handlert &m,
-    bool strict);
-  symbol_tablet run(
+    bool strict,
+    const design_indext &);
+  static symbol_tablet run(
+    const driver::Driver &driver,
+    const Compilation &,
+    message_handlert &,
+    bool strict,
+    bool inject,
     const InstanceSymbol &top,
     const std::vector<std::string> &files,
     slang_scopest * = nullptr);
-  void snapshot(const InstanceSymbol &);
   std::vector<verilog_assert_assume_cover_module_itemt> inject(
     const InstanceSymbol &,
     const irep_idt &,
