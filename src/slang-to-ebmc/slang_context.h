@@ -215,6 +215,13 @@ struct procedure_statet
   const SubroutineSymbol *subroutine = nullptr;
   std::set<const Symbol *> unwritten_locals;
   std::map<const Symbol *, exprt> iterators;
+  struct named_blockt
+  {
+    irep_idt name;
+    bool disabled = false;
+    std::set<const Symbol *> unwritten;
+  };
+  std::map<const Symbol *, named_blockt> named_blocks;
   unsigned loop_depth = 0;
   struct gated_writest *gated_writes = nullptr;
   bool unevaluated_branch = false;

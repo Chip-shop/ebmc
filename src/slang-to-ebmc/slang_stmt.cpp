@@ -416,6 +416,10 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
     auto name = result.get(syntax->blockName ? ID_base_name : ID_block_id);
     names.prefix += id2string(name) + ".";
     names.lexical_prefix += id2string(name) + ".";
+    // Slang binds both "begin : name" and "name: begin" to block symbols.
+    const bool named = b->blockSymbol && !b->blockSymbol->name.empty();
+    if(named)
+      procedure.named_blocks[b->blockSymbol].name = names.prefix;
     if(const auto *list = b->body.as_if<StatementList>())
     {
       for(const auto *stmt : list->list)
@@ -427,6 +431,24 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
     names.prefix.resize(prefix);
     names.lexical_prefix.resize(lexical);
     result.add_source_location() = location(ctx.sources, at);
+    if(named)
+    {
+      auto block = procedure.named_blocks.extract(b->blockSymbol);
+      if(block.mapped().disabled)
+      {
+        // A targeted block is a single pass with its own exit. Ordinary
+        // break and continue still target the enclosing source loop.
+        procedure.unwritten_locals.merge(block.mapped().unwritten);
+        verilog_fort wrapper;
+        wrapper.set(ID_named_block, block.mapped().name);
+        wrapper.set(ID_dowhile, true);
+        wrapper.condition() = false_exprt{};
+        wrapper.inc_statement().id(ID_skip);
+        wrapper.body() = std::move(result);
+        wrapper.add_source_location() = location(ctx.sources, at);
+        return wrapper;
+      }
+    }
     return result;
   }
   if(const auto *loop = s.as_if<ForLoopStatement>())
@@ -614,6 +636,20 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
       procedure.unwritten_locals.erase(slot);
     }
     check_subroutine_exit(at);
+  }
+  else if(const auto *disable = s.as_if<DisableStatement>())
+  {
+    const auto *target = disable->target.getSymbolReference();
+    auto it = procedure.named_blocks.find(target);
+    if(it == procedure.named_blocks.end())
+      ctx.gap(at, "disable outside an enclosing named block");
+    ctx.recovery.widen(at, "statement Disable");
+    auto &block = it->second;
+    block.disabled = true;
+    block.unwritten.insert(
+      procedure.unwritten_locals.begin(), procedure.unwritten_locals.end());
+    result.id(ID_break);
+    result.set(ID_named_block, block.name);
   }
   else if(s.kind == StatementKind::Break)
     result.id(ID_break);
