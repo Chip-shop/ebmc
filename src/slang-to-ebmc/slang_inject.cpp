@@ -1,6 +1,7 @@
 #include <slang/analysis/AnalysisManager.h>
 #include <slang/diagnostics/TextDiagnosticClient.h>
 #include <slang/syntax/AllSyntax.h>
+#include <slang/syntax/SyntaxFacts.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <verilog/verilog_rtl.h>
 #include <verilog/verilog_transition_relation.h>
@@ -23,67 +24,61 @@ struct itemt
 {
   std::set<std::string> names;
   std::string label, clock;
-  bool temporal = false, disable = false, cover = false, call = false;
+  bool disable = false, call = false;
 
-  void visit(const SyntaxNode &node)
+  // The proxy needs declarations before slang can bind the item. Collect
+  // only unqualified frozen names, including names in select bounds. A
+  // scoped or escaped name cannot be replayed as a plain proxy declaration.
+  void collect(const SyntaxNode &node)
   {
     using K = SyntaxKind;
-    if(node.kind == K::IdentifierName)
+    if(node.kind == K::SystemName)
     {
-      auto token = node.getFirstToken();
-      if(token.kind != parsing::TokenKind::Identifier)
-        refuse("expected a simple signal name");
-      names.emplace(token.valueText());
-    }
-    else if(
-      node.kind == K::ImplicationPropertyExpr ||
-      node.kind == K::UnaryPropertyExpr ||
-      node.kind == K::UnarySelectPropertyExpr)
-      temporal = true;
-    else if(node.kind == K::SystemName)
-    {
-      if(node.getFirstToken().rawText() != "$onehot0")
+      // Do not bind potentially stateful system calls in a frozen design.
+      // The shared lowerer decides support for each read-only call.
+      if(
+        system_function(node.getFirstToken().rawText()) ==
+        system_functiont::unknown)
         refuse("system call in injected property");
       call = true;
     }
-    else if(auto *expr = node.as_if<ExpressionSyntax>())
-    {
-      static const std::set<K> allowed{
-        K::IntegerLiteralExpression,
-        K::IntegerVectorExpression,
-        K::ParenthesizedExpression,
-        K::UnaryLogicalNotExpression,
-        K::LogicalAndExpression,
-        K::LogicalOrExpression,
-        K::EqualityExpression,
-        K::InequalityExpression,
-        K::LessThanExpression,
-        K::GreaterThanExpression,
-        K::LessThanEqualExpression,
-        K::GreaterThanEqualExpression,
-        K::ConcatenationExpression,
-        K::InvocationExpression};
-      if(!allowed.count(expr->kind))
-        refuse(
-          "unsupported injected expression " +
-          std::string(toString(node.kind)));
-    }
     else if(
-      (node.as_if<PropertyExprSyntax>() && node.kind != K::SimplePropertyExpr &&
-       node.kind != K::ParenthesizedPropertyExpr) ||
-      (node.as_if<SequenceExprSyntax>() && node.kind != K::SimpleSequenceExpr &&
-       node.kind != K::ParenthesizedSequenceExpr) ||
-      node.kind == K::SequenceMatchList || node.kind == K::SequenceRepetition ||
+      node.kind == K::IdentifierName || node.kind == K::IdentifierSelectName)
+    {
+      const auto token = node.getFirstToken();
+      if(
+        token.kind != parsing::TokenKind::Identifier ||
+        token.rawText() != token.valueText())
+        refuse("expected a simple signal name");
+      names.emplace(token.valueText());
+    }
+    // No other scope or write target exists in the proxy. Reject writes
+    // before binding to retain the injection diagnostic even in dead arms.
+    else if(
+      node.as_if<NameSyntax>() ||
+      SyntaxFacts::isAssignmentOperator(node.kind) ||
+      ((node.as_if<PrefixUnaryExpressionSyntax>() ||
+        node.as_if<PostfixUnaryExpressionSyntax>()) &&
+       OpInfo::isLValue(OpInfo::getUnary(node.kind))))
+      refuse(
+        "unsupported injected expression " + std::string(toString(node.kind)));
+    // No nested event may change the checked clock. Attributes and match
+    // actions could affect the design, which injection cannot modify.
+    if(
+      node.kind == K::ClockingSequenceExpr ||
+      node.kind == K::ClockingPropertyExpr ||
+      node.as_if<TimingControlSyntax>() || node.kind == K::SequenceMatchList ||
       node.kind == K::AttributeInstance)
       refuse(
         "unsupported injected property " + std::string(toString(node.kind)));
     for(uint32_t i = 0; i < node.getChildCount(); ++i)
       if(const auto *child = node.childNode(i))
-        visit(*child);
+        collect(*child);
   }
 
   explicit itemt(const std::string &text)
   {
+    // Preprocessing cannot be replayed without the original source context.
     if(text.find('`') != std::string::npos)
       refuse("compiler directive or macro in injection");
     SourceManager sources;
@@ -97,11 +92,13 @@ struct itemt
                      : nullptr;
     if(!member || !tree->diagnostics().empty() || !member->attributes.empty())
       refuse("expected a single labeled concurrent property");
+    // A single label identifies the new property. No action block may
+    // execute in the frozen design, even if lowering rejects the property.
     const auto &stmt = *member->statement;
-    cover = stmt.kind == SyntaxKind::CoverPropertyStatement;
     if(
       !stmt.label ||
-      (!cover && stmt.kind != SyntaxKind::AssertPropertyStatement &&
+      (stmt.kind != SyntaxKind::CoverPropertyStatement &&
+       stmt.kind != SyntaxKind::AssertPropertyStatement &&
        stmt.kind != SyntaxKind::AssumePropertyStatement) ||
       !stmt.attributes.empty() || stmt.action->elseClause ||
       !stmt.action->statement ||
@@ -110,6 +107,8 @@ struct itemt
     label = stmt.label->name.valueText();
     const auto &spec = *stmt.propertySpec;
     disable = spec.disable != nullptr;
+    // Require an explicit, unqualified posedge before comparing it to
+    // each instance's recorded clock. The proxy has no default clock.
     auto *timing = spec.clocking
                      ? spec.clocking->as_if<EventControlWithExpressionSyntax>()
                      : nullptr;
@@ -122,12 +121,41 @@ struct itemt
       edge->expr->kind != SyntaxKind::IdentifierName)
       refuse("expected a single posedge signal");
     clock = edge->expr->getFirstToken().valueText();
-    visit(*edge->expr);
+    collect(*edge->expr);
     if(spec.disable)
-      visit(*spec.disable);
-    visit(*spec.expr);
+      collect(*spec.disable);
+    collect(*spec.expr);
   }
 };
+
+// The proxy has no module default. Appended RTL restores it from the frozen
+// module, which is sound only for a flat, call-free state predicate. Check
+// the bound shape before property-local recovery can skip an unsafe item.
+void check_proxy(const InstanceSymbol &proxy, const slang_scopet &scope)
+{
+  for(const auto &p : proxy.body.membersOfType<ProceduralBlockSymbol>())
+  {
+    const auto *a = module_assertion(p);
+    const auto *clock =
+      a ? a->propertySpec.as_if<ClockingAssertionExpr>() : nullptr;
+    if(!clock)
+      refuse("expected a single posedge signal");
+    const auto *disable = clock->expr.as_if<DisableIffAssertionExpr>();
+    const auto &body = disable ? disable->expr : clock->expr;
+    if(
+      scope.disabled && (a->assertionKind == AssertionKind::CoverProperty ||
+                         !state_predicate(body)))
+      refuse("unsupported inherited disable iff");
+    // Reject writes, including output arguments, before local recovery.
+    auto effects = makeVisitor(
+      [&](auto &, const Expression &e)
+      {
+        if(has_effect(e, false))
+          refuse("side effect in injected property");
+      });
+    clock->expr.visit(effects);
+  }
+}
 } // namespace
 
 // Capture the declared types before storage lowering erases the distinction
@@ -173,12 +201,16 @@ void loweringt::snapshot(const InstanceSymbol &instance)
 
 std::vector<verilog_assert_assume_cover_module_itemt> loweringt::inject(
   const InstanceSymbol &proxy,
+  design_indext &builder,
   const irep_idt &instance,
   const irep_idt &module,
   bool flat,
   symbol_tablet &table,
   std::vector<irep_idt> &ids)
 {
+  // Populate the same written delay bounds used by assertion_expr. The
+  // proxy has no RTL processes, ports or named assertion declarations.
+  index_blocks(builder);
   select_module(proxy);
   current.names.module = module;
   current.names.prefix = id2string(instance) + ".";
@@ -226,6 +258,8 @@ try
   std::vector<itemt> parsed;
   for(const auto &item : items)
     parsed.emplace_back(item.text);
+  // Only SV2023 opens that retained a slang snapshot have the declarations
+  // and clock facts needed to bind against the frozen design.
   if(design.transition_standard != verilog_standardt::SV2023)
     refuse("property injection requires SystemVerilog");
   if(scopes.empty())
@@ -237,7 +271,11 @@ try
   for(size_t i = 0; i < order.instances.size(); ++i)
   {
     const auto &[instance, module] = order.instances[i];
-    const auto &scope = scopes.at(module);
+    const auto snapshot = scopes.find(module);
+    if(snapshot == scopes.end())
+      refuse("missing frozen instance scope");
+    const auto &scope = snapshot->second;
+    std::string_view clock = scope.clock;
     std::set<std::string> names;
     std::string text;
     for(size_t j = 0; j < items.size(); ++j)
@@ -246,13 +284,19 @@ try
         continue;
       found[j] = true;
       const auto &item = parsed[j];
+      // Labels must be fresh even against members without an RTL symbol.
+      // Reject mixed domains and cross-instance disables before lowering.
       if(scope.declarations.count(item.label))
         refuse("injected property label already declared: " + item.label);
-      if(scope.mixed || (!scope.clock.empty() && item.clock != scope.clock))
+      if(clock.empty())
+        clock = item.clock;
+      if(scope.mixed || item.clock != clock)
         refuse("conflicting injection clock");
+      // An invalid default needs an explicit override. Even an override
+      // cannot mix a frozen default with calls or distinct instance clocks.
       if(
         (scope.invalid_default && !item.disable) ||
-        (scope.disabled && (!flat || item.temporal || item.cover || item.call)))
+        (scope.disabled && (!flat || item.call)))
         refuse("unsupported inherited disable iff");
       if(!flat && item.disable)
         refuse("disable iff across instance clocks");
@@ -304,10 +348,13 @@ try
     if(tops.size() != 1)
       refuse("cannot bind injected properties");
     std::vector<irep_idt> ids;
-    const design_indext index;
+    check_proxy(*tops.front(), scope);
+    design_indext index;
     const auto checked =
       loweringt{driver, *compilation, handler, strict, index}.inject(
-        *tops.front(), instance, module, flat, table, ids);
+        *tops.front(), index, instance, module, flat, table, ids);
+    // Appending may neither introduce auxiliary wires nor allocate fresh
+    // nondeterministic choices in the existing transition relation.
     const auto root = verilog_root_module_identifier();
     auto rtl = verilog_rtl_appended_properties(
       table,

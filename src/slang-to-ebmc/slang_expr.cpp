@@ -236,16 +236,29 @@ exprt expr_lowerert::aggregate_conversion(
   return typecast_exprt::conditional_cast(integral_operand(value), target);
 }
 
+system_functiont system_function(std::string_view name)
+{
+  if(name == "$signed" || name == "$unsigned")
+    return system_functiont::signedness_cast;
+  if(
+    name == "$past" || name == "$rose" || name == "$fell" ||
+    name == "$stable" || name == "$changed")
+    return system_functiont::sampled;
+  if(
+    name == "$isunknown" || name == "$countbits" || name == "$countones" ||
+    name == "$onehot" || name == "$onehot0")
+    return system_functiont::x_observing;
+  if(name == "$clog2" || name == "$bits")
+    return system_functiont::constant_query;
+  return system_functiont::unknown;
+}
+
 verilog_function_callt
 expr_lowerert::sampled_call(const CallExpression &call) const
 {
   const auto at = call.sourceRange.start();
   const auto name = call.getSubroutineName();
   const bool past = name == "$past";
-  if(
-    !past && name != "$rose" && name != "$fell" && name != "$changed" &&
-    name != "$stable")
-    ctx.gap(at, "system or method call");
   // Separate instance bodies require a verified shared sampling clock.
   if(!samples.shared)
     ctx.gap(at, "sampled history across instances");
@@ -300,13 +313,71 @@ expr_lowerert::sampled_call(const CallExpression &call) const
   return result;
 }
 
+// Operator identity is shared by written templates and typed expressions.
+// Operand conversion and the admissible subset belong to each caller.
+irep_idt expr_lowerert::unary_id(UnaryOperator op)
+{
+  using U = UnaryOperator;
+  static const std::map<U, irep_idt> ids = {
+    {U::Preincrement, ID_preincrement},
+    {U::Predecrement, ID_predecrement},
+    {U::Postincrement, ID_postincrement},
+    {U::Postdecrement, ID_postdecrement},
+    {U::Plus, ID_unary_plus},
+    {U::LogicalNot, ID_not},
+    {U::Minus, ID_unary_minus},
+    {U::BitwiseNot, ID_bitnot},
+    {U::BitwiseAnd, ID_reduction_and},
+    {U::BitwiseOr, ID_reduction_or},
+    {U::BitwiseXor, ID_reduction_xor},
+    {U::BitwiseNand, ID_reduction_nand},
+    {U::BitwiseNor, ID_reduction_nor},
+    {U::BitwiseXnor, ID_reduction_xnor}};
+  const auto it = ids.find(op);
+  return it == ids.end() ? ID_nil : it->second;
+}
+
+irep_idt expr_lowerert::binary_id(BinaryOperator op)
+{
+  using B = BinaryOperator;
+  static const std::map<B, irep_idt> ids = {
+    {B::Add, ID_plus},
+    {B::Subtract, ID_minus},
+    {B::Multiply, ID_mult},
+    {B::Divide, ID_div},
+    {B::Mod, ID_mod},
+    {B::BinaryAnd, ID_bitand},
+    {B::BinaryOr, ID_bitor},
+    {B::BinaryXor, ID_bitxor},
+    {B::BinaryXnor, ID_bitxnor},
+    {B::Equality, ID_equal},
+    {B::Inequality, ID_notequal},
+    {B::CaseEquality, ID_verilog_case_equality},
+    {B::CaseInequality, ID_verilog_case_inequality},
+    {B::LessThan, ID_lt},
+    {B::LessThanEqual, ID_le},
+    {B::GreaterThan, ID_gt},
+    {B::GreaterThanEqual, ID_ge},
+    {B::LogicalAnd, ID_and},
+    {B::LogicalOr, ID_or},
+    {B::LogicalImplication, ID_verilog_implies},
+    {B::LogicalShiftLeft, ID_shl},
+    {B::ArithmeticShiftLeft, ID_shl},
+    {B::LogicalShiftRight, ID_lshr},
+    {B::ArithmeticShiftRight, ID_ashr}};
+  const auto it = ids.find(op);
+  return it == ids.end() ? ID_nil : it->second;
+}
+
 exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
 {
   const auto at = e.sourceRange.start();
   if(const auto *invocation = e.as_if<CallExpression>())
   {
-    const auto name = invocation->getSubroutineName();
-    if(invocation->isSystemCall() && (name == "$signed" || name == "$unsigned"))
+    const auto function = invocation->isSystemCall()
+                            ? system_function(invocation->getSubroutineName())
+                            : system_functiont::unknown;
+    if(function == system_functiont::signedness_cast)
     {
       // A same-width signedness cast (1800-2017 11.7). Native rejects a
       // four-state operand.
@@ -324,7 +395,11 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       return typecast_exprt::conditional_cast(value, t);
     }
     if(samples.active && invocation->isSystemCall())
+    {
+      if(function != system_functiont::sampled)
+        ctx.gap(at, "system or method call");
       return sampled_call(*invocation);
+    }
     return call(*invocation, false);
   }
   if(e.kind == ExpressionKind::LValueReference && current.compound_lhs)
@@ -448,15 +523,6 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   if(const auto *u = e.as_if<UnaryExpression>())
   {
     using U = UnaryOperator;
-    static const std::map<U, irep_idt> ids = {
-      {U::Minus, ID_unary_minus},
-      {U::BitwiseNot, ID_bitnot},
-      {U::BitwiseAnd, ID_reduction_and},
-      {U::BitwiseOr, ID_reduction_or},
-      {U::BitwiseXor, ID_reduction_xor},
-      {U::BitwiseNand, ID_reduction_nand},
-      {U::BitwiseNor, ID_reduction_nor},
-      {U::BitwiseXnor, ID_reduction_xnor}};
     auto value = expression(u->operand());
     if(is_four_valued(value))
       ctx.gap(at, "four-state unary operator");
@@ -496,39 +562,14 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     }
     if(u->op == U::Minus && t == value.type())
       t = value.type();
-    const auto id = ids.find(u->op);
-    if(id == ids.end())
+    const auto id = unary_id(u->op);
+    if(id == ID_nil || OpInfo::isLValue(u->op))
       ctx.gap(at, "unary operator " + std::string(toString(u->op)));
-    return node(id->second, std::move(t), {std::move(value)});
+    return node(id, std::move(t), {std::move(value)});
   }
   if(const auto *b = e.as_if<BinaryExpression>())
   {
     using B = BinaryOperator;
-    static const std::map<B, irep_idt> ids = {
-      {B::Add, ID_plus},
-      {B::Subtract, ID_minus},
-      {B::Multiply, ID_mult},
-      {B::Divide, ID_div},
-      {B::Mod, ID_mod},
-      {B::BinaryAnd, ID_bitand},
-      {B::BinaryOr, ID_bitor},
-      {B::BinaryXor, ID_bitxor},
-      {B::BinaryXnor, ID_bitxnor},
-      {B::Equality, ID_equal},
-      {B::Inequality, ID_notequal},
-      {B::CaseEquality, ID_verilog_case_equality},
-      {B::CaseInequality, ID_verilog_case_inequality},
-      {B::LessThan, ID_lt},
-      {B::LessThanEqual, ID_le},
-      {B::GreaterThan, ID_gt},
-      {B::GreaterThanEqual, ID_ge},
-      {B::LogicalAnd, ID_and},
-      {B::LogicalOr, ID_or},
-      {B::LogicalImplication, ID_verilog_implies},
-      {B::LogicalShiftLeft, ID_shl},
-      {B::ArithmeticShiftLeft, ID_shl},
-      {B::LogicalShiftRight, ID_lshr},
-      {B::ArithmeticShiftRight, ID_ashr}};
     if(b->op == B::Power)
     {
       // 1800-2017 Table 11-21: the base is context-determined (slang gives it
@@ -556,10 +597,9 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
         std::move(t),
         {std::move(base), from_integer(*exponent, natural_typet{})});
     }
-    const auto found = ids.find(b->op);
-    if(found == ids.end())
+    auto id = binary_id(b->op);
+    if(id == ID_nil)
       ctx.gap(at, "binary operator " + std::string(toString(b->op)));
-    auto id = found->second;
     auto lhs = expression(b->left());
     auto rhs = expression(b->right());
     if(is_four_valued(lhs) || is_four_valued(rhs))

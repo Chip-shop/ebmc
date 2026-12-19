@@ -269,11 +269,7 @@ bool has_effect(const Expression &expr, bool match)
     },
     [&](auto &v, const UnaryExpression &op)
     {
-      using U = UnaryOperator;
-      if(
-        (op.op == U::Preincrement || op.op == U::Postincrement ||
-         op.op == U::Predecrement || op.op == U::Postdecrement) &&
-        (!match || &op != &expr))
+      if(OpInfo::isLValue(op.op) && (!match || &op != &expr))
         effect = true;
       v.visitDefault(op);
     }));
@@ -329,8 +325,48 @@ void sva_lowerert::index_assertion_locals(
   top.visit(visitor);
 }
 
-// The declaration retains the unconverted expression with identifiers
-// resolved in its lexical scope. The typed body is specific to each use.
+// Preserve the template subset. Equality and assignment have native parser
+// IDs. OpInfo::getBinary is only defined for ordinary and compound operators.
+static irep_idt declaration_binary_id(syntax::SyntaxKind kind)
+{
+  using K = syntax::SyntaxKind;
+  switch(kind)
+  {
+  case K::EqualityExpression:
+    return ID_verilog_logical_equality;
+  case K::InequalityExpression:
+    return ID_verilog_logical_inequality;
+  case K::AssignmentExpression:
+    return ID_verilog_blocking_assign;
+  case K::AddAssignmentExpression:
+    return ID_verilog_blocking_assign_plus;
+  case K::SubtractAssignmentExpression:
+    return ID_verilog_blocking_assign_minus;
+  case K::NonblockingAssignmentExpression:
+    return ID_le;
+  case K::LogicalOrExpression:
+  case K::LogicalAndExpression:
+  case K::AddExpression:
+  case K::SubtractExpression:
+  case K::BinaryXorExpression:
+  case K::BinaryOrExpression:
+  case K::BinaryAndExpression:
+  case K::LessThanExpression:
+  case K::GreaterThanExpression:
+  case K::GreaterThanEqualExpression:
+  case K::LessThanEqualExpression:
+    return expr_lowerert::binary_id(OpInfo::getBinary(kind));
+  default:
+    return ID_nil;
+  }
+}
+
+// The declaration stored in the symbol table and module items is an
+// unconverted Verilog template, even when no call survives elaboration.
+// Slang exposes a typed body on each AssertionInstanceExpression. Reusing
+// one here would bake in its conversions, local symbols and evaluated
+// bounds. Keep lexical identifiers, literal spelling and written operators
+// here. named_call replaces the condition with the bound AST at each use.
 exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
 {
   using namespace syntax;
@@ -405,10 +441,11 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
           auto *range =
             sel->selector ? sel->selector->as_if<RangeSelectSyntax>() : nullptr)
         {
-          const auto tok = range->range.rawText();
-          const auto id = tok == ":"    ? ID_verilog_non_indexed_part_select
-                          : tok == "+:" ? ID_verilog_indexed_part_select_plus
-                                        : ID_verilog_indexed_part_select_minus;
+          const auto id = range->kind == K::SimpleRangeSelect
+                            ? ID_verilog_non_indexed_part_select
+                          : range->kind == K::AscendingRangeSelect
+                            ? ID_verilog_indexed_part_select_plus
+                            : ID_verilog_indexed_part_select_minus;
           ref = op(
             id,
             {std::move(*ref),
@@ -424,41 +461,16 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
     n.kind == K::IntegerLiteralExpression ||
     n.kind == K::UnbasedUnsizedLiteralExpression ||
     n.as_if<IntegerVectorExpressionSyntax>())
-  {
-    exprt c{ID_constant};
-    if(const auto *v = n.as_if<IntegerVectorExpressionSyntax>())
-      c.set(
-        ID_value,
-        std::string(v->size.rawText()) + std::string(v->base.rawText()) +
-          std::string(v->value.rawText()));
-    else
-      c.set(ID_value, std::string(n.getFirstToken().rawText()));
-    return c;
-  }
+    return types.written_literal(n.as<ExpressionSyntax>());
   if(auto *s = n.as_if<PrefixUnaryExpressionSyntax>();
      s && s->attributes.empty())
-  {
-    auto tok = s->operatorToken.rawText();
-    auto id = tok == "!"                       ? ID_not
-              : tok == "~"                     ? ID_bitnot
-              : tok == "+"                     ? ID_unary_plus
-              : tok == "-"                     ? ID_unary_minus
-              : tok == "&"                     ? ID_reduction_and
-              : tok == "~&"                    ? ID_reduction_nand
-              : tok == "|"                     ? ID_reduction_or
-              : tok == "~|"                    ? ID_reduction_nor
-              : tok == "^"                     ? ID_reduction_xor
-              : (tok == "~^" || tok == "^~")   ? ID_reduction_xnor
-              : tok == "++"                    ? ID_preincrement
-              : tok == "--"                    ? ID_predecrement
-                                               : ID_nil;
-    if(id != ID_nil)
-      return op(id, {declaration_body(*s->operand)});
-  }
+    return op(
+      exprs.unary_id(OpInfo::getUnary(n.kind)),
+      {declaration_body(*s->operand)});
   if(auto *s = n.as_if<PostfixUnaryExpressionSyntax>();
      s && s->attributes.empty())
     return op(
-      s->operatorToken.rawText() == "++" ? ID_postincrement : ID_postdecrement,
+      exprs.unary_id(OpInfo::getUnary(n.kind)),
       {declaration_body(*s->operand)});
   if(auto *s = n.as_if<ConcatenationExpressionSyntax>())
   {
@@ -467,40 +479,39 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
       parts.push_back(declaration_body(*part));
     return op(ID_concatenation, std::move(parts));
   }
+  // Slang exposes OpInfo for ordinary expressions. For SVA, translate
+  // the parser tokens to the same enums as a bound assertion instance.
+  using T = parsing::TokenKind;
+  using U = UnaryAssertionOperator;
+  const auto unary_id = [](T token, const SelectorSyntax *selector = nullptr)
+  {
+    static const std::map<T, U> unary{
+      {T::NotKeyword, U::Not},
+      {T::NextTimeKeyword, U::NextTime},
+      {T::SNextTimeKeyword, U::SNextTime},
+      {T::AlwaysKeyword, U::Always},
+      {T::SAlwaysKeyword, U::SAlways},
+      {T::EventuallyKeyword, U::Eventually},
+      {T::SEventuallyKeyword, U::SEventually}};
+    const auto it = unary.find(token);
+    return it == unary.end() ? ID_nil : unary_property_id(it->second, selector);
+  };
   if(auto *s = n.as_if<UnaryPropertyExprSyntax>())
   {
-    const auto text = s->op.rawText();
-    const auto id = text == "not"            ? ID_sva_not
-                    : text == "nexttime"     ? ID_sva_nexttime
-                    : text == "s_nexttime"   ? ID_sva_s_nexttime
-                    : text == "always"       ? ID_sva_always
-                    : text == "s_eventually" ? ID_sva_s_eventually
-                                             : ID_nil;
+    const auto id = unary_id(s->op.kind);
     if(id != ID_nil)
       return op(id, {declaration_body(*s->expr)});
   }
   if(auto *s = n.as_if<UnarySelectPropertyExprSyntax>(); s && s->selector)
   {
-    const auto text = s->op.rawText();
-    if(auto *bit = s->selector->as_if<BitSelectSyntax>())
+    const auto id = unary_id(s->op.kind, s->selector);
+    if(id != ID_nil)
     {
-      const auto id = text == "nexttime"     ? ID_sva_indexed_nexttime
-                      : text == "s_nexttime" ? ID_sva_indexed_s_nexttime
-                                             : ID_nil;
-      if(id != ID_nil)
+      if(auto *bit = s->selector->as_if<BitSelectSyntax>())
         return op(
           id, {declaration_body(*bit->expr), declaration_body(*s->expr)});
-    }
-    else if(
-      auto *range = s->selector->as_if<RangeSelectSyntax>();
-      range && range->kind == K::SimpleRangeSelect)
-    {
-      const auto id = text == "always"         ? ID_sva_ranged_always
-                      : text == "s_always"     ? ID_sva_s_always
-                      : text == "eventually"   ? ID_sva_eventually
-                      : text == "s_eventually" ? ID_sva_ranged_s_eventually
-                                               : ID_nil;
-      if(id != ID_nil)
+      if(auto *range = s->selector->as_if<RangeSelectSyntax>();
+         range && range->kind == K::SimpleRangeSelect)
         return op(
           id,
           {declaration_body(*range->left),
@@ -510,47 +521,34 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
   }
   if(auto *s = n.as_if<BinaryExpressionSyntax>(); s && s->attributes.empty())
   {
-    const auto text = s->operatorToken.rawText();
-    const auto id = text == "=="   ? ID_verilog_logical_equality
-                    : text == "!=" ? ID_verilog_logical_inequality
-                    : text == "||" ? ID_or
-                    : text == "&&" ? ID_and
-                    : text == "="  ? ID_verilog_blocking_assign
-                    : text == "+=" ? ID_verilog_blocking_assign_plus
-                    : text == "-=" ? ID_verilog_blocking_assign_minus
-                    : text == "+"  ? ID_plus
-                    : text == "-"  ? ID_minus
-                    : text == "^"  ? ID_bitxor
-                    : text == "|"  ? ID_bitor
-                    : text == "&"  ? ID_bitand
-                    : text == "<"  ? ID_lt
-                    : text == ">"  ? ID_gt
-                    : text == ">=" ? ID_ge
-                    : text == "<=" ? ID_le
-                                   : ID_nil;
+    const auto id = declaration_binary_id(n.kind);
     if(id != ID_nil)
       return op(id, {declaration_body(*s->left), declaration_body(*s->right)});
   }
   if(auto *s = n.as_if<BinaryPropertyExprSyntax>())
   {
-    const auto text = s->op.rawText();
-    const auto id = text == "|->"            ? ID_sva_overlapped_implication
-                    : text == "|=>"          ? ID_sva_non_overlapped_implication
-                    : text == "and"          ? ID_sva_and
-                    : text == "or"           ? ID_sva_or
-                    : text == "implies"      ? ID_sva_implies
-                    : text == "iff"          ? ID_sva_iff
-                    : text == "until"        ? ID_sva_until
-                    : text == "s_until"      ? ID_sva_s_until
-                    : text == "until_with"   ? ID_sva_until_with
-                    : text == "s_until_with" ? ID_sva_s_until_with
-                                             : ID_nil;
+    using B = BinaryAssertionOperator;
+    static const std::map<K, B> binary{
+      {K::AndPropertyExpr, B::And},
+      {K::OrPropertyExpr, B::Or},
+      {K::ImpliesPropertyExpr, B::Implies},
+      {K::IffPropertyExpr, B::Iff},
+      {K::UntilPropertyExpr, B::Until},
+      {K::SUntilPropertyExpr, B::SUntil},
+      {K::UntilWithPropertyExpr, B::UntilWith},
+      {K::SUntilWithPropertyExpr, B::SUntilWith}};
+    const auto it = binary.find(n.kind);
+    const auto id =
+      it != binary.end()               ? binary_property_id(it->second)
+      : s->op.kind == T::OrMinusArrow  ? ID_sva_overlapped_implication
+      : s->op.kind == T::OrEqualsArrow ? ID_sva_non_overlapped_implication
+                                       : ID_nil;
     if(id != ID_nil)
       return op(
         id, {declaration_body(*s->left), declaration_body(*s->right)});
   }
   if(auto *s = n.as_if<BinarySequenceExprSyntax>();
-     s && s->op.rawText() == "or")
+     s && n.kind == K::OrSequenceExpr)
     return op(
       ID_sva_or, {declaration_body(*s->left), declaration_body(*s->right)});
   if(auto *s = n.as_if<DelayedSequenceExprSyntax>())
@@ -756,7 +754,7 @@ exprt sva_lowerert::match_items(
     {
       using U = UnaryOperator;
       const bool inc = u->op == U::Preincrement || u->op == U::Postincrement;
-      if(!inc && u->op != U::Predecrement && u->op != U::Postdecrement)
+      if(!OpInfo::isLValue(u->op))
         ctx.gap(at, "unary match item");
       lhs = exprs.expression(u->operand(), true);
       if(lhs.type().id() != ID_unsignedbv)

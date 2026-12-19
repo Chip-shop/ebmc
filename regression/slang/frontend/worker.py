@@ -48,3 +48,23 @@ for fixed in (True, False):
                              dict(design(([] if fixed else relaxed) + canary), log=str(log)), check)
         assert opened["ok"] and result["exit_code"] == 0
         assert log.read_text().count("using --frontend ebmc") == 1
+
+
+# The frozen design supplies names and the clock. Delays and expressions
+# use the ordinary assertion lowerer. A rejected request leaves no labels.
+def inject(body):
+    item = "probe: assert property (@(posedge clk) " + body + ");"
+    return dict(check, inject=[{"module": "main", "item": item}])
+
+
+opened, scoped, clock, effect, cost, proved, refuted = run(
+    strict, design([], "frontend/main.sv"),
+    inject("main.data"), inject("data |-> @(posedge data) y"),
+    inject("$random"), inject("data |-> ##[1:4097] y"),
+    inject("data |-> ##1 !(y ^ data)"), inject("data |-> ##1 (y ^ data)"))
+assert opened["ok"]
+assert scoped["error"]["kind"] == clock["error"]["kind"] == "bad-request"
+assert "system call in injected property" in effect["error"]["message"]
+assert "temporal nesting deeper than 4096 cycles" in cost["error"]["message"]
+assert proved["properties"][-1]["status"] == "PROVED_WITH_BOUND"
+assert refuted["properties"][-1]["status"] == "REFUTED"

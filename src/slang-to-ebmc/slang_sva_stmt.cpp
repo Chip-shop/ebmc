@@ -918,20 +918,15 @@ exprt sva_lowerert::property_condition(
         // X-observing system functions ($isunknown, $countbits, $countones,
         // etc.) must stay rejected on the multi-module route even if a later
         // change admits non-sampled system calls in expression().
-        const auto name =
-          c.isSystemCall() ? c.getSubroutineName() : std::string_view{};
-        const bool x_observing = name == "$isunknown" || name == "$countbits" ||
-                                 name == "$countones" || name == "$onehot" ||
-                                 name == "$onehot0";
-        if(!c.isSystemCall() || x_observing)
+        const auto function = c.isSystemCall()
+                                ? system_function(c.getSubroutineName())
+                                : system_functiont::unknown;
+        if(!c.isSystemCall() || function == system_functiont::x_observing)
         {
           ok = false;
           return;
         }
-        const bool sampled_fn = name == "$past" || name == "$rose" ||
-                                name == "$fell" || name == "$stable" ||
-                                name == "$changed";
-        if(sampled_fn)
+        if(function == system_functiont::sampled)
         {
           for(const auto *arg : c.arguments())
           {
@@ -946,7 +941,7 @@ exprt sva_lowerert::property_condition(
         // (e.g. $clog2(N) in select bounds, $bits(x) in counts); SV types
         // $clog2 and $bits as four-state integer, so admit those two when
         // folded_int proves a known integer value.
-        const bool const_query = name == "$clog2" || name == "$bits";
+        const bool const_query = function == system_functiont::constant_query;
         ok &=
           (const_query || !c.type->isFourState()) && folded_int(c).has_value();
       },
