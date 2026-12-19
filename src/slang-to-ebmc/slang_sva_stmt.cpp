@@ -1398,10 +1398,13 @@ exprt sva_lowerert::property_condition(
     },
     [&](auto &visitor, const CallExpression &call)
     {
-      if(
-        call.isSystemCall() && system_function(call.getSubroutineName()) !=
-                                 system_functiont::bit_vector)
+      if(call.isSystemCall())
       {
+        const auto function = system_function(call.getSubroutineName());
+        if(
+          function == system_functiont::bit_vector ||
+          function == system_functiont::enum_method)
+          return visitor.visitDefault(call);
         if(call.getSubroutineName() == "$inferred_clock")
           return;
         if(call.getSubroutineName() == "$inferred_disable")
