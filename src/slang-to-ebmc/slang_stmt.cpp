@@ -329,10 +329,13 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
   }
   else if(const auto *cond = s.as_if<ConditionalStatement>())
   {
-    if(
-      cond->check != UniquePriorityCheck::None ||
-      cond->conditions.size() != 1 || cond->conditions.front().pattern)
-      ctx.gap(at, "qualified or pattern if statement");
+    // Like the native parser, retain first-match semantics for unique,
+    // unique0 and priority on if and case. No implicit violation properties
+    // or assumptions are generated for overlap or missing matches.
+    if(cond->check != UniquePriorityCheck::None)
+      ctx.recovery.widen(at, "qualified if statement");
+    if(cond->conditions.size() != 1 || cond->conditions.front().pattern)
+      ctx.gap(at, "pattern if statement");
     if(cond->ifFalse && open_assertion(cond->ifTrue))
       ctx.gap(at, "ambiguous assertion else");
     const auto &test = *cond->conditions.front().expr;
@@ -361,7 +364,7 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
   else if(const auto *cases = s.as_if<CaseStatement>())
   {
     if(cases->check != UniquePriorityCheck::None)
-      ctx.gap(at, "qualified case statement");
+      ctx.recovery.widen(at, "qualified case statement");
     const bool wildcard = cases->condition != CaseStatementCondition::Normal;
     if(wildcard)
       ctx.recovery.widen(at, "wildcard case statement");
