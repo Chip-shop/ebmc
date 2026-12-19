@@ -1209,9 +1209,7 @@ void loweringt::declare_typedef(const TypeAliasType &alias)
   if(
     !ctx.design.type_parameters.count(&alias) &&
     (!written || !decl_syntax ||
-     decl_syntax->kind != syntax::SyntaxKind::TypedefDeclaration ||
-     written->kind == syntax::SyntaxKind::TypeReference ||
-     alias.getFirstForwardDecl()))
+     decl_syntax->kind != syntax::SyntaxKind::TypedefDeclaration))
     ctx.gap(alias.location, "typedef");
   ctx.check_attributes(alias);
   // Resolve same-scope chained aliases target-first regardless of visit order.
@@ -1232,7 +1230,10 @@ void loweringt::declare_typedef(const TypeAliasType &alias)
   const auto &target = declared.getType();
   ensure_target_typedef(ensure_target_typedef, target);
   auto lowered = types.type(target, alias.location, nullptr, false, written);
-  if(!alias.isStruct() && !alias.isUnion() && !alias.isEnum())
+  if(
+    alias.getFirstForwardDecl() ||
+    (written && written->kind == syntax::SyntaxKind::TypeReference) ||
+    (!alias.isStruct() && !alias.isUnion() && !alias.isEnum()))
     ctx.recovery.widen(alias.location, "typedef");
   auto symbol = current.named_symbol(
     ctx, std::string(alias.name), std::move(lowered), alias.location);
@@ -1488,6 +1489,17 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     {
       if(declarations)
         declare_type_parameter(*p, declarations->builder);
+      continue;
+    }
+    if(s.kind == SymbolKind::ForwardingTypedef)
+    {
+      // Slang checks the restriction and installs the completed alias in
+      // the scope. Register it before any intervening declarations use it.
+      const auto *target = scope.find(s.name);
+      if(!target || target->kind != SymbolKind::TypeAlias)
+        ctx.gap(s.location, "incomplete typedef");
+      if(declarations)
+        declare_typedef(target->as<TypeAliasType>());
       continue;
     }
     if(const auto *alias = s.as_if<TypeAliasType>())
