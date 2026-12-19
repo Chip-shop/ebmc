@@ -1142,6 +1142,39 @@ const Symbol *process_edge(const TimingControl &timing)
   return nullptr;
 }
 
+// There is no simulation shutdown step in a cycle model. Only discard
+// messages whose arguments are plain reads, never updates or nested calls.
+static bool inert_final(const Statement &stmt)
+{
+  if(stmt.kind == StatementKind::Empty)
+    return true;
+  if(const auto *block = stmt.as_if<BlockStatement>())
+    return block->blockKind == StatementBlockKind::Sequential &&
+           inert_final(block->body);
+  if(const auto *list = stmt.as_if<StatementList>())
+    return std::all_of(
+      list->list.begin(),
+      list->list.end(),
+      [](const Statement *s) { return inert_final(*s); });
+  const auto *expr = stmt.as_if<ExpressionStatement>();
+  const auto *call = expr ? expr->expr.as_if<CallExpression>() : nullptr;
+  if(!call || !call->isSystemCall())
+    return false;
+  const auto name = call->getSubroutineName();
+  if(name != "$display" && name != "$write" && name != "$info")
+    return false;
+  for(const auto *arg : call->arguments())
+  {
+    const auto &value = arg->unwrapImplicitConversions();
+    if(
+      value.kind != ExpressionKind::StringLiteral &&
+      value.kind != ExpressionKind::IntegerLiteral &&
+      !value.as_if<ValueExpressionBase>())
+      return false;
+  }
+  return true;
+}
+
 void statement_lowerert::process(const ProceduralBlockSymbol &p)
 {
   auto at = p.location;
@@ -1149,6 +1182,13 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
   if(p.isFromAssertion)
   {
     sva.assertion_item(*body, at);
+    return;
+  }
+  if(p.procedureKind == ProceduralBlockKind::Final)
+  {
+    if(!inert_final(*body))
+      ctx.gap(at, "nontrivial final block");
+    ctx.recovery.widen(at, "final block");
     return;
   }
   const bool ff = p.procedureKind == ProceduralBlockKind::AlwaysFF;
