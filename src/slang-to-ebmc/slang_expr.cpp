@@ -699,6 +699,15 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     return expression(*current.compound_lhs);
   if(const auto *ref = e.as_if<ValueExpressionBase>())
   {
+    // A modport view has no storage. Follow the bound expression even for
+    // writes so a renamed or selected member updates the original signal.
+    if(const auto *port = ref->symbol.as_if<ModportPortSymbol>())
+    {
+      const auto *connection = port->getConnectionExpr();
+      if(!connection || (as_lvalue && port->direction == ArgumentDirection::In))
+        ctx.gap(at, "invalid modport access");
+      return expression(*connection, as_lvalue);
+    }
     if(const auto it = procedure.iterators.find(&ref->symbol);
        it != procedure.iterators.end())
       return it->second;

@@ -1228,13 +1228,9 @@ const SignalEventControl &module_contextt::posedge(
   const TimingControl &timing) const
 {
   const auto *event = timing.as_if<SignalEventControl>();
-  const auto *named =
-    event ? event->expr.as_if<NamedValueExpression>() : nullptr;
-  const auto *signal = named ? &named->symbol : nullptr;
+  const auto *signal = process_edge(timing);
   if(
-    !event || event->edge != EdgeKind::PosEdge || event->iffCondition ||
     !signal || signal->kind == SymbolKind::Parameter ||
-    event->expr.type->getBitWidth() != 1 ||
     (clock && clock != ctx.design.canonical(signal)))
     ctx.gap(timing.sourceRange.start(), "non-single-clock posedge");
   return *event;
@@ -1398,11 +1394,22 @@ const Symbol *process_edge(const TimingControl &timing)
 {
   const auto *event = timing.as_if<SignalEventControl>();
   if(
-    event && event->edge == EdgeKind::PosEdge && !event->iffCondition &&
-    event->expr.kind == ExpressionKind::NamedValue &&
-    event->expr.type->getBitWidth() == 1)
-    return event->expr.getSymbolReference();
-  return nullptr;
+    !event || event->edge != EdgeKind::PosEdge || event->iffCondition ||
+    event->expr.type->getBitWidth() != 1)
+    return nullptr;
+  const auto *ref = event->expr.as_if<ValueExpressionBase>();
+  if(
+    !ref || (event->expr.kind == ExpressionKind::HierarchicalValue &&
+             !interface_member(ref->symbol)))
+    return nullptr;
+  if(const auto *port = ref->symbol.as_if<ModportPortSymbol>())
+  {
+    const auto *connection = port->getConnectionExpr();
+    return connection && connection->kind == ExpressionKind::NamedValue
+             ? connection->getSymbolReference()
+             : nullptr;
+  }
+  return &ref->symbol;
 }
 
 // There is no simulation shutdown step in a cycle model. Only discard
@@ -1503,8 +1510,8 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
     }
     else if(ff)
     {
-      const auto &event = current.posedge(ctx, timed->timing);
-      current.clock = ctx.design.canonical(event.expr.getSymbolReference());
+      current.posedge(ctx, timed->timing);
+      current.clock = ctx.design.canonical(process_edge(timed->timing));
       auto edge = event_term(timed->timing);
       guard = node(ID_verilog_event, bool_typet{}, {std::move(edge)});
     }

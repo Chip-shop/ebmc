@@ -138,7 +138,7 @@ sva_lowerert::clocking_block(const ClockingBlockSymbol &block, bool implicit)
   const auto &event = current.posedge(ctx, block.getEvent());
   if(ctx.design.clocks && ctx.design.clocks->data_use(event.expr))
     ctx.gap(block.location, "gated clocking block");
-  return ctx.design.canonical(event.expr.getSymbolReference());
+  return ctx.design.canonical(process_edge(block.getEvent()));
 }
 
 const Symbol *sva_lowerert::assertion_clock(const TimingControl &timing)
@@ -153,7 +153,7 @@ const Symbol *sva_lowerert::assertion_clock(const TimingControl &timing)
   const auto &event = current.posedge(ctx, timing);
   if(ctx.design.clocks && ctx.design.clocks->data_use(event.expr))
     ctx.gap(timing.sourceRange.start(), "nested gated assertion clock");
-  return ctx.design.canonical(event.expr.getSymbolReference());
+  return ctx.design.canonical(process_edge(timing));
 }
 
 const ConcurrentAssertionStatement *
@@ -969,8 +969,11 @@ exprt sva_lowerert::property_condition(
           }
         ok = false;
       },
-      [&](auto &, const HierarchicalValueExpression &e) {
-        ok &= signal(e.symbol) && !e.ref.isUpward() && !e.ref.isViaIfacePort();
+      [&](auto &, const HierarchicalValueExpression &e)
+      {
+        ok &=
+          (interface_member(e.symbol) && !e.type->isFourState()) ||
+          (signal(e.symbol) && !e.ref.isUpward() && !e.ref.isViaIfacePort());
       },
       [&](auto &v, const MemberAccessExpression &e)
       {

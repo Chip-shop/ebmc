@@ -24,6 +24,8 @@ typet type_lowerert::type(
   bool storage,
   const syntax::DataTypeSyntax *target) const
 {
+  if(t.isVirtualInterfaceOrArray())
+    ctx.gap(at, "virtual interface");
   if(t.kind == SymbolKind::TypeAlias && !ctx.identifiers.count(&t))
     ctx.gap(at, "unregistered typedef");
   // A typedef name stands for its target as written (1800-2017 6.18): keep
