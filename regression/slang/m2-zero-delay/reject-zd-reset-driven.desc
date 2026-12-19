@@ -1,11 +1,7 @@
 CORE
 zd-reset.sv
 --frontend slang -D DRIVEN --top main --bound 3
-slang frontend: statement Timed at .* not supported; using --frontend ebmc for this design$
+slang frontend: non-single-clock posedge at .* not supported; using --frontend ebmc for this design$
 continuous assignment to input$
 ^EXIT=2$
 ^SIGNAL=0$
---
-non-single-clock
---
-The reset input is driven inside the design, so its edge is no event origin: the #0 keeps its gap and the whole design falls back; native then rejects the continuous assignment to an input.

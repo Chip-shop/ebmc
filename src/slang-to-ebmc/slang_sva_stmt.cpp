@@ -351,6 +351,15 @@ exprt sva_lowerert::disable_condition(const Expression &e, bool bound_input)
         ctx.gap(expr.sourceRange.start(), "call in disable iff");
       visitor.visitDefault(expr);
     }));
+  // Sampling a direct reset input cannot observe an NBA update.
+  if(const auto *call = e.as_if<CallExpression>();
+     call && call->isSystemCall() && call->getSubroutineName() == "$sampled" &&
+     call->arguments().size() == 1)
+  {
+    const auto *ref = call->arguments()[0]->as_if<NamedValueExpression>();
+    if(ref && ctx.design.top_inputs.contains(&ref->symbol))
+      return boolean(exprs.expression(*ref));
+  }
   return boolean(exprs.expression(e));
 }
 

@@ -158,15 +158,19 @@ void design_indext::index_process(
         stmt->timing.kind == TimingControlKind::EventList)
       {
         auto &domain = process_clocks[module];
+        const auto reset = async_reset(*stmt);
         const auto *signal =
-          clocks ? clocks->process_clock(*stmt) : process_edge(stmt->timing);
+          clocks ? clocks->process_clock(*stmt)
+          : reset && p.procedureKind == ProceduralBlockKind::AlwaysFF
+            ? reset->clock
+            : process_edge(stmt->timing);
         if(!signal || (domain.signal && domain.signal != signal))
           domain.mixed = true;
         else
           domain.signal = signal;
         // Recorded before any process is lowered, so a conflicting
         // edge counts in either source order.
-        if(const auto reset = async_reset(*stmt))
+        if(reset)
         {
           if(
             domain.reset_clock && domain.reset_clock != canonical(reset->clock))

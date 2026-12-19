@@ -1,9 +1,4 @@
-// An asynchronous-reset child next to a history property, either in the top
-// module or (SIBLING) in a sibling instance: the property gap sends the whole
-// design to native whatever the order (CHILD_LAST: the child's definition
-// comes last and, with SIBLING, the sibling is instantiated first, so its
-// property gap is recorded before the reset process is lowered). No native
-// verdict is lost.
+// A property gap stays local regardless of the instance order.
 `ifndef CHILD_LAST
 module child(input clk, rst, a, output reg b);
   always_ff @(posedge clk or posedge rst) if (rst) b <= 0; else b <= a;

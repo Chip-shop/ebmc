@@ -76,6 +76,7 @@ class loweringt
   bool plain_nonansi_output(std::string_view name) const;
   void
   declare(const ValueSymbol &s, const PortSymbol *port, declaration_passt &);
+  void declare_reset(const ProceduralBlockSymbol &, design_indext &);
   void parameter_item(const ParameterSymbol &parameter);
   void declaration(
     const symbolt &symbol,

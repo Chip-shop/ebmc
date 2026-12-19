@@ -384,9 +384,113 @@ void loweringt::declaration(
   current.items.module_items().push_back(std::move(decl));
 }
 
+// Collect the complete set before lowering any writer, including initial
+// blocks and subroutines that precede the owning always_ff.
+void loweringt::declare_reset(
+  const ProceduralBlockSymbol &p,
+  design_indext &design)
+{
+  const auto *timed = p.getBody().as_if<TimedStatement>();
+  const auto reset = timed ? async_reset(*timed) : std::nullopt;
+  if(!reset || (design.clocks && design.clocks->data_use(reset->edge->expr)))
+    return; // The clock-gate contract handles its own reset targets.
+  auto origin = design.input_origins.find(reset->reset);
+  if(
+    origin == design.input_origins.end() ||
+    !design.top_inputs.count(origin->second))
+    ctx.gap(p.location, "non-single-clock posedge");
+  auto &domain = design.process_clocks.at(current.names.module);
+  if(domain.reset_origin && domain.reset_origin != origin->second)
+    ctx.gap(p.location, "multiple async reset signals");
+  domain.reset_origin = origin->second;
+
+  const auto reject = [&]
+  { ctx.gap(p.location, "async-reset always_ff body not canonical"); };
+  const Statement *body = &timed->stmt;
+  while(const auto *block = body->as_if<BlockStatement>())
+  {
+    if(block->blockKind != StatementBlockKind::Sequential)
+      reject();
+    body = &block->body;
+    if(const auto *list = body->as_if<StatementList>())
+    {
+      if(list->list.size() != 1)
+        reject();
+      body = list->list.front();
+    }
+  }
+  if(body != reset->test || !reset->test->ifFalse)
+    reject();
+  auto collect = [&](auto &&self, const Statement &stmt) -> void
+  {
+    if(const auto *block = stmt.as_if<BlockStatement>())
+    {
+      if(block->blockKind != StatementBlockKind::Sequential)
+        reject();
+      return self(self, block->body);
+    }
+    if(const auto *list = stmt.as_if<StatementList>())
+    {
+      if(list->list.empty())
+        reject();
+      for(const auto *item : list->list)
+        self(self, *item);
+      return;
+    }
+    const auto *e = stmt.as_if<ExpressionStatement>();
+    const auto *a = e ? e->expr.as_if<AssignmentExpression>() : nullptr;
+    const auto *lhs = a ? a->left().as_if<NamedValueExpression>() : nullptr;
+    if(
+      !lhs || !a->isNonBlocking() || a->timingControl ||
+      lhs->symbol.kind != SymbolKind::Variable ||
+      lhs->symbol.getParentScope() !=
+        p.getParentScope()->getContainingInstance() ||
+      ctx.reset_targets.contains(&lhs->symbol) ||
+      !ctx.identifiers.contains(&lhs->symbol))
+      reject();
+    EvalContext eval(p);
+    const auto constant = a->right().eval(eval);
+    if(
+      !constant.isInteger() || constant.integer().hasUnknown() ||
+      !eval.getAllDiagnostics().empty())
+      reject();
+    auto &q = ctx.symbols.get_writeable_ref(ctx.identifiers.at(&lhs->symbol));
+    if(!q.is_lvalue || design.declaration_attributes.contains(q.name))
+      reject();
+    q.is_lvalue = false;
+    auto reg = current.named_symbol(
+      ctx, "$async_reg$" + id2string(q.base_name), q.type, p.location);
+    reg.is_lvalue = true;
+    ctx.reset_targets.emplace(
+      &lhs->symbol,
+      lowering_contextt::reset_targett{
+        &p, reset->test->conditions[0].expr, &a->right(), reg.name});
+    ctx.add(std::move(reg));
+  };
+  collect(collect, reset->test->ifTrue);
+}
+
 void loweringt::declaration_item(const ValueSymbol &s)
 {
   const auto &symbol = ctx.symbols.lookup_ref(ctx.identifiers.at(&s));
+  auto *initializer = s.getInitializer();
+  if(auto it = ctx.reset_targets.find(&s); it != ctx.reset_targets.end())
+  {
+    // The public symbol remains the read path for ports, SVA and injection.
+    const auto &target = it->second;
+    const auto &reg = ctx.symbols.lookup_ref(target.backing);
+    declaration(reg, ID_reg, initializer, nullptr, nullptr);
+    initializer = nullptr;
+    verilog_module_itemt item{ID_continuous_assign};
+    item.add_source_location() = symbol.location;
+    item.operands().push_back(equal_exprt{
+      symbol.symbol_expr(),
+      if_exprt{
+        boolean(exprs.expression(*target.condition)),
+        exprs.assignment_value(*target.value, symbol.type),
+        reg.symbol_expr()}});
+    current.items.module_items().push_back(std::move(item));
+  }
   const auto *net = s.as_if<NetSymbol>();
   if(!s.getSyntax() || (net && net->isImplicit))
     return;
@@ -405,7 +509,7 @@ void loweringt::declaration_item(const ValueSymbol &s)
     symbol.is_lvalue ? ID_reg
     : kind.empty()   ? ID_wire
                      : kind,
-    s.getInitializer(),
+    initializer,
     parent,
     s.getDeclaredType()->getTypeSyntax(),
     port ||
@@ -1257,7 +1361,13 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
       if(const auto *child = s.as_if<InstanceSymbol>())
         declarations->children.push_back(child);
       else if(const auto *p = s.as_if<ProceduralBlockSymbol>())
+      {
         declarations->builder.index_process(current.names.module, *p);
+        if(
+          !p->isFromAssertion &&
+          p->procedureKind == ProceduralBlockKind::AlwaysFF)
+          declare_reset(*p, declarations->builder);
+      }
       else if(const auto *sub = s.as_if<SubroutineSymbol>())
         rtl.declare_subroutine(*sub, declarations->builder);
       else if(s.kind == SymbolKind::Genvar)
