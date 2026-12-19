@@ -1,6 +1,7 @@
 #include <util/arith_tools.h>
 
 #include <ebmc/ebmc_error.h>
+#include <slang/ast/EvalContext.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <verilog/aval_bval_encoding.h>
@@ -276,6 +277,72 @@ verilog_statementt statement_lowerert::while_loop(
   return result;
 }
 
+// A loop can initialize a local lane by lane. Prove coverage only for
+// a single unconditional store. Evaluate just the loop control and index,
+// never the assigned data, and require contiguous nonoverlapping writes.
+static const Symbol *filled_local(
+  const ForLoopStatement &loop,
+  const SubroutineSymbol &sub,
+  const design_indext &design)
+{
+  const auto *body = loop.body.as_if<ExpressionStatement>();
+  const auto *store = body ? body->expr.as_if<AssignmentExpression>() : nullptr;
+  if(
+    !store || !store->isBlocking() || store->op || loop.loopVars.size() != 1 ||
+    has_effect(*loop.stopExpr, false) || has_effect(*loop.steps.front(), true))
+    return nullptr;
+  const Expression *index, *base;
+  int64_t stride = 1;
+  if(const auto *part = store->left().as_if<RangeSelectExpression>();
+     part && part->getSelectionKind() == RangeSelectionKind::IndexedUp &&
+     part->value().type->isSimpleBitVector())
+  {
+    base = &part->value();
+    index = &part->left();
+    stride = part->type->getBitWidth();
+  }
+  else if(const auto *item = store->left().as_if<ElementSelectExpression>();
+          item && item->value().type->getCanonicalType().kind ==
+                    SymbolKind::FixedSizeUnpackedArrayType)
+  {
+    base = &item->value();
+    index = &item->selector();
+  }
+  else
+    return nullptr;
+  const auto *ref = base->as_if<NamedValueExpression>();
+  const auto *var = loop.loopVars.front();
+  if(!ref || !var->getInitializer() || has_effect(*index, false))
+    return nullptr;
+  if(has_effect(store->right(), false, &design))
+    return nullptr;
+  EvalContext eval(sub);
+  eval.pushEmptyFrame();
+  auto start = var->getInitializer()->eval(eval);
+  if(!start)
+    return nullptr;
+  eval.createLocal(var, std::move(start));
+  const auto range = base->type->getFixedRange();
+  int64_t next = range.lower();
+  for(unsigned i = 0; i <= loop_limit; ++i)
+  {
+    const auto test = loop.stopExpr->eval(eval);
+    if(
+      test.isFalse() && next == int64_t(range.upper()) + 1 &&
+      eval.getAllDiagnostics().empty())
+      return &ref->symbol;
+    if(!test.isTrue() || next > range.upper())
+      break;
+    const auto lane = index->eval(eval);
+    if(
+      !lane.isInteger() || lane.integer().as<int64_t>() != next ||
+      !loop.steps.front()->eval(eval))
+      break;
+    next += stride;
+  }
+  return nullptr;
+}
+
 verilog_statementt statement_lowerert::for_loop(const ForLoopStatement &loop)
 {
   const auto at = loop.sourceRange.start();
@@ -302,6 +369,11 @@ verilog_statementt statement_lowerert::for_loop(const ForLoopStatement &loop)
   result.inc_statement() = assignment(*loop.steps.front());
   procedure.unwritten_locals = entry;
   result.body() = loop_body(loop.body);
+  if(procedure.subroutine && !entry.empty())
+    if(
+      const auto *target =
+        filled_local(loop, *procedure.subroutine, ctx.design))
+      procedure.unwritten_locals.erase(target);
   result.add_source_location() = location(ctx.sources, at);
   current.names.prefix.resize(length);
   return result;

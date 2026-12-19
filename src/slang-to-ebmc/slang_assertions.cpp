@@ -251,13 +251,15 @@ void check_assertion_bindings(
 
 // Check executable effects before any property-local recovery. A call
 // nested in a conversion can write RTL even if its result is discarded.
-bool has_effect(const Expression &expr, bool match)
+bool has_effect(const Expression &expr, bool match, const design_indext *design)
 {
   bool effect = false;
   expr.visit(makeVisitor(
     [&](auto &v, const CallExpression &call)
     {
-      if(!call.isSystemCall() || call.hasOutputArgs())
+      if(
+        call.hasOutputArgs() ||
+        (design ? !design->pure_call(call) : !call.isSystemCall()))
         effect = true;
       v.visitDefault(call);
     },
@@ -346,6 +348,8 @@ static irep_idt declaration_binary_id(syntax::SyntaxKind kind)
     return ID_le;
   case K::LogicalOrExpression:
   case K::LogicalAndExpression:
+  case K::LogicalShiftLeftExpression:
+  case K::MultiplyExpression:
   case K::AddExpression:
   case K::SubtractExpression:
   case K::BinaryXorExpression:
@@ -381,8 +385,29 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
   };
   if(auto *s = n.as_if<SimplePropertyExprSyntax>())
     return declaration_body(*s->expr);
-  if(auto *s = n.as_if<SimpleSequenceExprSyntax>(); s && !s->repetition)
-    return declaration_body(*s->expr);
+  const auto repeated = [&](exprt body, const SequenceRepetitionSyntax *rep)
+  {
+    if(!rep)
+      return body;
+    if(rep->op.kind == parsing::TokenKind::Star && rep->selector)
+    {
+      if(const auto *bit = rep->selector->as_if<BitSelectSyntax>())
+        return op(
+          ID_sva_sequence_repetition_star,
+          {std::move(body), declaration_body(*bit->expr), nil_exprt{}});
+      if(const auto *r = rep->selector->as_if<RangeSelectSyntax>())
+        return op(
+          ID_sva_sequence_repetition_star,
+          {std::move(body),
+           declaration_body(*r->left),
+           r->right->getFirstToken().kind == parsing::TokenKind::Dollar
+             ? exprt{ID_infinity}
+             : declaration_body(*r->right)});
+    }
+    ctx.gap(at, "named repetition");
+  };
+  if(auto *s = n.as_if<SimpleSequenceExprSyntax>())
+    return repeated(declaration_body(*s->expr), s->repetition);
   if(auto *s = n.as_if<ParenthesizedExpressionSyntax>())
     return declaration_body(*s->expression);
   const auto matches = [&](const auto &s, bool first)
@@ -406,10 +431,19 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
     return declaration_body(*s->expr);
   if(auto *s = n.as_if<ParenthesizedPropertyExprSyntax>())
     return matches(*s, false);
-  if(auto *s = n.as_if<ParenthesizedSequenceExprSyntax>(); s && !s->repetition)
-    return matches(*s, false);
+  if(auto *s = n.as_if<ParenthesizedSequenceExprSyntax>())
+    return repeated(matches(*s, false), s->repetition);
   if(auto *s = n.as_if<FirstMatchSequenceExprSyntax>())
     return matches(*s, true);
+  // Declaration records retain the written path. The bound assertion
+  // instance below uses slang's actual symbol and checks its clock.
+  if(auto *path = n.as_if<ScopedNameSyntax>();
+     path && path->separator.kind == parsing::TokenKind::Dot)
+  {
+    auto left = declaration_body(*path->left);
+    auto right = declaration_body(*path->right);
+    return op(ID_hierarchical_identifier, {std::move(left), std::move(right)});
+  }
   if(n.kind == K::IdentifierName || n.kind == K::IdentifierSelectName)
   {
     const auto name = std::string(n.getFirstToken().valueText());
@@ -422,6 +456,11 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
       ref->set(
         ID_scope, current.names.lexical_prefix + assertions.scope + name);
       ref->set(ID_preresolved, local);
+    }
+    else if(n.parent && n.parent->kind == K::ScopedName)
+    {
+      ref = exprt{ID_verilog_identifier};
+      ref->set(ID_base_name, name);
     }
     else
       ref = types.written_identifier(n.as<ExpressionSyntax>(), false, true);
@@ -472,6 +511,10 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
     return op(
       exprs.unary_id(OpInfo::getUnary(n.kind)),
       {declaration_body(*s->operand)});
+  if(auto *s = n.as_if<MultipleConcatenationExpressionSyntax>())
+    return op(
+      ID_replication,
+      {declaration_body(*s->expression), declaration_body(*s->concatenation)});
   if(auto *s = n.as_if<ConcatenationExpressionSyntax>())
   {
     exprt::operandst parts;
@@ -571,14 +614,20 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
     return lhs;
   }
   if(auto *s = n.as_if<InvocationExpressionSyntax>();
-     s && s->attributes.empty() && s->left->kind == K::SystemName &&
-     s->arguments &&
-     (s->left->getFirstToken().rawText() == "$past" ||
-      system_function(s->left->getFirstToken().rawText()) ==
-        system_functiont::bit_vector))
+     s && s->attributes.empty() && s->arguments &&
+     (s->left->kind == K::IdentifierName ||
+      (s->left->kind == K::SystemName &&
+       (system_function(s->left->getFirstToken().rawText()) ==
+          system_functiont::sampled ||
+        system_function(s->left->getFirstToken().rawText()) ==
+          system_functiont::bit_vector))))
   {
     exprt function{ID_verilog_identifier};
-    function.set(ID_base_name, std::string(s->left->getFirstToken().rawText()));
+    if(s->left->kind == K::IdentifierName)
+      function = declaration_body(*s->left);
+    else
+      function.set(
+        ID_base_name, std::string(s->left->getFirstToken().rawText()));
     exprt arguments;
     for(const auto *argument : s->arguments->parameters)
     {
@@ -589,10 +638,6 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
     }
     return op(ID_function_call, {std::move(function), std::move(arguments)});
   }
-  if(auto *s = n.as_if<InvocationExpressionSyntax>();
-     s && s->attributes.empty() && s->left->kind == K::IdentifierName &&
-     s->arguments && s->arguments->parameters.empty())
-    return op(ID_function_call, {declaration_body(*s->left), exprt{}});
   ctx.gap(at, "named assertion body");
 }
 

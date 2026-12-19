@@ -113,10 +113,7 @@ bool design_indext::index_calls(const SubroutineSymbol &sub)
   for(const auto *arg : sub.getArguments())
     locals.insert(arg);
   const auto local = [&](const Expression &lhs)
-  {
-    const auto *ref = lhs.as_if<NamedValueExpression>();
-    return ref && locals.contains(&ref->symbol);
-  };
+  { return locals.contains(lhs.getSymbolReference()); };
   sub.getBody().visit(makeVisitor(
     [&](auto &visitor, const CallExpression &call)
     {
@@ -125,6 +122,11 @@ bool design_indext::index_calls(const SubroutineSymbol &sub)
           index_calls(*std::get<const SubroutineSymbol *>(call.subroutine));
       pure &= pure_call(call);
       visitor.visitDefault(call);
+    },
+    [&](auto &visitor, const ForLoopStatement &loop)
+    {
+      locals.insert(loop.loopVars.begin(), loop.loopVars.end());
+      visitor.visitDefault(loop);
     },
     [&](auto &visitor, const VariableDeclStatement &decl)
     {
@@ -491,6 +493,10 @@ expr_lowerert::call(const CallExpression &expr, bool as_statement) const
       const auto *assignment = args[i]->as_if<AssignmentExpression>();
       if(!assignment)
         ctx.gap(at, "output argument");
+      if(
+        formal.get_bool(ID_input) &&
+        ctx.reset_targets.contains(assignment->left().getSymbolReference()))
+        ctx.gap(at, "inout argument writes async-reset variable");
       auto target = expression(assignment->left(), !formal.get_bool(ID_input));
       if(!same_layout(target.type(), formal.type()))
         ctx.gap(at, "output conversion");

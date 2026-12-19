@@ -350,10 +350,11 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   // The observable async-reset wire has no declaration initializer of its
   // own. For cold history use the declared default, never the reset mux.
   std::optional<exprt> cold;
-  if(const auto *ref = input.as_if<NamedValueExpression>();
-     past && samples.active && ref && !ctx.reset_targets.empty() &&
-     (ctx.reset_targets.contains(&ref->symbol) ||
-      ctx.design.top_inputs.contains(&ref->symbol)))
+  const auto *ref = input.as_if<NamedValueExpression>();
+  if(
+    past && samples.active && ref && !ctx.reset_targets.empty() &&
+    (ctx.reset_targets.contains(&ref->symbol) ||
+     ctx.design.top_inputs.contains(&ref->symbol)))
   {
     const auto &symbol =
       ctx.symbols.lookup_ref(ctx.identifiers.at(&ref->symbol));
@@ -362,8 +363,8 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
       EvalContext eval(current.names.scope->asSymbol());
       const auto value = init->eval(eval);
       if(
-        !value.isInteger() || value.integer().hasUnknown() ||
-        !eval.getAllDiagnostics().empty())
+        aggregate(symbol.type) || !value.isInteger() ||
+        value.integer().hasUnknown() || !eval.getAllDiagnostics().empty())
         ctx.gap(at, "nonconstant cold sample");
       cold = types.literal(value.integer(), symbol.type, at);
     }
@@ -371,15 +372,25 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
       cold =
         nondet_symbol_exprt{id2string(symbol.name) + "::cold", symbol.type};
   }
-  if(!samples.active || (input.type->isFourState() && !cold))
+  const bool rose = samples.monitor && name == "$rose" && ref &&
+                    ctx.design.top_inputs.contains(&ref->symbol) &&
+                    input.type->isFourState() && input.type->getBitWidth() == 1;
+  bool unknown = false;
+  if(!samples.active || (input.type->isFourState() && !cold && !rose))
   {
     const auto frame = samples.frames.find(&call);
     const auto depth =
       args.size() == 2 ? integer_constant(*args[1]) : std::optional<int64_t>{1};
     if(
-      !past || frame == samples.frames.end() || !depth ||
-      *depth > frame->second)
-      ctx.gap(at, "non-two-state sample");
+      (!past && (!samples.active || name != "$stable")) ||
+      frame == samples.frames.end() || !depth || *depth > frame->second)
+    {
+      // No declaration default exists for a sampled monitor expression.
+      // Keep the old guard for procedural history and direct signal reads.
+      if(!samples.monitor || !past || ref)
+        ctx.gap(at, "non-two-state sample");
+      unknown = true;
+    }
   }
   input.visit(makeVisitor(
     [&](auto &v, const CallExpression &nested)
@@ -391,8 +402,21 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
       v.visitDefault(nested);
     }));
   auto value = expression(input);
+  if(aggregate(value.type()) && past && samples.monitor)
+  {
+    // Packed lane arrays have an integral sampling order.
+    value = integral_operand(value);
+    if(cold)
+      cold = integral_operand(*cold);
+  }
   if(aggregate(value.type()) || is_four_valued(value))
     ctx.gap(at, "aggregate or four-state sample");
+  if(unknown)
+    cold = nondet_symbol_exprt{
+      current.names.prefix + "::cold" + std::to_string(next_cold++),
+      value.type()};
+  if(rose)
+    cold = boolean(value); // X to 1 is a rising edge on the first sample.
   verilog_function_callt result;
   result.function() = verilog_identifier_exprt{std::string(name)};
   // Native system function names carry only a base name before synthesis.
@@ -418,6 +442,8 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   if(cold)
   {
     auto valid = result;
+    valid.function() = verilog_identifier_exprt{"$past"};
+    valid.function().remove(ID_type);
     valid.arguments().front() = true_exprt{};
     valid.type() = bool_typet{};
     return if_exprt{valid, result, *cold};
