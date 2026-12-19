@@ -1425,13 +1425,9 @@ void verilog_transition_relationt::set_default_sequence_semantics(
 {
   if(expr.id() == ID_sva_sequence_property)
   {
-    // apply
+    // The directive determines the default strength, even under "not".
+    // Negation applies to the resulting property (1800-2017 16.12.3).
     expr.id(strong ? ID_sva_implicit_strong : ID_sva_implicit_weak);
-  }
-  else if(expr.id() == ID_sva_not)
-  {
-    // flip
-    set_default_sequence_semantics(to_sva_not_expr(expr).op(), !strong);
   }
   else
   {

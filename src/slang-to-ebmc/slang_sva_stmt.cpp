@@ -1,6 +1,7 @@
 #include <util/arith_tools.h>
 #include <util/mathematical_types.h>
 
+#include <slang/analysis/ClockInference.h>
 #include <slang/ast/EvalContext.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/util/ScopeGuard.h>
@@ -734,12 +735,23 @@ exprt sva_lowerert::triggered(const CallExpression &call, AssertionKind kind)
   return disjunction(alternatives);
 }
 
+static bool inferred_clock(const ClockingAssertionExpr &timed)
+{
+  const auto *event = timed.clocking.as_if<SignalEventControl>();
+  return event && event->edge == EdgeKind::None && !event->iffCondition &&
+         analysis::ClockInference::isInferredClockCall(event->expr);
+}
+
 exprt sva_lowerert::assertion_expr(
   const AssertionExpr &a,
   AssertionKind kind,
   bool sequence) const
 {
   const auto at = a.syntax ? a.syntax->sourceRange().start() : SourceLocation{};
+  // A named property may put its inferred event after disable iff.
+  if(const auto *timed = a.as_if<ClockingAssertionExpr>();
+     timed && assertions.samples.active && inferred_clock(*timed))
+    return assertion_expr(timed->expr, kind, sequence);
   const auto finish = [&](exprt value) -> exprt
   {
     if(sequence)
@@ -1276,11 +1288,14 @@ exprt sva_lowerert::property_condition(
     if(auto *strong = neg->expr.as_if<StrongWeakAssertionExpr>();
        strong && strong->strength == StrongWeakAssertionExpr::Strong)
     {
-      simple = strong->expr.as_if<SimpleAssertionExpr>();
-      if(
-        !flat || kind != AssertionKind::Assert || !simple || simple->repetition)
+      const auto *operand = strong->expr.as_if<SimpleAssertionExpr>();
+      if(!flat || kind != AssertionKind::Assert || !operand)
         ctx.gap(at, "property " + std::string(toString(kind)));
-      dual = true;
+      if(!operand->repetition)
+      {
+        simple = operand;
+        dual = true;
+      }
     }
   }
   if(!simple || simple->repetition)
@@ -1359,7 +1374,12 @@ exprt sva_lowerert::property_condition(
       const auto *timed = call.body.as_if<ClockingAssertionExpr>();
       if(timed)
       {
-        const auto *signal = assertion_clock(timed->clocking);
+        // Slang leaves a defaulted event formal as an inferred-clock call.
+        // In a single clock domain it inherits the verified enclosing event.
+        const auto *signal =
+          inferred_clock(*timed) ? clock : assertion_clock(timed->clocking);
+        if(!signal)
+          ctx.gap(at, "unresolved inferred clock");
         if(clock && clock != signal)
           ctx.gap(at, "conflicting named assertion clock");
         clock = signal;
@@ -1382,6 +1402,15 @@ exprt sva_lowerert::property_condition(
         call.isSystemCall() && system_function(call.getSubroutineName()) !=
                                  system_functiont::bit_vector)
       {
+        if(call.getSubroutineName() == "$inferred_clock")
+          return;
+        if(call.getSubroutineName() == "$inferred_disable")
+        {
+          const auto rejected = assertions.invalid_defaults.find(fallback);
+          if(rejected != assertions.invalid_defaults.end())
+            throw rejected->second;
+          return;
+        }
         if(call.getSubroutineName() == "$sampled")
           return visitor.visitDefault(call);
         if(call.getSubroutineName() == "triggered")
