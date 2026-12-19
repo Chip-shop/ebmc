@@ -1,234 +1,53 @@
 #ifndef EBMC_SLANG_LOWERING_H
 #define EBMC_SLANG_LOWERING_H
 
-#include <util/message.h>
-#include <util/symbol_table.h>
-
-#include <slang/ast/ASTVisitor.h>
-#include <slang/driver/Driver.h>
-#include <slang/syntax/SyntaxFwd.h>
-#include <slang/syntax/SyntaxNode.h>
-#include <verilog/verilog_expr.h>
-#include <verilog/verilog_typecheck_base.h>
-#include <verilog/verilog_types.h>
-
-#include "slang_frontend.h"
-#include "slang_index.h"
-
-#include <map>
-#include <optional>
-#include <set>
-#include <string>
-#include <vector>
+#include "slang_sva.h"
 
 namespace slang_to_ebmc
 {
-using namespace slang;
-using namespace slang::ast;
-
-struct lowering_gapt
+struct statement_lowerert
 {
-  source_locationt location;
-  std::string construct;
+  lowering_contextt &ctx;
+  module_contextt &current;
+  procedure_statet &procedure;
+  const type_lowerert &types;
+  const expr_lowerert &exprs;
+  sva_lowerert &sva;
+
+  void process(const ProceduralBlockSymbol &p);
+  void declare_subroutine(const SubroutineSymbol &sub, design_indext &);
+  void subroutine_item(const SubroutineSymbol &sub);
+
+private:
+  verilog_statementt assignment(const Expression &e);
+  verilog_statementt local_variable(const VariableSymbol &var, bool loop);
+  verilog_statementt for_loop(const ForLoopStatement &loop);
+  verilog_statementt
+  statement(const Statement &s, bool interface_scope = false);
+  exprt event_term(const TimingControl &timing) const;
+  exprt legacy_event(const TimingControl &timing) const;
+  void check_recursion(const SubroutineSymbol &sub) const;
+  void check_subroutine_exit(SourceLocation at) const;
+  static irep_idt local_lifetime(const VariableSymbol &var);
+  std::string frame_suffix(const SubroutineSymbol &sub) const;
 };
-
-source_locationt location(const SourceManager &sources, SourceLocation loc);
-enum class assertion_checkt
-{
-  elaborated,
-  incomplete,
-  retry
-};
-const ConcurrentAssertionStatement *
-module_assertion(const ProceduralBlockSymbol &);
-const SimpleAssertionExpr *state_predicate(const AssertionExpr &);
-bool declared_disable(const AssertionExpr &);
-// Dominance order: none < cost < unsafe. Any unsafe hazard overrides a
-// cost hazard during whole-design retry; do not reorder these enumerators.
-enum class temporal_hazard_kindt
-{
-  none,
-  cost,
-  unsafe
-};
-static_assert(
-  temporal_hazard_kindt::none < temporal_hazard_kindt::cost &&
-  temporal_hazard_kindt::cost < temporal_hazard_kindt::unsafe);
-
-struct temporal_hazardt
-{
-  temporal_hazard_kindt kind = temporal_hazard_kindt::none;
-  const char *reason = nullptr;
-  explicit operator bool() const
-  {
-    return kind != temporal_hazard_kindt::none;
-  }
-};
-
-struct async_resett
-{
-  const Symbol *clock, *reset;
-};
-
-struct clock_auditt
-{
-  struct clockt
-  {
-    EdgeKind edge = EdgeKind::PosEdge;
-    const Symbol *symbol = nullptr;
-    std::string label;
-    SourceLocation location;
-  };
-  std::vector<clockt> clocks;
-  bool unrecognized = false;
-  SourceLocation unrecognized_at;
-  bool single_clock() const
-  {
-    return !unrecognized && clocks.size() <= 1;
-  }
-};
-
-bool direct_input(const Symbol &signal);
-const Symbol *process_edge(const TimingControl &timing);
-std::optional<async_resett> async_reset(const TimedStatement &);
-clock_auditt audit_clock_domains(Compilation &compilation);
-
-// On a retry, native decides abort exactness; the other hazards stay.
-temporal_hazardt temporal_hazard(
-  const AssertionExpr &,
-  bool disabled,
-  bool cover,
-  bool retry = false);
-std::map<const Expression *, uint32_t> history_frames(const AssertionExpr &);
-struct temporal_retryt
-{
-  std::set<const syntax::SyntaxNode *> checked;
-  std::optional<std::pair<SourceLocation, const char *>> cost_warning;
-  void bind(Compilation &, const SourceManager &, bool single_clock);
-  // The reason a statement or node cannot be handed to native, or nullptr.
-  const char *
-  unsafe(const syntax::SyntaxNode &, const std::set<std::string_view> &) const;
-};
-
-void check_assertion_bindings(
-  Compilation &compilation,
-  const SourceManager &sources,
-  assertion_checkt mode,
-  messaget &message);
-exprt node(irep_idt id, typet type, exprt::operandst operands);
-exprt boolean(exprt value);
-
-inline bool aggregate(const typet &type)
-{
-  return type.id() == ID_array || type.id() == ID_struct ||
-         type.id() == ID_union;
-}
 
 class loweringt
 {
-  const SourceManager &sources;
-  const Compilation &compilation;
+  lowering_contextt ctx;
   messaget message;
-  const bool strict;
   slang_scopest *scopes = nullptr;
-  const Scope *flat_scope = nullptr;
-  const design_indext &design;
-  const irep_idt root = verilog_module_symbol(verilog_root_module_name());
-  std::map<const Symbol *, irep_idt> identifiers;
-  symbol_tablet symbols;
 
-  struct module_contextt
-  {
-    std::string prefix;
-    size_t instance_prefix_length = 0;
-    irep_idt module;
-    const Scope *scope = nullptr;
-    std::string lexical_prefix;
-    const syntax::ModuleDeclarationSyntax *module_source = nullptr;
-    const syntax::SyntaxNode *last_declaration = nullptr;
-    verilog_module_exprt items;
-    const Symbol *clock = nullptr;
-    std::map<const Expression *, lowering_gapt> invalid_defaults;
-    const Symbol *process_clock = nullptr;
-    bool sampling = false;
-    bool shared_sampling = false;
-    // The earliest frame after an attempt's start at which each sampled call
-    // in the current assertion is evaluated.
-    std::map<const Expression *, uint32_t> sample_frames;
-    bool top = false;
-    bool generate_region = false;
-    mutable const Expression *compound_lhs = nullptr;
-    const SubroutineSymbol *subroutine = nullptr;
-    std::set<const Symbol *> unwritten_locals;
-    std::string assertion_scope;
-    std::map<irep_idt, symbolt> pending_locals;
-    std::map<const Symbol *, exprt> assertion_locals;
-    std::size_t assertion_instance = 0;
-    size_t assertion_counter = 0;
-    unsigned loop_depth = 0;
-    bool unevaluated_branch = false;
-  } current;
+  module_contextt current;
+  procedure_statet procedure;
+  assertion_statet assertions;
 
-  std::vector<lowering_gapt> property_gaps;
-  // A construct that used to send the whole design to native and is now
-  // lowered or ignored (a compilation-unit typedef, a sized enum initializer,
-  // an attribute native ignores): its first location and name. Design-wide,
-  // not per instance.
-  mutable std::optional<std::pair<SourceLocation, std::string>> widened;
-  // Inside property-local recovery (a named assertion declaration, an
-  // assertion, a default disable): its gaps never send the design to native,
-  // so nothing lowered there widens the design.
-  std::size_t property_depth = 0;
-  std::map<const Symbol *, lowering_gapt> invalid_declarations;
-  void assertion_declarations(
-    const Symbol &,
-    const syntax::SyntaxList<syntax::LocalVariableDeclarationSyntax> &,
-    verilog_sequence_property_declaration_baset &);
-  exprt match_items(exprt, std::span<const Expression *const>, SourceLocation)
-    const;
-  void index_assertion_locals(const InstanceSymbol &, design_indext &);
-  void named_declaration(const Symbol &symbol);
-  exprt declaration_body(const syntax::SyntaxNode &node) const;
-  exprt named_call(
-    const AssertionInstanceExpression &call,
-    AssertionKind kind,
-    bool sequence) const;
-
-  [[noreturn]] void gap(SourceLocation at, std::string what) const;
-
-  typet type(
-    const Type &t,
-    SourceLocation at,
-    const ValueSymbol *decl = nullptr,
-    bool storage = true,
-    const syntax::DataTypeSyntax *alias_target = nullptr) const;
-  exprt literal(const SVInt &n, const typet &t, SourceLocation at) const;
-
-  symbolt named_symbol(irep_idt base, const typet &t, SourceLocation at) const;
-  void add(symbolt symbol);
-  void check_attributes(const Symbol &s) const;
-  void mark_any(const ValueSymbol &, symbolt &, design_indext &);
-  void declare_enum(const EnumType &, design_indext &);
-  void declare_typedef(const TypeAliasType &);
-  void declare_unit_types(const InstanceSymbol &top, design_indext &);
-
-  std::optional<int64_t>
-  integer_constant(const Expression &e, bool conditional = false) const;
-  int64_t part_select_bound(const Expression &e) const;
-  void check_index(const Expression &selected, int64_t index, SourceLocation at)
-    const;
-  std::string spelling(const Expression &expr) const;
-  exprt expression(const Expression &e, bool as_lvalue = false) const;
-  verilog_function_callt sampled_call(const CallExpression &) const;
-  static bool same_layout(const typet &, const typet &);
-  std::optional<irep_idt>
-  aggregate_kind(const Expression &, const exprt &) const;
-  exprt aggregate_conversion(
-    exprt value,
-    const typet &target,
-    SourceLocation at) const;
-  exprt assignment_value(const Expression &source, const typet &target) const;
-  exprt assertion_value(const Expression &source, const typet &target) const;
+  // Components borrow these objects. Module changes reset their contents
+  // in place so all references remain bound for the entire run.
+  type_lowerert types{ctx, current.names};
+  expr_lowerert exprs{ctx, current, procedure, assertions.samples, types};
+  sva_lowerert sva{ctx, current, assertions, types, exprs};
+  statement_lowerert rtl{ctx, current, procedure, types, exprs, sva};
 
   struct declaration_passt
   {
@@ -237,73 +56,16 @@ class loweringt
     std::vector<const InstanceSymbol *> children;
   };
 
+  using modulet = std::pair<const InstanceSymbol *, module_typet>;
+
+  void index_blocks(design_indext &);
+  void mark_any(const ValueSymbol &, symbolt &, design_indext &);
+  void declare_enum(const EnumType &, design_indext &);
+  void declare_typedef(const TypeAliasType &);
+  void declare_unit_types(const InstanceSymbol &top, design_indext &);
   bool plain_nonansi_output(std::string_view name) const;
   void
   declare(const ValueSymbol &s, const PortSymbol *port, declaration_passt &);
-  void declare_subroutine(const SubroutineSymbol &sub, design_indext &);
-  void check_recursion(const SubroutineSymbol &sub) const;
-  void check_subroutine_exit(SourceLocation at) const;
-  static irep_idt local_lifetime(const VariableSymbol &var);
-  void subroutine_item(const SubroutineSymbol &sub);
-  std::string frame_suffix(const SubroutineSymbol &sub) const;
-  void constant_call_spelling(const CallExpression &call, exprt &value) const;
-  verilog_function_callt
-  call(const CallExpression &expr, bool as_statement) const;
-
-  symbolt
-  new_property(AssertionKind kind, std::string label, SourceLocation at);
-  void
-  unsupported_property(symbolt &symbol, AssertionKind kind, lowering_gapt gap);
-  constant_exprt delay_bound(const syntax::ExpressionSyntax &, uint32_t) const;
-  exprt repeat_sequence(
-    const SequenceRepetition &,
-    const syntax::SyntaxNode *,
-    exprt,
-    SourceLocation) const;
-  void check_sequence(const exprt &, SourceLocation) const;
-  exprt
-  assertion_expr(const AssertionExpr &, AssertionKind, bool sequence) const;
-  exprt
-  property_condition(const ConcurrentAssertionStatement &, bool module_level);
-  verilog_statementt
-  assertion(const Statement &, const std::string &label, bool module_level);
-  void assertion_item(const Statement &body, SourceLocation at);
-
-  void index_blocks(design_indext &);
-  verilog_statementt assignment(const Expression &e);
-  verilog_statementt local_variable(const VariableSymbol &var, bool loop);
-  verilog_statementt for_loop(const ForLoopStatement &loop);
-  verilog_statementt
-  statement(const Statement &s, bool interface_scope = false);
-  const SignalEventControl &posedge(const TimingControl &timing);
-  const Symbol *clocking_block(const ClockingBlockSymbol &, bool implicit);
-  const Symbol *assertion_clock(const TimingControl &timing);
-  bool shared_clock(const Symbol *) const;
-  exprt disable_condition(const Expression &, bool bound_input = false) const;
-  std::vector<CaseAssertionExpr::ItemGroup>
-  ordered_case(const CaseAssertionExpr &, SourceLocation) const;
-  std::optional<exprt>
-  temporal_property(const AssertionExpr &, AssertionKind, SourceLocation) const;
-  exprt event_term(const TimingControl &timing) const;
-  exprt legacy_event(const TimingControl &timing) const;
-  bool reset_domain(const Symbol *clock) const;
-  bool same_tick(
-    const AssertionExpr &,
-    const Symbol *clock,
-    std::vector<const Expression *> &disables) const;
-  void process(const ProceduralBlockSymbol &p);
-
-  std::optional<exprt> written_identifier(
-    const syntax::ExpressionSyntax &,
-    bool function,
-    bool assertion = false) const;
-  std::optional<exprt>
-  written_constant(const syntax::ExpressionSyntax &expr) const;
-  std::optional<typet> declaration_type(
-    const syntax::DataTypeSyntax *written,
-    bool wire_port = false) const;
-  std::optional<typet>
-  evaluated_enum_base(const syntax::EnumTypeSyntax &spec) const;
   void parameter_item(const ParameterSymbol &parameter);
   void declaration(
     const symbolt &symbol,
@@ -315,13 +77,9 @@ class loweringt
     bool wire_port = false);
   void declaration_item(const ValueSymbol &s);
   void nonansi_port_declarations(const syntax::ModuleDeclarationSyntax &module);
-
   std::string instance_name(const InstanceSymbol &instance) const;
   irep_idt module_name(const InstanceSymbol &instance) const;
   void select_module(const InstanceSymbol &instance);
-
-  using modulet = std::pair<const InstanceSymbol *, module_typet>;
-
   void check_generate_loop(const GenerateBlockArraySymbol &loop) const;
   void members(const Scope &scope, declaration_passt *declarations);
   void generate_block(
@@ -343,14 +101,11 @@ class loweringt
     const PrimitiveInstanceSymbol &gate,
     std::map<const syntax::SyntaxNode *, std::size_t> &groups);
   void lower_module(const InstanceSymbol &instance, module_typet mt);
-
   std::vector<modulet> build_index(
     design_indext &,
     const InstanceSymbol &top,
     const std::vector<std::string> &files);
   symbol_tablet lower_modules(std::vector<modulet> &modules);
-
-  void widen(SourceLocation at, std::string what) const;
   void snapshot(const InstanceSymbol &);
 
 public:
@@ -360,6 +115,8 @@ public:
     message_handlert &m,
     bool strict,
     const design_indext &);
+  loweringt(const loweringt &) = delete;
+
   static symbol_tablet run(
     const driver::Driver &driver,
     const Compilation &,
@@ -377,10 +134,6 @@ public:
     symbol_tablet &,
     std::vector<irep_idt> &);
 };
-
-// Whether an expression has an executable effect (a call or an update);
-// with match, the expression itself may be an assignment or increment.
-bool has_effect(const Expression &, bool match);
 } // namespace slang_to_ebmc
 
 #endif

@@ -1,4 +1,4 @@
-#include "slang_lowering.h"
+#include "slang_context.h"
 
 namespace slang_to_ebmc
 {

@@ -5,7 +5,7 @@
 #include <slang/syntax/AllSyntax.h>
 #include <verilog/sva_expr.h>
 
-#include "slang_lowering.h"
+#include "slang_sva.h"
 
 #include <functional>
 
@@ -1292,12 +1292,13 @@ const char *temporal_retryt::unsafe(
 
 // Slang stores the default separately and visits it last. Both the
 // instance-numbering pass and lowering need the original arm order.
-std::vector<CaseAssertionExpr::ItemGroup>
-loweringt::ordered_case(const CaseAssertionExpr &cases, SourceLocation at) const
+std::vector<CaseAssertionExpr::ItemGroup> sva_lowerert::ordered_case(
+  const CaseAssertionExpr &cases,
+  SourceLocation at) const
 {
   const auto *written = written_operator<CasePropertyExprSyntax>(cases);
   if(!written)
-    gap(at, "property case syntax");
+    ctx.gap(at, "property case syntax");
   std::vector<CaseAssertionExpr::ItemGroup> result;
   auto group = cases.items.begin();
   auto *fallback = cases.defaultCase;
@@ -1306,23 +1307,23 @@ loweringt::ordered_case(const CaseAssertionExpr &cases, SourceLocation at) const
     if(item->as_if<syntax::DefaultPropertyCaseItemSyntax>())
     {
       if(!fallback)
-        gap(at, "property case default");
+        ctx.gap(at, "property case default");
       result.push_back({{}, fallback});
       fallback = nullptr;
     }
     else
     {
       if(group == cases.items.end() || group->expressions.empty())
-        gap(at, "property case items");
+        ctx.gap(at, "property case items");
       result.push_back(*group++);
     }
   }
   if(group != cases.items.end() || fallback)
-    gap(at, "property case count");
+    ctx.gap(at, "property case count");
   return result;
 }
 
-std::optional<exprt> loweringt::temporal_property(
+std::optional<exprt> sva_lowerert::temporal_property(
   const AssertionExpr &a,
   AssertionKind kind,
   SourceLocation at) const
@@ -1335,7 +1336,7 @@ std::optional<exprt> loweringt::temporal_property(
     const auto op = u->op;
     // Only the flat Boolean dual handled by property_condition is admitted.
     if(op == U::Not && u->expr.as_if<StrongWeakAssertionExpr>())
-      gap(at, "nested assertion strength under negation");
+      ctx.gap(at, "nested assertion strength under negation");
     if(!u->range)
     {
       const auto id = op == U::Not           ? ID_sva_not
@@ -1345,20 +1346,20 @@ std::optional<exprt> loweringt::temporal_property(
                       : op == U::SEventually ? ID_sva_s_eventually
                                              : ID_nil;
       if(id == ID_nil)
-        gap(at, "unbounded property operator");
+        ctx.gap(at, "unbounded property operator");
       return node(id, t, {property(u->expr)});
     }
     const auto *syntax = written_operator<UnarySelectPropertyExprSyntax>(*u);
     if(
       !syntax || !syntax->selector || !safe_selector(*syntax->selector) ||
       !u->range->max || *u->range->max < u->range->min)
-      gap(at, "unsafe temporal bound");
+      ctx.gap(at, "unsafe temporal bound");
     const auto lo = u->range->min, hi = *u->range->max;
     if(op == U::NextTime || op == U::SNextTime)
     {
       auto *index = syntax->selector->as_if<syntax::BitSelectSyntax>();
       if(!index || lo != hi)
-        gap(at, "nexttime index");
+        ctx.gap(at, "nexttime index");
       return node(
         op == U::NextTime ? ID_sva_indexed_nexttime : ID_sva_indexed_s_nexttime,
         t,
@@ -1371,7 +1372,7 @@ std::optional<exprt> loweringt::temporal_property(
                                            : ID_nil;
     auto *r = syntax->selector->as_if<syntax::RangeSelectSyntax>();
     if(!r || id == ID_nil)
-      gap(at, "property interval");
+      ctx.gap(at, "property interval");
     delay_bound(*r->left, lo);
     delay_bound(*r->right, hi);
     return node(
@@ -1402,18 +1403,18 @@ std::optional<exprt> loweringt::temporal_property(
     return node(
       ID_sva_if,
       t,
-      {boolean(expression(cond->condition)),
+      {boolean(exprs.expression(cond->condition)),
        property(cond->ifExpr),
        cond->elseExpr ? property(*cond->elseExpr) : nil_exprt{}});
   if(auto *cases = a.as_if<CaseAssertionExpr>())
   {
     const auto value = [&](const Expression &e)
     {
-      auto v = expression(e);
+      auto v = exprs.expression(e);
       if(
-        aggregate_kind(e, v) ||
+        exprs.aggregate_kind(e, v) ||
         v.type().get(ID_C_verilog_type) == ID_verilog_enum)
-        gap(at, "aggregate property case");
+        ctx.gap(at, "aggregate property case");
       return v;
     };
     auto selector = value(cases->expr);
@@ -1427,7 +1428,7 @@ std::optional<exprt> loweringt::temporal_property(
       {
         auto pattern = value(*label);
         if(pattern.type() != selector.type())
-          gap(at, "property case label conversion");
+          ctx.gap(at, "property case label conversion");
         patterns.add_to_operands(std::move(pattern));
       }
       item.add_to_operands(std::move(patterns), property(*arm.body));

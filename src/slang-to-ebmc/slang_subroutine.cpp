@@ -10,8 +10,9 @@ namespace slang_to_ebmc
 // EBMC retains the spelling of a returned literal on a constant parameter.
 // Use slang's evaluation of preceding statements to determine reachability.
 // The evaluated parameter value itself always comes from getValue().
-void loweringt::constant_call_spelling(const CallExpression &call, exprt &value)
-  const
+void expr_lowerert::constant_call_spelling(
+  const CallExpression &call,
+  exprt &value) const
 {
   if(call.isSystemCall())
     return;
@@ -30,14 +31,14 @@ void loweringt::constant_call_spelling(const CallExpression &call, exprt &value)
       !ret->expr || ret->expr->kind != ExpressionKind::IntegerLiteral ||
       !ret->expr->syntax || !sub.returnValVar)
       return;
-    EvalContext eval(current.scope->asSymbol());
+    EvalContext eval(current.names.scope->asSymbol());
     std::vector<ConstantValue> args;
     for(const auto *actual : call.arguments())
       args.push_back(actual->eval(eval));
     if(
       args.size() != sub.getArguments().size() ||
       !eval.pushFrame(sub, call.sourceRange.start(), LookupLocation::max))
-      gap(sub.location, "constant function arguments");
+      ctx.gap(sub.location, "constant function arguments");
     for(size_t i = 0; i < args.size(); ++i)
       eval.createLocal(sub.getArguments()[i], std::move(args[i]));
     eval.createLocal(sub.returnValVar);
@@ -58,13 +59,13 @@ void loweringt::constant_call_spelling(const CallExpression &call, exprt &value)
 
 // Native hierarchical_identifier appends the active named blocks to the
 // full function or task identifier. The implicit return slot is the exception.
-std::string loweringt::frame_suffix(const SubroutineSymbol &sub) const
+std::string statement_lowerert::frame_suffix(const SubroutineSymbol &sub) const
 {
   return std::string(sub.name) + "." +
-         current.prefix.substr(current.instance_prefix_length);
+         current.names.prefix.substr(current.names.instance_prefix_length);
 }
 
-irep_idt loweringt::local_lifetime(const VariableSymbol &var)
+irep_idt statement_lowerert::local_lifetime(const VariableSymbol &var)
 {
   const auto *syntax = var.getSyntax();
   const auto *data = syntax && syntax->parent
@@ -106,13 +107,13 @@ bool design_indext::index_calls(const SubroutineSymbol &sub)
   return recursive;
 }
 
-void loweringt::check_recursion(const SubroutineSymbol &sub) const
+void statement_lowerert::check_recursion(const SubroutineSymbol &sub) const
 {
   // The RTL builder substitutes even the unselected operands of an
   // expression. Require a statement-level base case and no fallthrough.
   const auto *branch = sub.getBody().as_if<ConditionalStatement>();
   if(!branch || !branch->ifFalse || !sub.returnValVar)
-    gap(sub.location, "recursive call chain with early return");
+    ctx.gap(sub.location, "recursive call chain with early return");
   const auto terminal = [&](const Statement &arm)
   {
     if(const auto *ret = arm.as_if<ReturnStatement>())
@@ -126,33 +127,33 @@ void loweringt::check_recursion(const SubroutineSymbol &sub) const
            !assign->isNonBlocking() && !assign->op;
   };
   if(!terminal(branch->ifTrue) || !terminal(*branch->ifFalse))
-    gap(sub.location, "recursive call chain with early return");
+    ctx.gap(sub.location, "recursive call chain with early return");
   sub.getBody().visit(makeVisitor(
     [&](auto &, const ConditionalExpression &expr)
-    { gap(expr.sourceRange.start(), "recursive conditional expression"); },
+    { ctx.gap(expr.sourceRange.start(), "recursive conditional expression"); },
     [&](auto &visitor, const BinaryExpression &expr)
     {
       if(OpInfo::isShortCircuit(expr.op))
-        gap(expr.sourceRange.start(), "recursive short-circuit expression");
+        ctx.gap(expr.sourceRange.start(), "recursive short-circuit expression");
       visitor.visitDefault(expr);
     }));
 }
 
-void loweringt::check_subroutine_exit(SourceLocation at) const
+void statement_lowerert::check_subroutine_exit(SourceLocation at) const
 {
-  const auto &sub = *current.subroutine;
-  if(sub.returnValVar && current.unwritten_locals.count(sub.returnValVar))
-    gap(at, "unassigned function result");
+  const auto &sub = *procedure.subroutine;
+  if(sub.returnValVar && procedure.unwritten_locals.count(sub.returnValVar))
+    ctx.gap(at, "unassigned function result");
   for(const auto *arg : sub.getArguments())
     if(
       arg->direction == ArgumentDirection::Out &&
-      current.unwritten_locals.count(arg))
-      gap(at, "unassigned output argument");
+      procedure.unwritten_locals.count(arg))
+      ctx.gap(at, "unassigned output argument");
 }
 
 // Register signatures before lowering any body, including mutually visible
 // functions. Each instance has its own slang symbols and native prefix.
-void loweringt::declare_subroutine(
+void statement_lowerert::declare_subroutine(
   const SubroutineSymbol &sub,
   design_indext &builder)
 {
@@ -160,11 +161,11 @@ void loweringt::declare_subroutine(
   const auto *decl =
     syntax ? syntax->as_if<syntax::FunctionDeclarationSyntax>() : nullptr;
   if(!decl || sub.thisVar || sub.name.empty())
-    gap(sub.location, "subroutine declaration");
+    ctx.gap(sub.location, "subroutine declaration");
   const auto &proto = *decl->prototype;
   const bool task = sub.subroutineKind == SubroutineKind::Task;
   if(task && proto.lifetime)
-    gap(sub.location, "explicit task lifetime");
+    ctx.gap(sub.location, "explicit task lifetime");
   if(builder.index_calls(sub))
     check_recursion(sub);
 
@@ -172,14 +173,15 @@ void loweringt::declare_subroutine(
   if(task)
     result = empty_typet{};
   else if(sub.returnValVar)
-    result = type(sub.getReturnType(), sub.location, sub.returnValVar);
+    result = types.type(sub.getReturnType(), sub.location, sub.returnValVar);
 
   const std::string name{sub.name};
-  auto symbol = named_symbol(name, code_typet{{}, result}, sub.location);
-  identifiers.emplace(&sub, symbol.name);
-  add(std::move(symbol));
+  auto symbol =
+    current.named_symbol(ctx, name, code_typet{{}, result}, sub.location);
+  ctx.identifiers.emplace(&sub, symbol.name);
+  ctx.add(std::move(symbol));
   auto &code =
-    to_code_type(symbols.get_writeable_ref(identifiers.at(&sub)).type);
+    to_code_type(ctx.symbols.get_writeable_ref(ctx.identifiers.at(&sub)).type);
   sub.getBody().visit(makeVisitor(
     [&](auto &, const VariableDeclStatement &local)
     {
@@ -194,31 +196,33 @@ void loweringt::declare_subroutine(
 
   // Native collects ANSI formals before the return slot and old-style
   // body declarations after it. This order fixes exported netlist IDs.
-  const auto length = current.prefix.size();
+  auto &names = current.names;
+  const auto length = names.prefix.size();
   const auto add_slot = [&]
   {
     if(!sub.returnValVar)
       return;
-    current.prefix += name + ".";
-    auto slot = named_symbol(name, result, sub.location);
+    names.prefix += name + ".";
+    auto slot = current.named_symbol(ctx, name, result, sub.location);
     slot.is_lvalue = true;
-    identifiers.emplace(sub.returnValVar, slot.name);
-    add(std::move(slot));
-    current.prefix.resize(length);
+    ctx.identifiers.emplace(sub.returnValVar, slot.name);
+    ctx.add(std::move(slot));
+    names.prefix.resize(length);
   };
   if(!proto.portList)
     add_slot();
-  current.prefix += frame_suffix(sub);
+  names.prefix += frame_suffix(sub);
   for(const auto *arg : sub.getArguments())
   {
-    check_attributes(*arg);
+    ctx.check_attributes(*arg);
     if(
       arg->direction == ArgumentDirection::Ref || arg->getMergedVariable() ||
       arg->getDefaultValue())
-      gap(arg->location, "reference, redeclared or default formal");
-    auto formal = named_symbol(
+      ctx.gap(arg->location, "reference, redeclared or default formal");
+    auto formal = current.named_symbol(
+      ctx,
       std::string(arg->name),
-      type(arg->getType(), arg->location, arg),
+      types.type(arg->getType(), arg->location, arg),
       arg->location);
     formal.is_lvalue = true;
     formal.is_input = arg->direction != ArgumentDirection::Out;
@@ -228,26 +232,27 @@ void loweringt::declare_subroutine(
     p.set_identifier(formal.name);
     p.set(ID_input, formal.is_input);
     p.set(ID_output, formal.is_output);
-    identifiers.emplace(arg, formal.name);
-    add(std::move(formal));
+    ctx.identifiers.emplace(arg, formal.name);
+    ctx.add(std::move(formal));
   }
-  current.prefix.resize(length);
+  names.prefix.resize(length);
   if(proto.portList)
     add_slot();
 }
 
-void loweringt::subroutine_item(const SubroutineSymbol &sub)
+void statement_lowerert::subroutine_item(const SubroutineSymbol &sub)
 {
   const auto &syntax = sub.getSyntax()->as<syntax::FunctionDeclarationSyntax>();
   const auto &proto = *syntax.prototype;
   const bool task = sub.subroutineKind == SubroutineKind::Task;
   verilog_function_or_task_declt decl{task ? ID_task : ID_function};
-  decl.add_source_location() = location(sources, sub.location);
-  const auto &identifier = identifiers.at(&sub);
+  decl.add_source_location() = location(ctx.sources, sub.location);
+  auto &names = current.names;
+  const auto &identifier = ctx.identifiers.at(&sub);
   auto &d = decl.declarators().emplace_back();
   d.id(ID_verilog_identifier);
   d.set(ID_base_name, std::string(sub.name));
-  d.set(ID_scope, current.lexical_prefix);
+  d.set(ID_scope, names.lexical_prefix);
   d.identifier(identifier);
   if(!task)
   {
@@ -258,24 +263,24 @@ void loweringt::subroutine_item(const SubroutineSymbol &sub)
                                                            : ID_static);
     if(!sub.returnValVar)
       decl.type() = typet{ID_verilog_void};
-    else if(auto raw = declaration_type(proto.returnType.get()))
+    else if(auto raw = types.declaration_type(proto.returnType.get()))
       decl.type() = std::move(*raw);
     else
-      gap(sub.location, "function result type");
+      ctx.gap(sub.location, "function result type");
   }
 
-  const auto *outer = current.scope;
-  const auto length = current.prefix.size();
-  const auto lexical = current.lexical_prefix.size();
-  current.prefix += frame_suffix(sub);
-  current.lexical_prefix += std::string(sub.name) + ".";
-  current.scope = &sub;
-  current.subroutine = &sub;
+  const auto *outer = names.scope;
+  const auto length = names.prefix.size();
+  const auto lexical = names.lexical_prefix.size();
+  names.prefix += frame_suffix(sub);
+  names.lexical_prefix += std::string(sub.name) + ".";
+  names.scope = &sub;
+  procedure.subroutine = &sub;
   if(sub.returnValVar)
-    current.unwritten_locals.insert(sub.returnValVar);
+    procedure.unwritten_locals.insert(sub.returnValVar);
   const auto args = sub.getArguments();
   if(proto.portList && proto.portList->ports.size() != args.size())
-    gap(sub.location, "subroutine port list");
+    ctx.gap(sub.location, "subroutine port list");
   if(proto.portList)
     decl.ports();
   decl.declarations();
@@ -283,7 +288,7 @@ void loweringt::subroutine_item(const SubroutineSymbol &sub)
   {
     const auto &arg = *args[i];
     if(arg.direction == ArgumentDirection::Out)
-      current.unwritten_locals.insert(&arg);
+      procedure.unwritten_locals.insert(&arg);
     const auto *written = arg.getDeclaredType()->getTypeSyntax();
     bool implicit = false;
     if(proto.portList)
@@ -291,7 +296,7 @@ void loweringt::subroutine_item(const SubroutineSymbol &sub)
       const auto *port =
         proto.portList->ports[i]->as_if<syntax::FunctionPortSyntax>();
       if(!port || port->varKeyword || !port->attributes.empty())
-        gap(arg.location, "subroutine port syntax");
+        ctx.gap(arg.location, "subroutine port syntax");
       written = port->dataType;
       implicit = !port->direction;
     }
@@ -303,27 +308,27 @@ void loweringt::subroutine_item(const SubroutineSymbol &sub)
                                                 : ID_inout);
     if(!written)
       port.type() = typet{ID_nil};
-    else if(auto raw = declaration_type(written))
+    else if(auto raw = types.declaration_type(written))
       port.type() = std::move(*raw);
     else
-      gap(arg.location, "subroutine port type");
+      ctx.gap(arg.location, "subroutine port type");
     auto &formal = port.declarators().emplace_back();
     formal.id(ID_declarator);
     const auto *previous = outer->find(arg.name);
     const bool shadow =
       previous &&
-      sources.isBeforeInCompilationUnit(previous->location, arg.location)
+      ctx.sources.isBeforeInCompilationUnit(previous->location, arg.location)
         .value_or(false);
     formal.set(
       ID_scope,
-      shadow ? current.lexical_prefix.substr(0, lexical) + std::string(arg.name)
-             : current.lexical_prefix);
+      shadow ? names.lexical_prefix.substr(0, lexical) + std::string(arg.name)
+             : names.lexical_prefix);
     formal.set(ID_base_name, std::string(arg.name));
     if(proto.portList)
       decl.ports().push_back(std::move(port));
     else
     {
-      const auto &s = symbols.lookup_ref(identifiers.at(&arg));
+      const auto &s = ctx.symbols.lookup_ref(ctx.identifiers.at(&arg));
       formal.identifier(s.name);
       formal.type() = s.type;
       decl.declarations().push_back(std::move(port));
@@ -332,14 +337,14 @@ void loweringt::subroutine_item(const SubroutineSymbol &sub)
 
   for(const auto &member : sub.members())
   {
-    check_attributes(member);
+    ctx.check_attributes(member);
     if(
       &member == sub.returnValVar ||
       member.kind == SymbolKind::FormalArgument ||
       member.kind == SymbolKind::StatementBlock)
       continue;
     if(member.kind != SymbolKind::Variable)
-      gap(
+      ctx.gap(
         member.location,
         "subroutine member " + std::string(toString(member.kind)));
   }
@@ -364,28 +369,28 @@ void loweringt::subroutine_item(const SubroutineSymbol &sub)
   else
     emit(bound);
   check_subroutine_exit(sub.location);
-  auto &value = symbols.get_writeable_ref(identifier).value;
+  auto &value = ctx.symbols.get_writeable_ref(identifier).value;
   value = body;
   value.add(ID_verilog_declarations) = decl.find(ID_verilog_declarations);
   current.items.module_items().push_back(std::move(decl));
-  current.unwritten_locals.clear();
-  current.prefix.resize(length);
-  current.lexical_prefix.resize(lexical);
-  current.scope = outer;
-  current.subroutine = nullptr;
+  procedure.unwritten_locals.clear();
+  names.prefix.resize(length);
+  names.lexical_prefix.resize(lexical);
+  names.scope = outer;
+  procedure.subroutine = nullptr;
   current.last_declaration = nullptr;
 }
 
 verilog_function_callt
-loweringt::call(const CallExpression &expr, bool as_statement) const
+expr_lowerert::call(const CallExpression &expr, bool as_statement) const
 {
   const auto at = expr.sourceRange.start();
   if(expr.isSystemCall() || expr.thisClass())
-    gap(at, "system or method call");
+    ctx.gap(at, "system or method call");
   const auto *sub = std::get<const SubroutineSymbol *>(expr.subroutine);
-  const auto binding = identifiers.find(sub);
-  if(binding == identifiers.end())
-    gap(at, "unbound subroutine " + std::string(sub->name));
+  const auto binding = ctx.identifiers.find(sub);
+  if(binding == ctx.identifiers.end())
+    ctx.gap(at, "unbound subroutine " + std::string(sub->name));
   if(
     const auto *syntax =
       expr.syntax ? expr.syntax->as_if<syntax::InvocationExpressionSyntax>()
@@ -394,34 +399,34 @@ loweringt::call(const CallExpression &expr, bool as_statement) const
     if(
       !syntax->attributes.empty() ||
       syntax->left->kind != syntax::SyntaxKind::IdentifierName)
-      gap(at, "qualified or attributed subroutine call");
+      ctx.gap(at, "qualified or attributed subroutine call");
     if(as_statement && syntax->arguments)
       for(const auto *arg : syntax->arguments->parameters)
         if(arg->kind != syntax::SyntaxKind::OrderedArgument)
-          gap(at, "named statement argument");
+          ctx.gap(at, "named statement argument");
   }
   // The native statement-call path has no return slot for an explicit
   // return expression. Assignment to the function name remains valid.
-  if(as_statement && design.value_returns.count(sub))
-    gap(at, "discarded function return expression");
-  if(!current.subroutine && design.reaches_recursion.at(sub))
+  if(as_statement && ctx.design.value_returns.count(sub))
+    ctx.gap(at, "discarded function return expression");
+  if(!procedure.subroutine && ctx.design.reaches_recursion.at(sub))
   {
     // Native expands calls in RTL. Admit recursion only when slang can
     // establish a finite result at this entry, retaining the original call.
     if(!sub->returnValVar || sub->hasOutputArgs())
-      gap(at, "recursive task or output call");
-    EvalContext eval(current.scope->asSymbol());
+      ctx.gap(at, "recursive task or output call");
+    EvalContext eval(current.names.scope->asSymbol());
     const auto value = expr.eval(eval);
     if(!value.isInteger() || value.integer().hasUnknown())
-      gap(at, "nonconstant recursion");
+      ctx.gap(at, "nonconstant recursion");
   }
   if(!as_statement && !sub->returnValVar)
-    gap(at, "task or void function used as an expression");
-  const auto &symbol = symbols.lookup_ref(binding->second);
+    ctx.gap(at, "task or void function used as an expression");
+  const auto &symbol = ctx.symbols.lookup_ref(binding->second);
   const auto &code = to_code_type(symbol.type);
   const auto args = expr.arguments();
   if(args.size() != code.parameters().size())
-    gap(at, "argument count");
+    ctx.gap(at, "argument count");
   verilog_function_callt result;
   result.function() = symbol.symbol_expr();
   if(!as_statement)
@@ -435,16 +440,16 @@ loweringt::call(const CallExpression &expr, bool as_statement) const
       // belongs in the native argument list. RTL performs copy-back.
       const auto *assignment = args[i]->as_if<AssignmentExpression>();
       if(!assignment)
-        gap(at, "output argument");
+        ctx.gap(at, "output argument");
       auto target = expression(assignment->left(), !formal.get_bool(ID_input));
       if(!same_layout(target.type(), formal.type()))
-        gap(at, "output conversion");
+        ctx.gap(at, "output conversion");
       result.arguments().push_back(std::move(target));
     }
     else
       result.arguments().push_back(assignment_value(*args[i], formal.type()));
   }
-  result.add_source_location() = location(sources, at);
+  result.add_source_location() = location(ctx.sources, at);
   return result;
 }
 } // namespace slang_to_ebmc

@@ -5,19 +5,19 @@
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxPrinter.h>
 
-#include "slang_lowering.h"
+#include "slang_expr.h"
 
 namespace slang_to_ebmc
 {
-typet loweringt::type(
+typet type_lowerert::type(
   const Type &t,
   SourceLocation at,
   const ValueSymbol *decl,
   bool storage,
   const syntax::DataTypeSyntax *alias_target) const
 {
-  if(t.kind == SymbolKind::TypeAlias && !identifiers.count(&t))
-    gap(at, "unregistered typedef");
+  if(t.kind == SymbolKind::TypeAlias && !ctx.identifiers.count(&t))
+    ctx.gap(at, "unregistered typedef");
   // A typedef name stands for its target as written (1800-2017 6.18): keep
   // the target's keyword (logic, reg, ...) and ranges, as native does, down
   // to the element type of an array alias.
@@ -51,17 +51,17 @@ typet loweringt::type(
   const auto &c = t.getCanonicalType();
   if(const auto *enumeration = c.as_if<EnumType>())
   {
-    const auto found = identifiers.find(enumeration);
-    if(found == identifiers.end())
-      gap(at, "unregistered enum type");
+    const auto found = ctx.identifiers.find(enumeration);
+    if(found == ctx.identifiers.end())
+      ctx.gap(at, "unregistered enum type");
     const auto &base = enumeration->baseType.getCanonicalType();
     if(base.as_if<ScalarType>())
-      widen(at, "scalar enum base");
+      ctx.recovery.widen(at, "scalar enum base");
     auto result = type(base, at, nullptr, false);
     if(const auto *vector = base.as_if<PackedArrayType>())
     {
       if(result.id() != ID_signedbv && result.id() != ID_unsignedbv)
-        gap(at, "multidimensional enum base");
+        ctx.gap(at, "multidimensional enum base");
       auto &v = to_verilog_vector_type(result);
       v.increasing(!vector->range.isDescending());
       v.offset(vector->range.lower());
@@ -76,18 +76,18 @@ typet loweringt::type(
   {
     const auto *u = c.as_if<PackedUnionType>();
     if(c.isUnpackedUnion() || (u && (u->isTagged || u->isSoft)) || c.isSigned())
-      gap(at, "signed or unsupported aggregate");
+      ctx.gap(at, "signed or unsupported aggregate");
     struct_union_typet::componentst fields;
     for(const auto &field : c.as<Scope>().membersOfType<FieldSymbol>())
     {
-      check_attributes(field);
+      ctx.check_attributes(field);
       if(field.getInitializer())
-        gap(field.location, "field initializer");
+        ctx.gap(field.location, "field initializer");
       auto &component = fields.emplace_back();
       component.set_name(std::string(field.name));
       component.set_base_name(component.get_name());
       component.type() = type(field.getType(), field.location, &field, false);
-      component.add_source_location() = location(sources, field.location);
+      component.add_source_location() = location(ctx.sources, field.location);
     }
     struct_union_typet result{
       c.isStruct() ? ID_struct : ID_union, std::move(fields)};
@@ -116,7 +116,7 @@ typet loweringt::type(
   if(
     !predefined && !c.as_if<ScalarType>() &&
     !(packed && packed->elementType.getCanonicalType().as_if<ScalarType>()))
-    gap(at, "type " + t.toString());
+    ctx.gap(at, "type " + t.toString());
 
   const auto width = c.getBitWidth();
   auto bits = c.isSigned() ? typet{signedbv_typet{width}}
@@ -173,11 +173,11 @@ typet loweringt::type(
   return bits;
 }
 
-exprt loweringt::literal(const SVInt &n, const typet &t, SourceLocation at)
+exprt type_lowerert::literal(const SVInt &n, const typet &t, SourceLocation at)
   const
 {
   if(n.hasUnknown())
-    gap(at, "X/Z literal");
+    ctx.gap(at, "X/Z literal");
   mp_integer value = 0;
   for(unsigned i = n.getBitWidth(); i > 0; --i)
   {
@@ -190,7 +190,7 @@ exprt loweringt::literal(const SVInt &n, const typet &t, SourceLocation at)
 
 // Native retains the written range and parameter expressions alongside the
 // evaluated type and value. These nodes carry the parser's lexical scope.
-std::optional<exprt> loweringt::written_identifier(
+std::optional<exprt> type_lowerert::written_identifier(
   const syntax::ExpressionSyntax &id,
   bool function,
   bool assertion) const
@@ -211,7 +211,7 @@ std::optional<exprt> loweringt::written_identifier(
   // A name the module does not declare may be a compilation-unit item. Native
   // scopes it as $unit::<name>; a module-level declaration shadows it.
   if(!declaration && !function)
-    for(const auto *unit : compilation.getCompilationUnits())
+    for(const auto *unit : ctx.compilation.getCompilationUnits())
       if(const auto *item = unit->find(name))
       {
         exprt ref{ID_verilog_identifier};
@@ -219,8 +219,8 @@ std::optional<exprt> loweringt::written_identifier(
         ref.set(ID_scope, "$unit::" + name);
         if(assertion)
         {
-          auto it = identifiers.find(item);
-          if(it == identifiers.end())
+          auto it = ctx.identifiers.find(item);
+          if(it == ctx.identifiers.end())
             return {};
           ref.set(ID_preresolved, it->second);
         }
@@ -258,8 +258,8 @@ std::optional<exprt> loweringt::written_identifier(
     auto *param = declaration->as_if<ParameterSymbol>();
     if(!param || !param->isFromGenvar())
     {
-      auto it = identifiers.find(declaration);
-      if(it == identifiers.end())
+      auto it = ctx.identifiers.find(declaration);
+      if(it == ctx.identifiers.end())
         return {};
       ref.set(ID_preresolved, it->second);
     }
@@ -268,7 +268,7 @@ std::optional<exprt> loweringt::written_identifier(
 }
 
 std::optional<exprt>
-loweringt::written_constant(const syntax::ExpressionSyntax &expr) const
+type_lowerert::written_constant(const syntax::ExpressionSyntax &expr) const
 {
   using K = syntax::SyntaxKind;
   if(const auto *parens = expr.as_if<syntax::ParenthesizedExpressionSyntax>())
@@ -339,7 +339,7 @@ loweringt::written_constant(const syntax::ExpressionSyntax &expr) const
   return {};
 }
 
-std::optional<typet> loweringt::declaration_type(
+std::optional<typet> type_lowerert::declaration_type(
   const syntax::DataTypeSyntax *written,
   bool wire_port) const
 {
@@ -347,7 +347,7 @@ std::optional<typet> loweringt::declaration_type(
     return {};
   if(const auto *spec = written->as_if<syntax::EnumTypeSyntax>())
   {
-    auto name = design.block_ids.find(spec);
+    auto name = ctx.design.block_ids.find(spec);
     // A plain `int` base is the default; native's parser records it as nil.
     const auto *atom =
       spec->baseType ? spec->baseType->as_if<syntax::IntegerTypeSyntax>()
@@ -359,15 +359,15 @@ std::optional<typet> loweringt::declaration_type(
                   : std::optional<typet>{typet{ID_nil}};
     if(!base && spec->baseType && !plain_int)
       base = evaluated_enum_base(*spec);
-    if(!base || name == design.block_ids.end() || !spec->dimensions.empty())
-      gap(spec->sourceRange().start(), "enum declaration");
+    if(!base || name == ctx.design.block_ids.end() || !spec->dimensions.empty())
+      ctx.gap(spec->sourceRange().start(), "enum declaration");
     verilog_enum_typet result{std::move(*base), {}};
     result.set(ID_base_name, name->second);
     result.set(ID_verilog_scope_prefix, current.lexical_prefix);
     for(const auto *member : spec->members)
     {
       if(!member->dimensions.empty())
-        gap(member->sourceRange().start(), "ranged enumerator");
+        ctx.gap(member->sourceRange().start(), "ranged enumerator");
       auto &entry = result.enum_names().emplace_back();
       entry.base_name(std::string(member->name.valueText()));
       entry.set(ID_verilog_scope_prefix, current.lexical_prefix);
@@ -382,13 +382,13 @@ std::optional<typet> loweringt::declaration_type(
         {
           // Any other initializer used to send the whole design to native.
           // An enumerator not declared for this scope keeps the plain gap.
-          const auto it = design.enumerators.find({current.prefix, member});
-          if(it == design.enumerators.end())
-            gap(member->sourceRange().start(), "enum initializer");
-          widen(member->sourceRange().start(), "enum initializer");
+          const auto it = ctx.design.enumerators.find({current.prefix, member});
+          if(it == ctx.design.enumerators.end())
+            ctx.gap(member->sourceRange().start(), "enum initializer");
+          ctx.recovery.widen(member->sourceRange().start(), "enum initializer");
           const auto &evaluated = it->second->getValue();
           if(!evaluated.isInteger() || evaluated.integer().hasUnknown())
-            gap(member->sourceRange().start(), "four-state enum value");
+            ctx.gap(member->sourceRange().start(), "four-state enum value");
           exprt number{ID_constant};
           if(init.kind == syntax::SyntaxKind::IntegerVectorExpression)
           {
@@ -422,13 +422,13 @@ std::optional<typet> loweringt::declaration_type(
     const auto *id = named->name->as_if<syntax::IdentifierNameSyntax>();
     const auto *sel = named->name->as_if<syntax::IdentifierSelectNameSyntax>();
     if(!id && !sel)
-      gap(written->sourceRange().start(), "qualified typedef");
+      ctx.gap(written->sourceRange().start(), "qualified typedef");
     // A typedef can be used in a nested generate scope. Resolve its
     // declaration just as for an identifier in a written range.
     const auto ref =
       id ? written_constant(*id) : written_identifier(*sel, false);
     if(!ref)
-      gap(written->sourceRange().start(), "unresolved typedef");
+      ctx.gap(written->sourceRange().start(), "unresolved typedef");
     typet result = verilog_typedef_typet{ref->get(ID_base_name)};
     result.set(ID_scope, ref->get(ID_scope));
     if(sel)
@@ -437,27 +437,28 @@ std::optional<typet> loweringt::declaration_type(
       {
         const auto *selector = sel->selectors[i - 1]->selector;
         if(!selector || selector->kind != syntax::SyntaxKind::SimpleRangeSelect)
-          gap(written->sourceRange().start(), "packed array of typedef");
+          ctx.gap(written->sourceRange().start(), "packed array of typedef");
         const auto &bounds = selector->as<syntax::RangeSelectSyntax>();
         exprt values;
         for(const auto *bound : {bounds.left.get(), bounds.right.get()})
         {
           auto value = written_constant(*bound);
           if(!value)
-            gap(written->sourceRange().start(), "packed array of typedef");
+            ctx.gap(written->sourceRange().start(), "packed array of typedef");
           values.add_to_operands(std::move(*value));
         }
         result = typet{ID_verilog_packed_array, std::move(result)};
         result.add(ID_range) = std::move(values);
       }
-      widen(written->sourceRange().start(), "packed array of typedef");
+      ctx.recovery.widen(
+        written->sourceRange().start(), "packed array of typedef");
     }
     return result;
   }
   if(const auto *record = written->as_if<syntax::StructUnionTypeSyntax>())
   {
     if(record->taggedOrSoft || record->signing || !record->dimensions.empty())
-      gap(record->sourceRange().start(), "aggregate declaration");
+      ctx.gap(record->sourceRange().start(), "aggregate declaration");
     typet result{
       record->kind == syntax::SyntaxKind::StructType ? ID_struct : ID_union};
     if(record->packed)
@@ -467,13 +468,14 @@ std::optional<typet> loweringt::declaration_type(
     {
       auto raw = declaration_type(group->type);
       if(!raw || !group->attributes.empty() || group->randomQualifier)
-        gap(group->sourceRange().start(), "field declaration");
+        ctx.gap(group->sourceRange().start(), "field declaration");
       verilog_declt field;
       field.type() = std::move(*raw);
       for(const auto *name : group->declarators)
       {
         if(!name->dimensions.empty() || name->initializer)
-          gap(name->sourceRange().start(), "field dimensions or initializer");
+          ctx.gap(
+            name->sourceRange().start(), "field dimensions or initializer");
         verilog_declaratort d;
         d.id(ID_declarator);
         d.type() = typet{ID_nil};
@@ -534,10 +536,10 @@ std::optional<typet> loweringt::declaration_type(
 }
 
 std::optional<typet>
-loweringt::evaluated_enum_base(const syntax::EnumTypeSyntax &spec) const
+type_lowerert::evaluated_enum_base(const syntax::EnumTypeSyntax &spec) const
 {
-  const auto it = design.enum_bases.find({current.prefix, &spec});
-  if(it == design.enum_bases.end())
+  const auto it = ctx.design.enum_bases.find({current.prefix, &spec});
+  if(it == ctx.design.enum_bases.end())
     return {};
   const auto *integer =
     spec.baseType ? spec.baseType->as_if<syntax::IntegerTypeSyntax>() : nullptr;
@@ -559,7 +561,7 @@ loweringt::evaluated_enum_base(const syntax::EnumTypeSyntax &spec) const
   const auto *vector = canonical.as_if<PackedArrayType>();
   if(!vector || !vector->elementType.getCanonicalType().as_if<ScalarType>())
     return {};
-  widen(spec.sourceRange().start(), "enum declaration");
+  ctx.recovery.widen(spec.sourceRange().start(), "enum declaration");
   typet raw{
     integer->kind == K::RegType   ? ID_reg
     : integer->kind == K::BitType ? ID_verilog_bit

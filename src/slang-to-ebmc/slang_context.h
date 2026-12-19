@@ -1,0 +1,238 @@
+#ifndef EBMC_SLANG_CONTEXT_H
+#define EBMC_SLANG_CONTEXT_H
+
+#include <util/message.h>
+#include <util/symbol_table.h>
+
+#include <slang/ast/ASTVisitor.h>
+#include <slang/driver/Driver.h>
+#include <slang/syntax/SyntaxFwd.h>
+#include <slang/syntax/SyntaxNode.h>
+#include <slang/util/ScopeGuard.h>
+#include <verilog/verilog_expr.h>
+#include <verilog/verilog_typecheck_base.h>
+#include <verilog/verilog_types.h>
+
+#include "slang_frontend.h"
+#include "slang_index.h"
+
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace slang_to_ebmc
+{
+using namespace slang;
+using namespace slang::ast;
+
+struct lowering_gapt
+{
+  source_locationt location;
+  std::string construct;
+};
+
+source_locationt location(const SourceManager &sources, SourceLocation loc);
+enum class assertion_checkt
+{
+  elaborated,
+  incomplete,
+  retry
+};
+const ConcurrentAssertionStatement *
+module_assertion(const ProceduralBlockSymbol &);
+const SimpleAssertionExpr *state_predicate(const AssertionExpr &);
+bool declared_disable(const AssertionExpr &);
+// Dominance order: none < cost < unsafe. Any unsafe hazard overrides a
+// cost hazard during whole-design retry; do not reorder these enumerators.
+enum class temporal_hazard_kindt
+{
+  none,
+  cost,
+  unsafe
+};
+static_assert(
+  temporal_hazard_kindt::none < temporal_hazard_kindt::cost &&
+  temporal_hazard_kindt::cost < temporal_hazard_kindt::unsafe);
+
+struct temporal_hazardt
+{
+  temporal_hazard_kindt kind = temporal_hazard_kindt::none;
+  const char *reason = nullptr;
+  explicit operator bool() const
+  {
+    return kind != temporal_hazard_kindt::none;
+  }
+};
+
+struct async_resett
+{
+  const Symbol *clock, *reset;
+};
+
+struct clock_auditt
+{
+  struct clockt
+  {
+    EdgeKind edge = EdgeKind::PosEdge;
+    const Symbol *symbol = nullptr;
+    std::string label;
+    SourceLocation location;
+  };
+  std::vector<clockt> clocks;
+  bool unrecognized = false;
+  SourceLocation unrecognized_at;
+  bool single_clock() const
+  {
+    return !unrecognized && clocks.size() <= 1;
+  }
+};
+
+bool direct_input(const Symbol &signal);
+const Symbol *process_edge(const TimingControl &timing);
+std::optional<async_resett> async_reset(const TimedStatement &);
+clock_auditt audit_clock_domains(Compilation &compilation);
+
+// On a retry, native decides abort exactness; the other hazards stay.
+temporal_hazardt temporal_hazard(
+  const AssertionExpr &,
+  bool disabled,
+  bool cover,
+  bool retry = false);
+std::map<const Expression *, uint32_t> history_frames(const AssertionExpr &);
+struct temporal_retryt
+{
+  std::set<const syntax::SyntaxNode *> checked;
+  std::optional<std::pair<SourceLocation, const char *>> cost_warning;
+  void bind(Compilation &, const SourceManager &, bool single_clock);
+  // The reason a statement or node cannot be handed to native, or nullptr.
+  const char *
+  unsafe(const syntax::SyntaxNode &, const std::set<std::string_view> &) const;
+};
+
+void check_assertion_bindings(
+  Compilation &compilation,
+  const SourceManager &sources,
+  assertion_checkt mode,
+  messaget &message);
+exprt node(irep_idt id, typet type, exprt::operandst operands);
+exprt boolean(exprt value);
+
+inline bool aggregate(const typet &type)
+{
+  return type.id() == ID_array || type.id() == ID_struct ||
+         type.id() == ID_union;
+}
+
+// Whether an expression has an executable effect (a call or an update);
+// with match, the expression itself may be an assignment or increment.
+bool has_effect(const Expression &, bool match);
+
+// Recovery spans the whole design, including module changes.
+struct recovery_statet
+{
+  const bool strict;
+  std::vector<lowering_gapt> property_gaps{};
+  // A construct that used to send the whole design to native and is now
+  // lowered or ignored (a compilation-unit typedef, a sized enum initializer,
+  // an attribute native ignores): its first location and name. Design-wide,
+  // not per instance.
+  mutable std::optional<std::pair<SourceLocation, std::string>> widened{};
+  // Inside property-local recovery (a named assertion declaration, an
+  // assertion, a default disable): its gaps never send the design to native,
+  // so nothing lowered there widens the design.
+  std::size_t property_depth = 0;
+  std::map<const Symbol *, lowering_gapt> invalid_declarations{};
+
+  [[nodiscard]] auto property_scope()
+  {
+    ++property_depth;
+    return ScopeGuard([this] { --property_depth; });
+  }
+
+  void widen(SourceLocation at, std::string what) const;
+  void
+  unsupported_property(symbolt &symbol, AssertionKind kind, lowering_gapt gap);
+};
+
+struct lowering_contextt
+{
+  const SourceManager &sources;
+  const Compilation &compilation;
+  const design_indext &design;
+  recovery_statet recovery;
+  const irep_idt root = verilog_module_symbol(verilog_root_module_name());
+  std::map<const Symbol *, irep_idt> identifiers{};
+  symbol_tablet symbols{};
+
+  [[noreturn]] void gap(SourceLocation at, std::string what) const;
+  void add(symbolt symbol);
+  void check_attributes(const Symbol &s) const;
+};
+
+struct module_scopet
+{
+  std::string prefix;
+  size_t instance_prefix_length = 0;
+  irep_idt module;
+  const Scope *scope = nullptr;
+  std::string lexical_prefix;
+  const syntax::ModuleDeclarationSyntax *module_source = nullptr;
+  bool top = false;
+  bool generate_region = false;
+};
+
+// Names, output and clock constraints shared by RTL and assertions.
+struct module_contextt
+{
+  module_scopet names;
+  const syntax::SyntaxNode *last_declaration = nullptr;
+  verilog_module_exprt items;
+  const Symbol *clock = nullptr;
+  const Symbol *process_clock = nullptr;
+  const Expression *compound_lhs = nullptr;
+
+  symbolt named_symbol(
+    const lowering_contextt &ctx,
+    irep_idt base,
+    const typet &t,
+    SourceLocation at) const;
+  const SignalEventControl &
+  posedge(const lowering_contextt &ctx, const TimingControl &timing) const;
+  bool reset_domain(const design_indext &design, const Symbol *clock) const;
+};
+
+enum class assertion_sitet
+{
+  module,
+  procedural,
+  restricted
+};
+
+struct procedure_statet
+{
+  const SubroutineSymbol *subroutine = nullptr;
+  std::set<const Symbol *> unwritten_locals;
+  unsigned loop_depth = 0;
+  bool unevaluated_branch = false;
+
+  assertion_sitet assertion_site() const
+  {
+    return subroutine || loop_depth ? assertion_sitet::restricted
+                                    : assertion_sitet::procedural;
+  }
+};
+
+// Expression lowering only needs the current sampling and local bindings.
+struct sampling_statet
+{
+  bool active = false;
+  bool shared = false;
+  // Earliest frame after an attempt's start for each sampled call.
+  std::map<const Expression *, uint32_t> frames;
+  std::map<const Symbol *, exprt> locals;
+};
+} // namespace slang_to_ebmc
+
+#endif
