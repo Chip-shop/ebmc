@@ -366,8 +366,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   if(*depth > 4096)
     ctx.gap(at, "$past depth exceeds 4096 cycles");
 
-  // Native cold samples are zero. Require history for every procedural
-  // guard (even a bit can start high) and for four-state SVA operands.
+  // Procedural guards and four-state inputs still require proven history.
   const auto &input = *args[0];
   if(!input.type->isIntegral())
     ctx.gap(at, "non-two-state sample");
@@ -433,6 +432,63 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   }
   if(aggregate(value.type()) || is_four_valued(value))
     ctx.gap(at, "aggregate or four-state sample");
+  // IEEE 1800 16.5.1: evaluate the expression with each static variable
+  // at its declaration default. Slang handles casts, selects and widths.
+  // Keep the native zero history for zero defaults and warm-only samples.
+  const auto frame = samples.frames.find(&call);
+  if(
+    !input.type->isFourState() && !cold &&
+    (frame == samples.frames.end() || frame->second < *depth))
+  {
+    EvalContext eval(
+      ASTContext(*current.names.scope, LookupLocation::max),
+      EvalFlags::IsScript);
+    eval.pushEmptyFrame();
+    auto initial = [&](const ValueSymbol &symbol)
+    {
+      if(const auto *var = symbol.as_if<VariableSymbol>())
+      {
+        if(var->lifetime != VariableLifetime::Static)
+          ctx.gap(at, "automatic cold sample");
+        if(const auto *init = var->getInitializer())
+        {
+          EvalContext constants(var->getParentScope()->asSymbol());
+          auto result = init->eval(constants);
+          if(!result || !constants.getAllDiagnostics().empty())
+            ctx.gap(at, "nonconstant cold sample");
+          return result;
+        }
+      }
+      return symbol.getType().getDefaultValue();
+    };
+    input.visit(makeVisitor(
+      [&](auto &, const NamedValueExpression &n)
+      {
+        if(
+          n.symbol.kind != SymbolKind::Parameter &&
+          n.symbol.kind != SymbolKind::EnumValue && !eval.findLocal(&n.symbol))
+          eval.createLocal(&n.symbol, initial(n.symbol));
+      }));
+    const auto *hier = input.as_if<HierarchicalValueExpression>();
+    const auto def = hier ? initial(hier->symbol) : input.eval(eval);
+    if(
+      !def.isInteger() || def.integer().hasUnknown() ||
+      !eval.getAllDiagnostics().empty())
+      ctx.gap(at, "nonconstant cold sample");
+    if(def.integer() != 0)
+    {
+      auto previous = types.literal(def.integer(), value.type(), at);
+      if(past)
+        cold = previous;
+      else if(name == "$stable")
+        cold = equal_exprt{value, previous};
+      else if(name == "$changed")
+        cold = notequal_exprt{value, previous};
+      else if(bool(def.integer()[0]))
+        cold = name == "$rose" ? exprt{false_exprt{}}
+                               : not_exprt{extractbit_exprt{value, 0}};
+    }
+  }
   if(unknown)
     cold = nondet_symbol_exprt{
       current.names.prefix + "::cold" + std::to_string(next_cold++),
