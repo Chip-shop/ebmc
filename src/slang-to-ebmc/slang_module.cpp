@@ -1319,6 +1319,9 @@ symbol_tablet loweringt::run(
   if(inject)
     lowering.ctx.recovery.widen(top.location, "default clock injection");
   lowering.scopes = snapshot_scopes;
+  // Ignoring initialization or cutting state can remove the first-frame guard.
+  if(!cmd.isset("ignore-initial") && !cmd.isset("cutpoint"))
+    lowering.sva.history_drivers = &analysis;
   auto modules = lowering.build_index(builder, top, files);
   return lowering.lower_modules(modules);
 }

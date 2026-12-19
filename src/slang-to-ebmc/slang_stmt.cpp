@@ -256,7 +256,24 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
         }
       }
       if(b->blockSymbol)
-        ctx.gap(at, "implicit named block");
+      {
+        // Slang wraps a labeled if in a synthetic block. Native keeps
+        // the label but introduces no scope for the enclosed checks.
+        const auto *label =
+          b->syntax ? b->syntax->as_if<syntax::StatementSyntax>() : nullptr;
+        if(
+          !label || !label->label || b->blockSymbol->name.empty() ||
+          !b->body.as_if<ConditionalStatement>())
+          ctx.gap(at, "implicit named block");
+        for(const auto &member : b->blockSymbol->members())
+          if(member.kind != SymbolKind::StatementBlock)
+            ctx.gap(at, "implicit named block");
+        verilog_label_statementt wrapper;
+        wrapper.set(ID_base_name, std::string(b->blockSymbol->name));
+        wrapper.statement() = statement(b->body);
+        wrapper.add_source_location() = location(ctx.sources, at);
+        return wrapper;
+      }
       return statement(b->body, interface_scope);
     }
     result.id(ID_block);
@@ -1191,7 +1208,11 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
     if(ff)
       current.process_clock = current.clock;
     verilog_statementt event_guard{ID_event_guard};
+    if(current.process_clock && process_edge(timed->timing))
+      sva.guard_history(timed->stmt);
     event_guard.operands() = {std::move(guard), statement(timed->stmt, true)};
+    sva.assertions.samples.frames.clear();
+    sva.assertions.samples.shared = false;
     item.operands().push_back(std::move(event_guard));
     current.process_clock = nullptr;
   }

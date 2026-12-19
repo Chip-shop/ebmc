@@ -54,6 +54,8 @@ struct design_indext
   std::map<const syntax::SyntaxNode *, irep_idt> block_ids;
   std::set<const syntax::SyntaxNode *> redeclarations;
   std::map<const SubroutineSymbol *, bool> reaches_recursion;
+  std::set<const SubroutineSymbol *> pure_functions;
+  bool pure_call(const CallExpression &) const;
   std::set<const SubroutineSymbol *> value_returns;
   // Enumerators by scope prefix and declarator, so a written initializer
   // takes slang's evaluated value for this elaboration: one declaration is

@@ -82,6 +82,16 @@ irep_idt statement_lowerert::local_lifetime(const VariableSymbol &var)
   return {};
 }
 
+bool design_indext::pure_call(const CallExpression &call) const
+{
+  if(call.isSystemCall())
+    return system_function(call.getSubroutineName()) ==
+           system_functiont::signedness_cast;
+  return !call.thisClass() &&
+         pure_functions.contains(
+           std::get<const SubroutineSymbol *>(call.subroutine));
+}
+
 bool design_indext::index_calls(const SubroutineSymbol &sub)
 {
   // An edge back to a subroutine still being visited closes a cycle.
@@ -89,13 +99,44 @@ bool design_indext::index_calls(const SubroutineSymbol &sub)
   if(!first)
     return it->second;
   bool recursive = false;
+  // Only automatic, input-only functions may run in an immediate check.
+  // Track whole local writes and require every callee to pass the same test.
+  bool pure = sub.returnValVar && !sub.hasOutputArgs() &&
+              sub.defaultLifetime == VariableLifetime::Automatic;
+  std::set<const Symbol *> locals{sub.returnValVar};
+  for(const auto *arg : sub.getArguments())
+    locals.insert(arg);
+  const auto local = [&](const Expression &lhs)
+  {
+    const auto *ref = lhs.as_if<NamedValueExpression>();
+    return ref && locals.contains(&ref->symbol);
+  };
   sub.getBody().visit(makeVisitor(
     [&](auto &visitor, const CallExpression &call)
     {
       if(!call.isSystemCall() && !call.thisClass())
         recursive |=
           index_calls(*std::get<const SubroutineSymbol *>(call.subroutine));
+      pure &= pure_call(call);
       visitor.visitDefault(call);
+    },
+    [&](auto &visitor, const VariableDeclStatement &decl)
+    {
+      pure &= decl.symbol.lifetime == VariableLifetime::Automatic;
+      locals.insert(&decl.symbol);
+      if(const auto *init = decl.symbol.getInitializer())
+        init->visit(visitor);
+    },
+    [&](auto &visitor, const AssignmentExpression &a)
+    {
+      pure &= a.isBlocking() && !a.timingControl && local(a.left());
+      visitor.visitDefault(a);
+    },
+    [&](auto &visitor, const UnaryExpression &op)
+    {
+      if(OpInfo::isLValue(op.op))
+        pure &= local(op.operand());
+      visitor.visitDefault(op);
     },
     [&](auto &visitor, const ReturnStatement &stmt)
     {
@@ -103,6 +144,8 @@ bool design_indext::index_calls(const SubroutineSymbol &sub)
         value_returns.insert(&sub);
       visitor.visitDefault(stmt);
     }));
+  if(pure && !recursive)
+    pure_functions.insert(&sub);
   it->second = recursive;
   return recursive;
 }
