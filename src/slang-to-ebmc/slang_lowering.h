@@ -128,6 +128,7 @@ public:
     slang_scopest * = nullptr);
   std::vector<verilog_assert_assume_cover_module_itemt> inject(
     const InstanceSymbol &,
+    design_indext &,
     const irep_idt &,
     const irep_idt &,
     bool,

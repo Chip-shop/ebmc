@@ -82,17 +82,10 @@ verilog_statementt statement_lowerert::assignment(const Expression &e)
 {
   const auto at = e.sourceRange.start();
   const auto loc = location(ctx.sources, at);
-  if(const auto *unary = e.as_if<UnaryExpression>())
-  {
-    using U = UnaryOperator;
-    const auto id = unary->op == U::Preincrement    ? ID_preincrement
-                    : unary->op == U::Predecrement  ? ID_predecrement
-                    : unary->op == U::Postincrement ? ID_postincrement
-                    : unary->op == U::Postdecrement ? ID_postdecrement
-                                                    : ID_nil;
-    if(id != ID_nil)
-      return verilog_statementt{id, {exprs.expression(unary->operand())}, loc};
-  }
+  if(const auto *unary = e.as_if<UnaryExpression>();
+     unary && OpInfo::isLValue(unary->op))
+    return verilog_statementt{
+      exprs.unary_id(unary->op), {exprs.expression(unary->operand())}, loc};
   const auto *a = e.as_if<AssignmentExpression>();
   if(!a || a->timingControl)
     ctx.gap(at, "procedural assignment");

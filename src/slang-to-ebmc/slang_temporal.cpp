@@ -1323,6 +1323,41 @@ std::vector<CaseAssertionExpr::ItemGroup> sva_lowerert::ordered_case(
   return result;
 }
 
+// Declaration templates and bound properties use the same operator IDs.
+// Only bound properties check and evaluate the selected interval.
+irep_idt sva_lowerert::unary_property_id(U op, const SelectorSyntax *selector)
+{
+  if(!selector)
+    return op == U::Not           ? ID_sva_not
+           : op == U::NextTime    ? ID_sva_nexttime
+           : op == U::SNextTime   ? ID_sva_s_nexttime
+           : op == U::Always      ? ID_sva_always
+           : op == U::SEventually ? ID_sva_s_eventually
+                                  : ID_nil;
+  if(selector->as_if<BitSelectSyntax>())
+    return op == U::NextTime    ? ID_sva_indexed_nexttime
+           : op == U::SNextTime ? ID_sva_indexed_s_nexttime
+                                : ID_nil;
+  return op == U::Always        ? ID_sva_ranged_always
+         : op == U::SAlways     ? ID_sva_s_always
+         : op == U::Eventually  ? ID_sva_eventually
+         : op == U::SEventually ? ID_sva_ranged_s_eventually
+                                : ID_nil;
+}
+
+irep_idt sva_lowerert::binary_property_id(B op)
+{
+  return op == B::And          ? ID_sva_and
+         : op == B::Or         ? ID_sva_or
+         : op == B::Implies    ? ID_sva_implies
+         : op == B::Iff        ? ID_sva_iff
+         : op == B::Until      ? ID_sva_until
+         : op == B::SUntil     ? ID_sva_s_until
+         : op == B::UntilWith  ? ID_sva_until_with
+         : op == B::SUntilWith ? ID_sva_s_until_with
+                               : ID_nil;
+}
+
 std::optional<exprt> sva_lowerert::temporal_property(
   const AssertionExpr &a,
   AssertionKind kind,
@@ -1339,12 +1374,7 @@ std::optional<exprt> sva_lowerert::temporal_property(
       ctx.gap(at, "nested assertion strength under negation");
     if(!u->range)
     {
-      const auto id = op == U::Not           ? ID_sva_not
-                      : op == U::NextTime    ? ID_sva_nexttime
-                      : op == U::SNextTime   ? ID_sva_s_nexttime
-                      : op == U::Always      ? ID_sva_always
-                      : op == U::SEventually ? ID_sva_s_eventually
-                                             : ID_nil;
+      const auto id = unary_property_id(op);
       if(id == ID_nil)
         ctx.gap(at, "unbounded property operator");
       return node(id, t, {property(u->expr)});
@@ -1355,21 +1385,14 @@ std::optional<exprt> sva_lowerert::temporal_property(
       !u->range->max || *u->range->max < u->range->min)
       ctx.gap(at, "unsafe temporal bound");
     const auto lo = u->range->min, hi = *u->range->max;
+    const auto id = unary_property_id(op, syntax->selector);
     if(op == U::NextTime || op == U::SNextTime)
     {
       auto *index = syntax->selector->as_if<syntax::BitSelectSyntax>();
       if(!index || lo != hi)
         ctx.gap(at, "nexttime index");
-      return node(
-        op == U::NextTime ? ID_sva_indexed_nexttime : ID_sva_indexed_s_nexttime,
-        t,
-        {delay_bound(*index->expr, lo), property(u->expr)});
+      return node(id, t, {delay_bound(*index->expr, lo), property(u->expr)});
     }
-    const auto id = op == U::Always        ? ID_sva_ranged_always
-                    : op == U::SAlways     ? ID_sva_s_always
-                    : op == U::Eventually  ? ID_sva_eventually
-                    : op == U::SEventually ? ID_sva_ranged_s_eventually
-                                           : ID_nil;
     auto *r = syntax->selector->as_if<syntax::RangeSelectSyntax>();
     if(!r || id == ID_nil)
       ctx.gap(at, "property interval");
@@ -1386,16 +1409,7 @@ std::optional<exprt> sva_lowerert::temporal_property(
   {
     if(!is_property(a))
       return {};
-    const auto op = b->op;
-    const auto id = op == B::And          ? ID_sva_and
-                    : op == B::Or         ? ID_sva_or
-                    : op == B::Implies    ? ID_sva_implies
-                    : op == B::Iff        ? ID_sva_iff
-                    : op == B::Until      ? ID_sva_until
-                    : op == B::SUntil     ? ID_sva_s_until
-                    : op == B::UntilWith  ? ID_sva_until_with
-                    : op == B::SUntilWith ? ID_sva_s_until_with
-                                          : ID_nil;
+    const auto id = binary_property_id(b->op);
     if(id != ID_nil)
       return node(id, t, {property(b->left), property(b->right)});
   }

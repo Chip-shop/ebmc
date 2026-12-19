@@ -267,6 +267,16 @@ std::optional<exprt> type_lowerert::written_identifier(
   return ref;
 }
 
+// Untyped declaration records keep the literal tokens without trivia.
+exprt type_lowerert::written_literal(const syntax::ExpressionSyntax &expr)
+{
+  exprt number{ID_constant};
+  number.set(
+    ID_value,
+    syntax::SyntaxPrinter{}.setIncludeTrivia(false).print(expr).str());
+  return number;
+}
+
 std::optional<exprt>
 type_lowerert::written_constant(const syntax::ExpressionSyntax &expr) const
 {
@@ -274,11 +284,7 @@ type_lowerert::written_constant(const syntax::ExpressionSyntax &expr) const
   if(const auto *parens = expr.as_if<syntax::ParenthesizedExpressionSyntax>())
     return written_constant(*parens->expression);
   if(expr.kind == K::IntegerLiteralExpression)
-  {
-    exprt number{ID_constant};
-    number.set(ID_value, std::string(expr.getFirstToken().rawText()));
-    return number;
-  }
+    return written_literal(expr);
   if(expr.kind == K::UnaryMinusExpression)
   {
     const auto &neg = expr.as<syntax::PrefixUnaryExpressionSyntax>();
@@ -393,9 +399,7 @@ std::optional<typet> type_lowerert::declaration_type(
           if(init.kind == syntax::SyntaxKind::IntegerVectorExpression)
           {
             // A sized literal keeps its source spelling, as native does.
-            number.set(
-              ID_value,
-              syntax::SyntaxPrinter{}.setIncludeTrivia(false).print(init).str());
+            number = written_literal(init);
           }
           else
           {

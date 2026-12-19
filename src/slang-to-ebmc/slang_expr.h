@@ -17,6 +17,7 @@ struct type_lowerert
     bool storage = true,
     const syntax::DataTypeSyntax *alias_target = nullptr) const;
   exprt literal(const SVInt &n, const typet &t, SourceLocation at) const;
+  static exprt written_literal(const syntax::ExpressionSyntax &);
   std::optional<exprt> written_identifier(
     const syntax::ExpressionSyntax &,
     bool function,
@@ -32,6 +33,19 @@ private:
   evaluated_enum_base(const syntax::EnumTypeSyntax &spec) const;
 };
 
+// Read-only system functions known to the bridge. Classification alone
+// does not imply support for lowering a particular call.
+enum class system_functiont
+{
+  signedness_cast,
+  sampled,
+  x_observing,
+  constant_query,
+  unknown
+};
+
+system_functiont system_function(std::string_view name);
+
 struct expr_lowerert
 {
   const lowering_contextt &ctx;
@@ -40,6 +54,8 @@ struct expr_lowerert
   const sampling_statet &samples;
   const type_lowerert &types;
 
+  static irep_idt unary_id(UnaryOperator);
+  static irep_idt binary_id(BinaryOperator);
   std::optional<int64_t>
   integer_constant(const Expression &e, bool conditional = false) const;
   std::string spelling(const Expression &expr) const;

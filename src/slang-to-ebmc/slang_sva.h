@@ -41,6 +41,10 @@ private:
     verilog_sequence_property_declaration_baset &);
   exprt match_items(exprt, std::span<const Expression *const>, SourceLocation)
     const;
+  static irep_idt unary_property_id(
+    UnaryAssertionOperator,
+    const syntax::SelectorSyntax * = nullptr);
+  static irep_idt binary_property_id(BinaryAssertionOperator);
   exprt declaration_body(const syntax::SyntaxNode &node) const;
   exprt named_call(
     const AssertionInstanceExpression &call,
