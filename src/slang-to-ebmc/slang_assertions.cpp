@@ -609,10 +609,12 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
       {K::SUntilWithPropertyExpr, B::SUntilWith}};
     const auto it = binary.find(n.kind);
     const auto id =
-      it != binary.end()               ? binary_property_id(it->second)
-      : s->op.kind == T::OrMinusArrow  ? ID_sva_overlapped_implication
-      : s->op.kind == T::OrEqualsArrow ? ID_sva_non_overlapped_implication
-                                       : ID_nil;
+      it != binary.end()                ? binary_property_id(it->second)
+      : s->op.kind == T::OrMinusArrow   ? ID_sva_overlapped_implication
+      : s->op.kind == T::OrEqualsArrow  ? ID_sva_non_overlapped_implication
+      : s->op.kind == T::HashMinusHash  ? ID_sva_overlapped_followed_by
+      : s->op.kind == T::HashEqualsHash ? ID_sva_nonoverlapped_followed_by
+                                        : ID_nil;
     if(id != ID_nil)
       return op(
         id, {declaration_body(*s->left), declaration_body(*s->right)});

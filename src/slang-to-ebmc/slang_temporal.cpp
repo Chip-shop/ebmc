@@ -507,6 +507,31 @@ bool is_state(const AssertionExpr &a)
   return true;
 }
 
+// Followed-by needs every possible endpoint (IEEE 1800 16.12.9).
+// In particular, sequence and/intersect can suppress pending alternatives
+// after an earlier match, even when its consequent failed.
+bool followed_by_sequence(const AssertionExpr &a)
+{
+  if(auto *s = a.as_if<SimpleAssertionExpr>())
+  {
+    if(auto *call = s->expr.as_if<AssertionInstanceExpression>())
+      return !s->repetition && !call->isRecursiveProperty &&
+             followed_by_sequence(call->body);
+    return !s->repetition ||
+           (s->repetition->kind == SequenceRepetition::Consecutive &&
+            s->repetition->range.max && s->repetition->range.min > 0);
+  }
+  if(auto *c = a.as_if<SequenceConcatExpr>())
+    return std::all_of(
+      c->elements.begin(),
+      c->elements.end(),
+      [](const auto &e)
+      { return e.delay.max && followed_by_sequence(*e.sequence); });
+  auto *b = a.as_if<BinaryAssertionExpr>();
+  return b && b->op == B::Or && followed_by_sequence(b->left) &&
+         followed_by_sequence(b->right);
+}
+
 bool fixed_completion(const AssertionExpr &a)
 {
   if(auto *clock = a.as_if<ClockingAssertionExpr>())
@@ -614,6 +639,7 @@ temporal_hazard(const AssertionExpr &a, bool disabled, bool cover, bool retry)
       return 0;
     return x > limit || y > limit || x > limit / y ? limit + 1 : x * y;
   };
+  bool followed_by = false, unbounded = false;
   const auto repeat_depth =
     [&](size_t elem_depth, const SequenceRepetition &rep) -> size_t
   {
@@ -621,7 +647,10 @@ temporal_hazard(const AssertionExpr &a, bool disabled, bool cover, bool retry)
     // chain of next operators in SVA_to_LTL (and sequence_hazard screens
     // their bounds independently).
     if(rep.kind != SequenceRepetition::Consecutive || !rep.range.max)
+    {
+      unbounded = true;
       return elem_depth;
+    }
     if(*rep.range.max == 0)
       return 0;
     return sat_add(
@@ -654,6 +683,7 @@ temporal_hazard(const AssertionExpr &a, bool disabled, bool cover, bool retry)
     }
     else if(auto *u = expr.as_if<UnaryAssertionExpr>())
     {
+      unbounded |= !u->range && (u->op == U::Always || u->op == U::SEventually);
       c = self(self, u->expr, neg != (u->op == U::Not), both);
       if(u->range)
       {
@@ -683,7 +713,13 @@ temporal_hazard(const AssertionExpr &a, bool disabled, bool cover, bool retry)
     {
       if(
         b->op == B::OverlappedFollowedBy || b->op == B::NonOverlappedFollowedBy)
-        record(temporal_hazard_kindt::unsafe, "followed-by");
+      {
+        followed_by = true;
+        if(retry || !followed_by_sequence(b->left))
+          record(temporal_hazard_kindt::unsafe, "followed-by");
+      }
+      unbounded |= b->op == B::Until || b->op == B::SUntil ||
+                   b->op == B::UntilWith || b->op == B::SUntilWith;
       if(
         (neg || both) &&
         (b->op == B::OverlappedImplication ||
@@ -814,6 +850,9 @@ temporal_hazard(const AssertionExpr &a, bool disabled, bool cover, bool retry)
     return c;
   };
   visit(visit, a, cover, false);
+  // Sequence matching on a finite prefix does not wrap at a lasso edge.
+  if(followed_by && unbounded)
+    record(temporal_hazard_kindt::unsafe, "unbounded followed-by property");
   // The sequence rewriter has its own budget. Decline a temporal
   // expansion that could replicate an independently expanding sequence.
   if(expands && compound_sequence)
