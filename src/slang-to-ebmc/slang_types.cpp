@@ -423,18 +423,35 @@ std::optional<typet> type_lowerert::declaration_type(
   }
   if(const auto *named = written->as_if<syntax::NamedTypeSyntax>())
   {
-    const auto *id = named->name->as_if<syntax::IdentifierNameSyntax>();
-    const auto *sel = named->name->as_if<syntax::IdentifierSelectNameSyntax>();
+    const auto *name = named->name.get();
+    const auto *qualified = name->as_if<syntax::ScopedNameSyntax>();
+    if(
+      qualified &&
+      qualified->separator.kind == parsing::TokenKind::DoubleColon &&
+      qualified->left->kind == syntax::SyntaxKind::IdentifierName &&
+      ctx.compilation.getPackage(qualified->left->getFirstToken().valueText()))
+      name = qualified->right;
+    const auto *id = name->as_if<syntax::IdentifierNameSyntax>();
+    const auto *sel = name->as_if<syntax::IdentifierSelectNameSyntax>();
     if(!id && !sel)
       ctx.gap(written->sourceRange().start(), "qualified typedef");
-    // A typedef can be used in a nested generate scope. Resolve its
-    // declaration just as for an identifier in a written range.
-    const auto ref =
-      id ? written_constant(*id) : written_identifier(*sel, false);
-    if(!ref)
-      ctx.gap(written->sourceRange().start(), "unresolved typedef");
-    typet result = verilog_typedef_typet{ref->get(ID_base_name)};
-    result.set(ID_scope, ref->get(ID_scope));
+    const std::string base{name->getFirstToken().valueText()};
+    typet result = verilog_typedef_typet{base};
+    if(qualified)
+    {
+      const std::string package{qualified->left->getFirstToken().valueText()};
+      result.set(ID_scope, package + "::" + base);
+      result =
+        type_with_subtypest{ID_verilog_package_scope, {typet{package}, result}};
+    }
+    else
+    {
+      // Resolve a nested generate scope as for a written range.
+      const auto ref = written_identifier(*name, false);
+      if(!ref)
+        ctx.gap(written->sourceRange().start(), "unresolved typedef");
+      result.set(ID_scope, ref->get(ID_scope));
+    }
     if(sel)
     {
       for(auto i = sel->selectors.size(); i != 0; --i)
