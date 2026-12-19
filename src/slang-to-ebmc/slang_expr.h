@@ -70,11 +70,13 @@ struct expr_lowerert
   call(const CallExpression &expr, bool as_statement) const;
   void constant_call_spelling(const CallExpression &call, exprt &value) const;
 
-private:
-  exprt bit_vector_call(const CallExpression &) const;
   exprt membership(
     const Expression &left,
-    std::span<const Expression *const> items) const;
+    std::span<const Expression *const> items,
+    bool casez = false) const;
+
+private:
+  exprt bit_vector_call(const CallExpression &) const;
   int64_t part_select_bound(const Expression &e) const;
   void check_index(const Expression &selected, int64_t index, SourceLocation at)
     const;

@@ -451,7 +451,8 @@ irep_idt expr_lowerert::binary_id(BinaryOperator op)
 // the operands, including each endpoint of a simple range (11.4.13).
 exprt expr_lowerert::membership(
   const Expression &left,
-  std::span<const Expression *const> items) const
+  std::span<const Expression *const> items,
+  bool casez) const
 {
   const auto at = left.sourceRange.start();
   if(!left.type->isIntegral() || has_effect(left, false))
@@ -492,6 +493,12 @@ exprt expr_lowerert::membership(
     if(value.isInteger() && value.integer().hasUnknown())
     {
       auto bits = value.integer();
+      // In casez an X must match an X, impossible on a binary selector.
+      if(casez && bits.countXs())
+      {
+        matches.push_back(false_exprt{});
+        continue;
+      }
       mp_integer mask = 0;
       for(unsigned i = bits.getBitWidth(); i > 0; --i)
         mask = mask * 2 + !bits[int(i - 1)].isUnknown();

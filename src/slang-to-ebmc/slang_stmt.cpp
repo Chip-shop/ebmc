@@ -1,3 +1,4 @@
+#include <ebmc/ebmc_error.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <verilog/aval_bval_encoding.h>
@@ -359,10 +360,11 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
   }
   else if(const auto *cases = s.as_if<CaseStatement>())
   {
-    if(
-      cases->condition != CaseStatementCondition::Normal ||
-      cases->check != UniquePriorityCheck::None)
-      ctx.gap(at, "qualified or wildcard case statement");
+    if(cases->check != UniquePriorityCheck::None)
+      ctx.gap(at, "qualified case statement");
+    const bool wildcard = cases->condition != CaseStatementCondition::Normal;
+    if(wildcard)
+      ctx.recovery.widen(at, "wildcard case statement");
     result.id(ID_verilog_case);
     result.operands().push_back(exprs.expression(cases->expr));
     if(is_four_valued(result.operands().front()))
@@ -371,6 +373,11 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
       const auto kind =
         exprs.aggregate_kind(cases->expr, result.operands().front()))
       ctx.gap(at, id2string(*kind) + " case selector");
+
+    // Match each group against true. Shared RTL still handles the ordered
+    // chain and default, while membership checks purity and constant masks.
+    if(wildcard)
+      result.operands().front() = true_exprt{};
 
     // Slang keeps the default separately. Keep its source position in the
     // typed module items, including when it precedes a matching group.
@@ -400,8 +407,22 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
         group != cases->items.end())
       {
         exprt values;
+        // RTL substitutes all labels in reverse order, even after a match.
+        // Retrying through native would execute the same unsafe calls.
         for(const auto *label : group->expressions)
         {
+          if(has_effect(*label, false))
+            throw ebmc_errort{}.with_exit_code(2).with_location(
+              location(ctx.sources, label->sourceRange.start()))
+              << "slang frontend: effectful case label not supported";
+          if(wildcard)
+          {
+            values.operands().push_back(exprs.membership(
+              cases->expr,
+              {&label, 1},
+              cases->condition == CaseStatementCondition::WildcardJustZ));
+            continue;
+          }
           auto value = exprs.expression(*label);
           if(is_four_valued(value))
             ctx.gap(label->sourceRange.start(), "four-state case label");
