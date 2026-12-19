@@ -1,0 +1,6 @@
+CORE
+ports-invalid.sv
+--frontend slang-strict --show-trans
+slang frontend: non-scalar or non-ANSI inout port not supported
+^EXIT=2$
+^SIGNAL=0$
