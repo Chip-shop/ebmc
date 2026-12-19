@@ -903,6 +903,9 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
     true,
     overrides);
 
+  if(typed && typed->clock_gate)
+    typed->clock_gate->apply(transition_system);
+
   // --cutpoint given? Cut before the reset logic.
   if(cmdline.isset("cutpoint"))
     apply_cutpoint_options(
@@ -928,15 +931,22 @@ void ebmc::apply_clock_gate_contract(
     return;
 
   const auto &gate = object.metadata.find("clock_gate_contract");
-  auto signal = [&](const char *key)
-  { return system.symbol_table.lookup_ref(gate.get(key)).symbol_expr(); };
-  auto reset = not_exprt{signal("ENV2")};
+  clock_gate_environmentt{
+    gate.get("ENV1"), gate.get("ENV2"), gate.get("ENV2_due"), start_reset}
+    .apply(system);
+}
+
+void clock_gate_environmentt::apply(transition_systemt &system) const
+{
+  auto signal = [&](const irep_idt &id)
+  { return system.symbol_table.lookup_ref(id).symbol_expr(); };
+  auto reset = not_exprt{signal(reset_n)};
   // The contract restricts the model even when a verification engine or a
   // property selection treats the labelled assumptions as individual checks.
   system.trans_expr.invar() = and_exprt{
     system.trans_expr.invar(),
-    not_exprt{signal("ENV1")},
-    implies_exprt{signal("ENV2_due"), reset}};
+    not_exprt{signal(test)},
+    implies_exprt{signal(due), reset}};
   if(start_reset)
     system.trans_expr.init() = and_exprt{system.trans_expr.init(), reset};
 }

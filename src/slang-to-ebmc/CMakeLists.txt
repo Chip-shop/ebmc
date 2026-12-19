@@ -16,6 +16,10 @@ get_filename_component(EBMC_SRC "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(CBMC "${EBMC_SRC}/../lib/cbmc/src")
 add_library(slang-ebmc STATIC
   slang_driver.cpp
+  slang_clock_alias.cpp
+  slang_clock_contract.cpp
+  slang_clock_gate.cpp
+  slang_diagnostics.cpp
   slang_inject.cpp
   slang_index.cpp
   slang_types.cpp

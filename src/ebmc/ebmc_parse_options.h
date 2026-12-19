@@ -15,7 +15,10 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "ebmc_version.h"
 
 #ifdef HAVE_SLANG
-#  define EBMC_FRONTEND_OPTION "(frontend):(slang-default-clock):"
+#  define EBMC_FRONTEND_OPTION                                                 \
+    "(frontend):(slang-default-clock):(clock-aliases)"                         \
+    "(clock-gate-contract):(clock-gate-start-reset)"                           \
+    "(assert-diagnostic-tasks):(ignore-diagnostic-tasks)"
 #else
 #  define EBMC_FRONTEND_OPTION ""
 #endif

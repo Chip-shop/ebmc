@@ -188,6 +188,19 @@ static std::optional<verilog_elaborationt> elaborate(
   message_handlert &handler,
   const std::optional<std::string> &inject)
 {
+  const bool required = slang_requires_lowering(cmdline);
+  if(
+    cmdline.isset("clock-gate-start-reset") &&
+    !cmdline.isset("clock-gate-contract"))
+    throw ebmc_errort{}.with_exit_code(2)
+      << "--clock-gate-start-reset requires --clock-gate-contract";
+  if(cmdline.get_values("clock-gate-contract").size() > 1)
+    throw ebmc_errort{}.with_exit_code(2) << "duplicate --clock-gate-contract";
+  if(
+    cmdline.isset("clock-gate-contract") &&
+    (cmdline.isset("cutpoint") || cmdline.isset("reset") || cmdline.isset('p')))
+    throw ebmc_errort{}.with_exit_code(2)
+      << "--clock-gate-contract conflicts with --reset, --cutpoint and -p";
   const auto strict = cmdline.get_value("frontend") == "slang-strict";
   for(const auto *unsupported :
       {"preprocess",
@@ -342,7 +355,7 @@ static std::optional<verilog_elaborationt> elaborate(
   // Classify by the driver's effective severity: slang counts issued errors
   // by default severity, which misses the promoted out-of-range warnings.
   if(
-    !strict && !driver.diagEngine.getNumErrors() &&
+    !required && !strict && !driver.diagEngine.getNumErrors() &&
     !compilation->hasFatalErrors())
   {
     SourceLocation limit, oob, enum_range;
@@ -507,11 +520,11 @@ static std::optional<verilog_elaborationt> elaborate(
     throw ebmc_errort{}.with_exit_code(2)
       << driver.textDiagClient->getString()
       << "slang frontend: incomplete diagnostic collection";
+  // Keep driver information alive for the optional clock proof.
+  analysis::AnalysisManager analysis(
+    driver.getAnalysisOptions(), driver.threadPool);
   if(driver.diagEngine.getNumErrors() == 0)
   {
-    // Driver::runAnalysis issues diagnostics before returning them.
-    analysis::AnalysisManager analysis(
-      driver.getAnalysisOptions(), driver.threadPool);
     compilation->freeze();
     analysis.analyze(*compilation);
     compilation->unfreeze();
@@ -548,7 +561,7 @@ static std::optional<verilog_elaborationt> elaborate(
       catch(const ebmc_errort &)
       {
       }
-    const bool fallback = !strict && !other && unclocked;
+    const bool fallback = !required && !strict && !other && unclocked;
     for(const auto &d : analyzed)
       if(
         !clockless_invariant(d, *compilation) &&
@@ -606,11 +619,23 @@ static std::optional<verilog_elaborationt> elaborate(
       driver,
       *compilation,
       handler,
-      strict,
+      strict || required,
       inject.has_value(),
       *tops.front(),
       cmdline.args,
+      cmdline,
+      analysis,
+      result,
       open ? &scopes : nullptr);
+    if(result.clock_gate)
+      message.status() << "coral-w4-env1-env2.v1 ENV1 "
+                       << result.clock_gate->test << "=0 | ENV2 "
+                       << result.clock_gate->reset_n
+                       << " at least two low samples"
+                       << (result.clock_gate->start_reset
+                             ? " | initial low required"
+                             : "")
+                       << messaget::eom;
     if(open)
       open->scopes = std::move(scopes);
     if(inject)
@@ -628,7 +653,7 @@ static std::optional<verilog_elaborationt> elaborate(
   {
     if(inject)
       return {};
-    if(strict)
+    if(strict || required)
       throw ebmc_errort{}.with_exit_code(2).with_location(e.location)
         << "slang frontend: " << e.construct << " not supported";
     check_assertion_bindings(

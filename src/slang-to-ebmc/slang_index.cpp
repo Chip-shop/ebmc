@@ -1,7 +1,13 @@
+#include "slang_clock.h"
 #include "slang_context.h"
 
 namespace slang_to_ebmc
 {
+const Symbol *design_indext::canonical(const Symbol *signal) const
+{
+  return clocks ? clocks->canonical(signal) : signal;
+}
+
 // Record undriven top-level integral input ports (without default values).
 // A four-state top-level input is free in both front ends, whereas a port
 // driven inside the design (relaxed port coercion) or defaulted is not.
@@ -131,11 +137,11 @@ void design_indext::index_process(
     auto events = makeVisitor(
       [&](auto &v, const ClockingAssertionExpr &c)
       {
-        assertion_clocks.insert(process_edge(c.clocking));
+        assertion_clocks.insert(canonical(process_edge(c.clocking)));
         v.visitDefault(c);
       },
       [&](auto &, const ClockingEventExpression &e)
-      { assertion_clocks.insert(process_edge(e.timingControl)); });
+      { assertion_clocks.insert(canonical(process_edge(e.timingControl))); });
     if(auto *a = module_assertion(p))
       a->propertySpec.visit(events);
   }
@@ -152,7 +158,8 @@ void design_indext::index_process(
         stmt->timing.kind == TimingControlKind::EventList)
       {
         auto &domain = process_clocks[module];
-        const auto *signal = process_edge(stmt->timing);
+        const auto *signal =
+          clocks ? clocks->process_clock(*stmt) : process_edge(stmt->timing);
         if(!signal || (domain.signal && domain.signal != signal))
           domain.mixed = true;
         else
@@ -161,9 +168,10 @@ void design_indext::index_process(
         // edge counts in either source order.
         if(const auto reset = async_reset(*stmt))
         {
-          if(domain.reset_clock && domain.reset_clock != reset->clock)
+          if(
+            domain.reset_clock && domain.reset_clock != canonical(reset->clock))
             domain.reset_only = false;
-          domain.reset_clock = reset->clock;
+          domain.reset_clock = canonical(reset->clock);
         }
         else if(!signal || (domain.plain && domain.plain != signal))
           domain.reset_only = false;

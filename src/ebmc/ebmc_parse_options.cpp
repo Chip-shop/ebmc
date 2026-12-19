@@ -653,6 +653,11 @@ void ebmc_parse_optionst::help()
     " {y--systemverilog}             \t force SystemVerilog instead of Verilog\n"
 #ifdef HAVE_SLANG
     " {y--frontend} {uebmc|slang|slang-strict}\t select the Verilog/SV frontend (default: ebmc)\n"
+    " {y--clock-aliases}\t prove scalar clock aliases in the slang frontend\n"
+    " {y--clock-gate-contract} {ufile}\t check and model a Coral clock gate contract (implies --clock-aliases)\n"
+    " {y--clock-gate-start-reset}\t require initial reset under the gate contract\n"
+    " {y--assert-diagnostic-tasks} {ulist}\t assert selected procedural tasks (warning,error)\n"
+    " {y--ignore-diagnostic-tasks}\t discard $info and unselected $warning messages, retaining argument effects\n"
     " {y--slang-default-clock} {uname}\t slang: clock unclocked properties of a single-module design by posedge of its 1-bit input name\n"
 #endif
     " {y--reset} {uexpr}             \t set up module reset\n"

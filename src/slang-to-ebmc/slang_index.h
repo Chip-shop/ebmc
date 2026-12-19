@@ -12,15 +12,28 @@
 #include <set>
 #include <string>
 
+class cmdlinet;
+
 namespace slang_to_ebmc
 {
 using namespace slang;
 using namespace slang::ast;
 
+class clock_passt;
+
+struct diagnostic_taskst
+{
+  static diagnostic_taskst parse(const cmdlinet &);
+  bool enabled = false, warning = false, error = false;
+};
+
 // Facts collected by the initial scans and declaration walk. The AST belongs
 // to this compilation. Lowering reads the index through a const reference.
 struct design_indext
 {
+  const clock_passt *clocks = nullptr;
+  diagnostic_taskst diagnostics;
+  const Symbol *canonical(const Symbol *) const;
   struct clock_domaint
   {
     const Symbol *signal = nullptr;

@@ -11,6 +11,8 @@
 #include <verilog/convert_literals.h>
 #include <verilog/verilog_bits.h>
 
+#include "slang_clock.h"
+
 namespace slang_to_ebmc
 {
 exprt node(irep_idt id, typet type, exprt::operandst operands)
@@ -372,11 +374,24 @@ irep_idt expr_lowerert::binary_id(BinaryOperator op)
 exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
 {
   const auto at = e.sourceRange.start();
+  if(!as_lvalue && ctx.design.clocks && ctx.design.clocks->data_use(e))
+    ctx.gap(at, "clock gate contract does not support gated clock data use");
   if(const auto *invocation = e.as_if<CallExpression>())
   {
     const auto function = invocation->isSystemCall()
                             ? system_function(invocation->getSubroutineName())
                             : system_functiont::unknown;
+    if(
+      ctx.design.clocks && ctx.design.clocks->has_contract() &&
+      invocation->isSystemCall() &&
+      invocation->getSubroutineName() == "$onehot0" &&
+      invocation->arguments().size() == 1 && !has_effect(e, false))
+    {
+      auto argument = expression(*invocation->arguments().front());
+      if(is_four_valued(argument) || aggregate(argument.type()))
+        ctx.gap(at, "four-state or aggregate $onehot0 argument");
+      return onehot0_exprt{integral_operand(argument)};
+    }
     if(function == system_functiont::signedness_cast)
     {
       // A same-width signedness cast (1800-2017 11.7). Native rejects a

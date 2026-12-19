@@ -11,6 +11,7 @@
 #include <verilog/verilog_bind.h>
 #include <verilog/verilog_tristate.h>
 
+#include "slang_clock.h"
 #include "slang_lowering.h"
 
 #include <algorithm>
@@ -579,7 +580,8 @@ void loweringt::declare_modules(
     declare(port->internalSymbol->as<ValueSymbol>(), port, declarations);
     builder.index_port(instance, *port);
   }
-  members(instance.body, &declarations);
+  if(!builder.clocks || !builder.clocks->replaces(instance))
+    members(instance.body, &declarations);
   // Native checks children in source order before registering the
   // enclosing module's properties. This order is visible in the results.
   for(const auto *child : declarations.children)
@@ -1259,7 +1261,11 @@ void loweringt::lower_module(const InstanceSymbol &instance, module_typet mt)
   select_module(instance);
   if(current.names.module_source)
     nonansi_port_declarations(*current.names.module_source);
-  members(instance.body, nullptr);
+  const auto *clocks = ctx.design.clocks;
+  if(!clocks || !clocks->replaces(instance))
+    members(instance.body, nullptr);
+  if(clocks)
+    clocks->emit(instance, current.items);
   if(scopes)
     snapshot(instance);
   const auto module = module_name(instance);
@@ -1297,10 +1303,17 @@ symbol_tablet loweringt::run(
   bool inject,
   const InstanceSymbol &top,
   const std::vector<std::string> &files,
+  const cmdlinet &cmd,
+  analysis::AnalysisManager &analysis,
+  verilog_elaborationt &result,
   slang_scopest *snapshot_scopes)
 {
   design_indext builder;
   loweringt lowering{driver, compilation, handler, strict, builder};
+  std::optional<clock_passt> clocks;
+  if(cmd.isset("clock-aliases") || cmd.isset("clock-gate-contract"))
+    builder.clocks = &clocks.emplace(lowering.ctx, analysis, top, cmd, result);
+  builder.diagnostics = diagnostic_taskst::parse(cmd);
   // No lost native verdict: an unsupported property still sends the
   // injected design to native as a whole, as the AssertionNoClock fallback.
   if(inject)
@@ -1324,6 +1337,8 @@ std::vector<loweringt::modulet> loweringt::build_index(
   declare_unit_types(top, builder);
   std::vector<modulet> modules;
   declare_modules(top, modules, builder);
+  if(builder.clocks)
+    builder.clocks->check_domains();
   if(modules.size() == 1)
     sva.flat_scope = &top.body;
   return modules;

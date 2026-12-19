@@ -215,6 +215,7 @@ struct procedure_statet
   const SubroutineSymbol *subroutine = nullptr;
   std::set<const Symbol *> unwritten_locals;
   unsigned loop_depth = 0;
+  struct gated_writest *gated_writes = nullptr;
   bool unevaluated_branch = false;
 
   assertion_sitet assertion_site() const
