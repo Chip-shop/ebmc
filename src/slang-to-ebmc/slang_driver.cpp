@@ -34,7 +34,8 @@ source_locationt location(const SourceManager &sources, SourceLocation loc)
   return result;
 }
 
-[[noreturn]] void loweringt::gap(SourceLocation at, std::string what) const
+[[noreturn]] void
+lowering_contextt::gap(SourceLocation at, std::string what) const
 {
   throw lowering_gapt{location(sources, at), std::move(what)};
 }

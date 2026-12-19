@@ -16,9 +16,9 @@ void loweringt::index_blocks(design_indext &builder)
   std::set<std::pair<const syntax::SyntaxNode *, std::string_view>> declared;
   const auto id = [&](const syntax::SyntaxNode &node)
   {
-    auto loc = sources.getFullyExpandedLoc(node.sourceRange().start());
-    while(const auto parent = sources.getIncludedFrom(loc.buffer()))
-      loc = sources.getFullyExpandedLoc(parent);
+    auto loc = ctx.sources.getFullyExpandedLoc(node.sourceRange().start());
+    while(const auto parent = ctx.sources.getIncludedFrom(loc.buffer()))
+      loc = ctx.sources.getFullyExpandedLoc(parent);
     return std::to_string(next_id[loc.buffer()]++);
   };
   const auto visit = [&](auto &&self, const syntax::SyntaxNode &node) -> void
@@ -33,7 +33,7 @@ void loweringt::index_blocks(design_indext &builder)
         builder.delays.emplace(element->range->sourceRange().start(), element);
     }
     if(node.kind == SyntaxKind::BindDirective)
-      gap(node.sourceRange().start(), "bind directive");
+      ctx.gap(node.sourceRange().start(), "bind directive");
     // Parser scopes precede genblk numbering. Anonymous siblings share the
     // enclosing lexical scope, and each declarator is scanned only once,
     // regardless of how many generate iterations contain it.
@@ -74,14 +74,14 @@ void loweringt::index_blocks(design_indext &builder)
     else if(node.kind == SyntaxKind::EnumType)
       builder.block_ids.emplace(&node, "enum-" + id(node));
   };
-  for(const auto &tree : compilation.getSyntaxTrees())
+  for(const auto &tree : ctx.compilation.getSyntaxTrees())
     visit(visit, tree->root());
 }
 
-verilog_statementt loweringt::assignment(const Expression &e)
+verilog_statementt statement_lowerert::assignment(const Expression &e)
 {
   const auto at = e.sourceRange.start();
-  const auto loc = location(sources, at);
+  const auto loc = location(ctx.sources, at);
   if(const auto *unary = e.as_if<UnaryExpression>())
   {
     using U = UnaryOperator;
@@ -91,27 +91,27 @@ verilog_statementt loweringt::assignment(const Expression &e)
                     : unary->op == U::Postdecrement ? ID_postdecrement
                                                     : ID_nil;
     if(id != ID_nil)
-      return verilog_statementt{id, {expression(unary->operand())}, loc};
+      return verilog_statementt{id, {exprs.expression(unary->operand())}, loc};
   }
   const auto *a = e.as_if<AssignmentExpression>();
   if(!a || a->timingControl)
-    gap(at, "procedural assignment");
-  auto lhs = expression(a->left(), true);
+    ctx.gap(at, "procedural assignment");
+  auto lhs = exprs.expression(a->left(), true);
   // Slang already sized the binary operation in a compound step. Its
   // LValueReference reads the old value of the loop variable.
   if(a->op)
   {
     if(!a->left().as_if<NamedValueExpression>())
-      gap(at, "compound assignment target");
+      ctx.gap(at, "compound assignment target");
     current.compound_lhs = &a->left();
   }
-  auto rhs = assignment_value(a->right(), lhs.type());
+  auto rhs = exprs.assignment_value(a->right(), lhs.type());
   current.compound_lhs = nullptr;
   // Check the RHS before marking a local written. Neither a partial
   // update nor a scheduled write initializes the whole variable here.
-  if(current.subroutine && !a->isNonBlocking() && !a->op)
+  if(procedure.subroutine && !a->isNonBlocking() && !a->op)
     if(const auto *target = a->left().as_if<NamedValueExpression>())
-      current.unwritten_locals.erase(&target->symbol);
+      procedure.unwritten_locals.erase(&target->symbol);
   return verilog_statementt{
     a->isNonBlocking() ? ID_verilog_non_blocking_assign
                        : ID_verilog_blocking_assign,
@@ -120,82 +120,84 @@ verilog_statementt loweringt::assignment(const Expression &e)
 }
 
 verilog_statementt
-loweringt::local_variable(const VariableSymbol &var, bool loop)
+statement_lowerert::local_variable(const VariableSymbol &var, bool loop)
 {
-  check_attributes(var);
+  ctx.check_attributes(var);
   const auto *init = var.getInitializer();
-  if(!loop && current.subroutine)
+  if(!loop && procedure.subroutine)
   {
     // Only lower locals assigned explicitly in the body.
     if(init)
-      gap(var.location, "initialized subroutine local");
-    current.unwritten_locals.insert(&var);
+      ctx.gap(var.location, "initialized subroutine local");
+    procedure.unwritten_locals.insert(&var);
   }
   else if(!loop && var.lifetime == VariableLifetime::Automatic)
-    gap(var.location, "automatic local variable");
+    ctx.gap(var.location, "automatic local variable");
   if(loop && !init)
-    gap(var.location, "uninitialized for variable");
-  auto symbol = named_symbol(
+    ctx.gap(var.location, "uninitialized for variable");
+  auto symbol = current.named_symbol(
+    ctx,
     std::string(var.name),
-    type(var.getType(), var.location, &var),
+    types.type(var.getType(), var.location, &var),
     var.location);
   symbol.is_lvalue = true;
   const auto *written = var.getDeclaredType()->getTypeSyntax();
-  auto raw = declaration_type(written);
+  auto raw = types.declaration_type(written);
   if(!raw)
-    gap(var.location, "local declaration type");
+    ctx.gap(var.location, "local declaration type");
   verilog_statementt result{ID_decl};
   auto &decl = to_verilog_decl(result);
   decl.set_class(loop ? ID_var : ID_reg);
-  if(!loop && current.subroutine)
+  if(!loop && procedure.subroutine)
     if(const auto lifetime = local_lifetime(var); !lifetime.empty())
       decl.add(ID_verilog_lifetime).id(lifetime);
   decl.type() = std::move(*raw);
   verilog_declaratort d;
   d.id(ID_declarator);
   d.set(ID_base_name, symbol.base_name);
-  d.set(ID_scope, current.lexical_prefix);
+  d.set(ID_scope, current.names.lexical_prefix);
   d.identifier(symbol.name);
   d.type() = symbol.type;
   d.add_source_location() = symbol.location;
-  identifiers.emplace(&var, symbol.name);
-  add(std::move(symbol));
+  ctx.identifiers.emplace(&var, symbol.name);
+  ctx.add(std::move(symbol));
   if(init)
-    d.value() = assignment_value(*init, d.type());
+    d.value() = exprs.assignment_value(*init, d.type());
   decl.declarators().push_back(std::move(d));
-  result.add_source_location() = location(sources, var.location);
+  result.add_source_location() = location(ctx.sources, var.location);
   return result;
 }
 
-verilog_statementt loweringt::for_loop(const ForLoopStatement &loop)
+verilog_statementt statement_lowerert::for_loop(const ForLoopStatement &loop)
 {
   const auto at = loop.sourceRange.start();
-  const auto id = design.block_ids.find(loop.syntax);
+  const auto id = ctx.design.block_ids.find(loop.syntax);
   if(
-    id == design.block_ids.end() || !loop.stopExpr || loop.steps.size() != 1 ||
+    id == ctx.design.block_ids.end() || !loop.stopExpr ||
+    loop.steps.size() != 1 ||
     (loop.loopVars.empty() && loop.initializers.empty()))
-    gap(at, "for loop header");
+    ctx.gap(at, "for loop header");
   verilog_fort result;
   result.set(ID_block_id, id->second);
-  const auto length = current.prefix.size();
+  const auto length = current.names.prefix.size();
   if(!loop.loopVars.empty())
-    current.prefix += id2string(id->second) + ".";
+    current.names.prefix += id2string(id->second) + ".";
   for(const auto *var : loop.loopVars)
     result.initialization().push_back(local_variable(*var, true));
   for(const auto *init : loop.initializers)
     result.initialization().push_back(assignment(*init));
-  result.condition() = boolean(expression(*loop.stopExpr));
+  result.condition() = boolean(exprs.expression(*loop.stopExpr));
   // There may be zero iterations. The step cannot define a local on
   // entry to the first iteration either.
-  const auto entry = current.unwritten_locals;
+  const auto entry = procedure.unwritten_locals;
   result.inc_statement() = assignment(*loop.steps.front());
-  current.unwritten_locals = entry;
-  ++current.loop_depth;
+  procedure.unwritten_locals = entry;
+  ++procedure.loop_depth;
   result.body() = statement(loop.body);
-  --current.loop_depth;
-  current.unwritten_locals = entry;
-  result.add_source_location() = location(sources, at);
-  current.prefix.resize(length);
+  --procedure.loop_depth;
+  procedure.unwritten_locals = entry;
+  result.add_source_location() = location(ctx.sources, at);
+  current.names.prefix.resize(length);
   return result;
 }
 
@@ -216,14 +218,14 @@ static bool open_assertion(const Statement &s)
 }
 
 verilog_statementt
-loweringt::statement(const Statement &s, bool interface_scope)
+statement_lowerert::statement(const Statement &s, bool interface_scope)
 {
   const auto at = s.sourceRange.start();
   verilog_statementt result;
   if(const auto *b = s.as_if<BlockStatement>())
   {
     if(b->blockKind != StatementBlockKind::Sequential)
-      gap(at, "parallel block");
+      ctx.gap(at, "parallel block");
     const auto *syntax =
       b->syntax ? b->syntax->as_if<syntax::BlockStatementSyntax>() : nullptr;
     if(!syntax)
@@ -233,7 +235,10 @@ loweringt::statement(const Statement &s, bool interface_scope)
       if(
         b->blockSymbol && (b->body.as_if<ImmediateAssertionStatement>() ||
                            b->body.as_if<ConcurrentAssertionStatement>()))
-        return assertion(b->body, std::string(b->blockSymbol->name), false);
+        return sva.assertion(
+          b->body,
+          std::string(b->blockSymbol->name),
+          procedure.assertion_site());
       // Slang binds a for declaration as a synthetic block containing
       // variable initializers followed by the loop. Native owns them in op0.
       if(b->syntax && b->syntax->kind == syntax::SyntaxKind::ForLoopStatement)
@@ -248,14 +253,14 @@ loweringt::statement(const Statement &s, bool interface_scope)
             {
               const auto *decl = list->list[i]->as_if<VariableDeclStatement>();
               if(!decl || &decl->symbol != loop->loopVars[i])
-                gap(at, "for initialization");
+                ctx.gap(at, "for initialization");
             }
             return for_loop(*loop);
           }
         }
       }
       if(b->blockSymbol)
-        gap(at, "implicit named block");
+        ctx.gap(at, "implicit named block");
       return statement(b->body, interface_scope);
     }
     result.id(ID_block);
@@ -266,19 +271,21 @@ loweringt::statement(const Statement &s, bool interface_scope)
       // Native interface_statement visits event guards and sequential
       // blocks. An if, case or loop still scopes names but stops this walk.
       if(interface_scope)
-        add(named_symbol(result.get(ID_base_name), typet{ID_named_block}, at));
+        ctx.add(current.named_symbol(
+          ctx, result.get(ID_base_name), typet{ID_named_block}, at));
     }
-    else if(const auto id = design.block_ids.find(syntax);
-            id != design.block_ids.end())
+    else if(const auto id = ctx.design.block_ids.find(syntax);
+            id != ctx.design.block_ids.end())
       result.set(ID_block_id, id->second);
     else
-      gap(at, "unindexed sequential block");
+      ctx.gap(at, "unindexed sequential block");
 
-    const auto prefix = current.prefix.size();
-    const auto lexical = current.lexical_prefix.size();
+    auto &names = current.names;
+    const auto prefix = names.prefix.size();
+    const auto lexical = names.lexical_prefix.size();
     auto name = result.get(syntax->blockName ? ID_base_name : ID_block_id);
-    current.prefix += id2string(name) + ".";
-    current.lexical_prefix += id2string(name) + ".";
+    names.prefix += id2string(name) + ".";
+    names.lexical_prefix += id2string(name) + ".";
     if(const auto *list = b->body.as_if<StatementList>())
     {
       for(const auto *stmt : list->list)
@@ -287,9 +294,9 @@ loweringt::statement(const Statement &s, bool interface_scope)
     else if(!syntax->items.empty())
       result.operands().push_back(statement(b->body, interface_scope));
 
-    current.prefix.resize(prefix);
-    current.lexical_prefix.resize(lexical);
-    result.add_source_location() = location(sources, at);
+    names.prefix.resize(prefix);
+    names.lexical_prefix.resize(lexical);
+    result.add_source_location() = location(ctx.sources, at);
     return result;
   }
   if(const auto *loop = s.as_if<ForLoopStatement>())
@@ -299,7 +306,7 @@ loweringt::statement(const Statement &s, bool interface_scope)
   if(
     s.as_if<ImmediateAssertionStatement>() ||
     s.as_if<ConcurrentAssertionStatement>())
-    return assertion(s, "", false);
+    return sva.assertion(s, "", procedure.assertion_site());
   if(const auto *stmts = s.as_if<StatementList>())
   {
     result.id(ID_block);
@@ -311,61 +318,63 @@ loweringt::statement(const Statement &s, bool interface_scope)
     if(
       cond->check != UniquePriorityCheck::None ||
       cond->conditions.size() != 1 || cond->conditions.front().pattern)
-      gap(at, "qualified or pattern if statement");
+      ctx.gap(at, "qualified or pattern if statement");
     if(cond->ifFalse && open_assertion(cond->ifTrue))
-      gap(at, "ambiguous assertion else");
+      ctx.gap(at, "ambiguous assertion else");
     const auto &test = *cond->conditions.front().expr;
-    const auto constant = integer_constant(test);
+    const auto constant = exprs.integer_constant(test);
     const auto branch = [&](const Statement &body, bool selected)
     {
-      const bool saved = current.unevaluated_branch;
-      current.unevaluated_branch |= !selected;
+      const bool saved = procedure.unevaluated_branch;
+      procedure.unevaluated_branch |= !selected;
       auto result = statement(body);
-      current.unevaluated_branch = saved;
+      procedure.unevaluated_branch = saved;
       return result;
     };
 
-    const auto entry = current.unwritten_locals;
+    const auto entry = procedure.unwritten_locals;
     result.id(ID_if);
     result.operands() = {
-      boolean(expression(test)),
+      boolean(exprs.expression(test)),
       branch(cond->ifTrue, !constant || *constant != 0)};
-    auto then_unwritten = std::move(current.unwritten_locals);
-    current.unwritten_locals = entry;
+    auto then_unwritten = std::move(procedure.unwritten_locals);
+    procedure.unwritten_locals = entry;
     if(cond->ifFalse)
       result.operands().push_back(
         branch(*cond->ifFalse, !constant || *constant == 0));
-    current.unwritten_locals.merge(then_unwritten);
+    procedure.unwritten_locals.merge(then_unwritten);
   }
   else if(const auto *cases = s.as_if<CaseStatement>())
   {
     if(
       cases->condition != CaseStatementCondition::Normal ||
       cases->check != UniquePriorityCheck::None)
-      gap(at, "qualified or wildcard case statement");
+      ctx.gap(at, "qualified or wildcard case statement");
     result.id(ID_verilog_case);
-    result.operands().push_back(expression(cases->expr));
+    result.operands().push_back(exprs.expression(cases->expr));
     if(is_four_valued(result.operands().front()))
-      gap(at, "four-state case selector");
-    if(const auto kind = aggregate_kind(cases->expr, result.operands().front()))
-      gap(at, id2string(*kind) + " case selector");
+      ctx.gap(at, "four-state case selector");
+    if(
+      const auto kind =
+        exprs.aggregate_kind(cases->expr, result.operands().front()))
+      ctx.gap(at, id2string(*kind) + " case selector");
 
     // Slang keeps the default separately. Keep its source position in the
     // typed module items, including when it precedes a matching group.
     const auto *syntax =
       s.syntax ? s.syntax->as_if<syntax::CaseStatementSyntax>() : nullptr;
     if(!syntax)
-      gap(at, "case statement without source items");
+      ctx.gap(at, "case statement without source items");
     auto group = cases->items.begin();
     bool vector_label = false;
-    const auto entry = current.unwritten_locals;
+    const auto entry = procedure.unwritten_locals;
     auto unwritten = cases->defaultCase ? decltype(entry){} : entry;
     const auto add_item = [&](exprt values, const Statement &body)
     {
       exprt item{ID_case_item};
       item.operands() = {std::move(values), statement(body)};
-      unwritten.merge(current.unwritten_locals);
-      current.unwritten_locals = entry;
+      unwritten.merge(procedure.unwritten_locals);
+      procedure.unwritten_locals = entry;
       result.operands().push_back(std::move(item));
     };
     for(const auto *item : syntax->items)
@@ -380,11 +389,12 @@ loweringt::statement(const Statement &s, bool interface_scope)
         exprt values;
         for(const auto *label : group->expressions)
         {
-          auto value = expression(*label);
+          auto value = exprs.expression(*label);
           if(is_four_valued(value))
-            gap(label->sourceRange.start(), "four-state case label");
-          if(const auto kind = aggregate_kind(*label, value))
-            gap(label->sourceRange.start(), id2string(*kind) + " case label");
+            ctx.gap(label->sourceRange.start(), "four-state case label");
+          if(const auto kind = exprs.aggregate_kind(*label, value))
+            ctx.gap(
+              label->sourceRange.start(), id2string(*kind) + " case label");
           // A one-bit vector label can cause slang to cast the label to
           // the scalar selector. Native instead widens the selector.
           if(
@@ -401,10 +411,10 @@ loweringt::statement(const Statement &s, bool interface_scope)
         ++group;
       }
       else
-        gap(at, "mismatched case items");
+        ctx.gap(at, "mismatched case items");
     }
     if(group != cases->items.end())
-      gap(at, "mismatched case items");
+      ctx.gap(at, "mismatched case items");
     if(vector_label)
     {
       const unsignedbv_typet one{1};
@@ -414,27 +424,27 @@ loweringt::statement(const Statement &s, bool interface_scope)
         for(auto &label : result.operands()[i].operands().front().operands())
           label = typecast_exprt::conditional_cast(label, one);
     }
-    current.unwritten_locals = std::move(unwritten);
+    procedure.unwritten_locals = std::move(unwritten);
   }
   else if(const auto *st = s.as_if<ExpressionStatement>())
   {
     if(const auto *invocation = st->expr.as_if<CallExpression>())
-      return call(*invocation, true);
+      return exprs.call(*invocation, true);
     return assignment(st->expr);
   }
   else if(const auto *ret = s.as_if<ReturnStatement>())
   {
-    if(!current.subroutine)
-      gap(at, "return outside subroutine");
+    if(!procedure.subroutine)
+      ctx.gap(at, "return outside subroutine");
     result.id(ID_return);
     if(ret->expr)
     {
-      const auto *slot = current.subroutine->returnValVar;
+      const auto *slot = procedure.subroutine->returnValVar;
       if(!slot)
-        gap(at, "return value without function result");
-      const auto &type = symbols.lookup_ref(identifiers.at(slot)).type;
-      result.add_to_operands(assignment_value(*ret->expr, type));
-      current.unwritten_locals.erase(slot);
+        ctx.gap(at, "return value without function result");
+      const auto &type = ctx.symbols.lookup_ref(ctx.identifiers.at(slot)).type;
+      result.add_to_operands(exprs.assignment_value(*ret->expr, type));
+      procedure.unwritten_locals.erase(slot);
     }
     check_subroutine_exit(at);
   }
@@ -445,15 +455,15 @@ loweringt::statement(const Statement &s, bool interface_scope)
   else if(s.kind == StatementKind::Empty)
     result.id(ID_skip);
   else if(const auto *timed = s.as_if<TimedStatement>();
-          timed && design.zero_delay.count(timed))
+          timed && ctx.design.zero_delay.count(timed))
   {
     // Used to send the whole design to native ("statement Timed").
-    widen(at, "zero-delay initial assignment");
+    ctx.recovery.widen(at, "zero-delay initial assignment");
     return statement(timed->stmt, interface_scope);
   }
   else
-    gap(at, "statement " + std::string(toString(s.kind)));
-  result.add_source_location() = location(sources, at);
+    ctx.gap(at, "statement " + std::string(toString(s.kind)));
+  result.add_source_location() = location(ctx.sources, at);
   return result;
 }
 
@@ -928,7 +938,9 @@ void design_indext::index_zero_delay(
   }
 }
 
-const SignalEventControl &loweringt::posedge(const TimingControl &timing)
+const SignalEventControl &module_contextt::posedge(
+  const lowering_contextt &ctx,
+  const TimingControl &timing) const
 {
   const auto *event = timing.as_if<SignalEventControl>();
   const auto *named =
@@ -937,23 +949,22 @@ const SignalEventControl &loweringt::posedge(const TimingControl &timing)
   if(
     !event || event->edge != EdgeKind::PosEdge || event->iffCondition ||
     !signal || signal->kind == SymbolKind::Parameter ||
-    event->expr.type->getBitWidth() != 1 ||
-    (current.clock && current.clock != signal))
-    gap(timing.sourceRange.start(), "non-single-clock posedge");
+    event->expr.type->getBitWidth() != 1 || (clock && clock != signal))
+    ctx.gap(timing.sourceRange.start(), "non-single-clock posedge");
   return *event;
 }
 
-exprt loweringt::event_term(const TimingControl &timing) const
+exprt statement_lowerert::event_term(const TimingControl &timing) const
 {
   const auto *event = timing.as_if<SignalEventControl>();
   if(!event)
-    gap(
+    ctx.gap(
       timing.sourceRange.start(),
       "timing control " + std::string(toString(timing.kind)));
   if(event->iffCondition || event->edge == EdgeKind::BothEdges)
-    gap(timing.sourceRange.start(), "qualified sensitivity event");
+    ctx.gap(timing.sourceRange.start(), "qualified sensitivity event");
 
-  auto signal = expression(event->expr);
+  auto signal = exprs.expression(event->expr);
   if(event->edge == EdgeKind::None)
     return signal;
   return node(
@@ -962,7 +973,7 @@ exprt loweringt::event_term(const TimingControl &timing) const
     {std::move(signal)});
 }
 
-exprt loweringt::legacy_event(const TimingControl &timing) const
+exprt statement_lowerert::legacy_event(const TimingControl &timing) const
 {
   if(timing.kind == TimingControlKind::ImplicitEvent)
     return typecast_exprt{exprt{ID_verilog_star_event, typet{}}, bool_typet{}};
@@ -1093,13 +1104,13 @@ const Symbol *process_edge(const TimingControl &timing)
   return nullptr;
 }
 
-void loweringt::process(const ProceduralBlockSymbol &p)
+void statement_lowerert::process(const ProceduralBlockSymbol &p)
 {
   auto at = p.location;
   const auto *body = &p.getBody();
   if(p.isFromAssertion)
   {
-    assertion_item(*body, at);
+    sva.assertion_item(*body, at);
     return;
   }
   const bool ff = p.procedureKind == ProceduralBlockKind::AlwaysFF;
@@ -1108,7 +1119,7 @@ void loweringt::process(const ProceduralBlockSymbol &p)
   if(
     !ff && !legacy && !initial &&
     p.procedureKind != ProceduralBlockKind::AlwaysComb)
-    gap(at, "procedure " + std::string(toString(p.procedureKind)));
+    ctx.gap(at, "procedure " + std::string(toString(p.procedureKind)));
   verilog_module_itemt item{
     initial  ? ID_initial
     : ff     ? ID_verilog_always_ff
@@ -1118,26 +1129,27 @@ void loweringt::process(const ProceduralBlockSymbol &p)
   {
     const auto *timed = body->as_if<TimedStatement>();
     if(!timed)
-      gap(
+      ctx.gap(
         at,
         ff ? "always_ff without event control"
            : "always without event control");
     exprt guard;
     if(const auto reset = ff ? async_reset(*timed) : std::nullopt;
-       reset && reset_domain(reset->clock))
+       reset && current.reset_domain(ctx.design, reset->clock))
     {
       if(current.clock && current.clock != reset->clock)
-        gap(timed->timing.sourceRange.start(), "non-single-clock posedge");
+        ctx.gap(timed->timing.sourceRange.start(), "non-single-clock posedge");
       current.clock = reset->clock;
       // Both edge terms; native commits the body once per transition.
       guard = legacy_event(timed->timing);
-      widen(at, "async-reset always_ff");
+      ctx.recovery.widen(at, "async-reset always_ff");
     }
     else if(ff)
     {
-      const auto &event = posedge(timed->timing);
+      const auto &event = current.posedge(ctx, timed->timing);
       current.clock = event.expr.getSymbolReference();
-      auto edge = node(ID_posedge, bool_typet{}, {expression(event.expr)});
+      auto edge =
+        node(ID_posedge, bool_typet{}, {exprs.expression(event.expr)});
       guard = node(ID_verilog_event, bool_typet{}, {std::move(edge)});
     }
     else
@@ -1154,7 +1166,7 @@ void loweringt::process(const ProceduralBlockSymbol &p)
   }
   else
     item.operands().push_back(statement(*body, true));
-  item.add_source_location() = location(sources, at);
+  item.add_source_location() = location(ctx.sources, at);
   current.items.module_items().push_back(std::move(item));
 }
 } // namespace slang_to_ebmc

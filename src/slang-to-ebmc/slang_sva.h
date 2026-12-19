@@ -1,0 +1,76 @@
+#ifndef EBMC_SLANG_SVA_H
+#define EBMC_SLANG_SVA_H
+
+#include "slang_expr.h"
+
+namespace slang_to_ebmc
+{
+struct assertion_statet
+{
+  std::map<const Expression *, lowering_gapt> invalid_defaults;
+  std::string scope;
+  std::map<irep_idt, symbolt> pending_locals;
+  std::size_t instance = 0;
+  std::size_t counter = 0;
+  sampling_statet samples;
+};
+
+struct sva_lowerert
+{
+  lowering_contextt &ctx;
+  module_contextt &current;
+  assertion_statet &assertions;
+  const type_lowerert &types;
+  const expr_lowerert &exprs;
+  const Scope *flat_scope = nullptr;
+
+  void index_assertion_locals(const InstanceSymbol &, design_indext &);
+  void named_declaration(const Symbol &symbol);
+  verilog_statementt
+  assertion(const Statement &, const std::string &label, assertion_sitet site);
+  void assertion_item(const Statement &body, SourceLocation at);
+  void clocking_item(const ClockingBlockSymbol &);
+  std::optional<exprt> default_disable(const Expression &);
+
+private:
+  const Symbol *clocking_block(const ClockingBlockSymbol &, bool implicit);
+  exprt disable_condition(const Expression &, bool bound_input = false) const;
+  void assertion_declarations(
+    const Symbol &,
+    const syntax::SyntaxList<syntax::LocalVariableDeclarationSyntax> &,
+    verilog_sequence_property_declaration_baset &);
+  exprt match_items(exprt, std::span<const Expression *const>, SourceLocation)
+    const;
+  exprt declaration_body(const syntax::SyntaxNode &node) const;
+  exprt named_call(
+    const AssertionInstanceExpression &call,
+    AssertionKind kind,
+    bool sequence) const;
+  exprt assertion_value(const Expression &source, const typet &target) const;
+  symbolt
+  new_property(AssertionKind kind, std::string label, SourceLocation at);
+  constant_exprt delay_bound(const syntax::ExpressionSyntax &, uint32_t) const;
+  exprt repeat_sequence(
+    const SequenceRepetition &,
+    const syntax::SyntaxNode *,
+    exprt,
+    SourceLocation) const;
+  void check_sequence(const exprt &, SourceLocation) const;
+  exprt
+  assertion_expr(const AssertionExpr &, AssertionKind, bool sequence) const;
+  exprt
+  property_condition(const ConcurrentAssertionStatement &, bool module_level);
+  const Symbol *assertion_clock(const TimingControl &timing);
+  bool shared_clock(const Symbol *) const;
+  std::vector<CaseAssertionExpr::ItemGroup>
+  ordered_case(const CaseAssertionExpr &, SourceLocation) const;
+  std::optional<exprt>
+  temporal_property(const AssertionExpr &, AssertionKind, SourceLocation) const;
+  bool same_tick(
+    const AssertionExpr &,
+    const Symbol *clock,
+    std::vector<const Expression *> &disables) const;
+};
+} // namespace slang_to_ebmc
+
+#endif

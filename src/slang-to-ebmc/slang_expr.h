@@ -1,0 +1,67 @@
+#ifndef EBMC_SLANG_EXPR_H
+#define EBMC_SLANG_EXPR_H
+
+#include "slang_context.h"
+
+namespace slang_to_ebmc
+{
+struct type_lowerert
+{
+  const lowering_contextt &ctx;
+  const module_scopet &current;
+
+  typet type(
+    const Type &t,
+    SourceLocation at,
+    const ValueSymbol *decl = nullptr,
+    bool storage = true,
+    const syntax::DataTypeSyntax *alias_target = nullptr) const;
+  exprt literal(const SVInt &n, const typet &t, SourceLocation at) const;
+  std::optional<exprt> written_identifier(
+    const syntax::ExpressionSyntax &,
+    bool function,
+    bool assertion = false) const;
+  std::optional<exprt>
+  written_constant(const syntax::ExpressionSyntax &expr) const;
+  std::optional<typet> declaration_type(
+    const syntax::DataTypeSyntax *written,
+    bool wire_port = false) const;
+
+private:
+  std::optional<typet>
+  evaluated_enum_base(const syntax::EnumTypeSyntax &spec) const;
+};
+
+struct expr_lowerert
+{
+  const lowering_contextt &ctx;
+  const module_contextt &current;
+  const procedure_statet &procedure;
+  const sampling_statet &samples;
+  const type_lowerert &types;
+
+  std::optional<int64_t>
+  integer_constant(const Expression &e, bool conditional = false) const;
+  std::string spelling(const Expression &expr) const;
+  static bool same_layout(const typet &, const typet &);
+  std::optional<irep_idt>
+  aggregate_kind(const Expression &, const exprt &) const;
+  exprt expression(const Expression &e, bool as_lvalue = false) const;
+  exprt assignment_value(const Expression &source, const typet &target) const;
+  verilog_function_callt
+  call(const CallExpression &expr, bool as_statement) const;
+  void constant_call_spelling(const CallExpression &call, exprt &value) const;
+
+private:
+  int64_t part_select_bound(const Expression &e) const;
+  void check_index(const Expression &selected, int64_t index, SourceLocation at)
+    const;
+  exprt aggregate_conversion(
+    exprt value,
+    const typet &target,
+    SourceLocation at) const;
+  verilog_function_callt sampled_call(const CallExpression &) const;
+};
+} // namespace slang_to_ebmc
+
+#endif

@@ -1,3 +1,5 @@
+#include "slang_expr.h"
+
 #include <util/arith_tools.h>
 #include <util/bitvector_expr.h>
 #include <util/mathematical_types.h>
@@ -8,8 +10,6 @@
 #include <verilog/aval_bval_encoding.h>
 #include <verilog/convert_literals.h>
 #include <verilog/verilog_bits.h>
-
-#include "slang_lowering.h"
 
 namespace slang_to_ebmc
 {
@@ -40,9 +40,9 @@ exprt boolean(exprt value)
 }
 
 std::optional<int64_t>
-loweringt::integer_constant(const Expression &e, bool conditional) const
+expr_lowerert::integer_constant(const Expression &e, bool conditional) const
 {
-  EvalContext context(current.scope->asSymbol());
+  EvalContext context(current.names.scope->asSymbol());
   const auto value = e.eval(context);
   if(!value.isInteger())
     return {};
@@ -52,32 +52,32 @@ loweringt::integer_constant(const Expression &e, bool conditional) const
   {
     if(conditional)
       return {};
-    gap(e.sourceRange.start(), "unknown integer constant");
+    ctx.gap(e.sourceRange.start(), "unknown integer constant");
   }
   const auto result = number.as<int64_t>();
   if(!result || (!number.isSigned() && *result < 0))
-    gap(e.sourceRange.start(), "unknown or oversized integer constant");
+    ctx.gap(e.sourceRange.start(), "unknown or oversized integer constant");
   return result;
 }
 
-int64_t loweringt::part_select_bound(const Expression &e) const
+int64_t expr_lowerert::part_select_bound(const Expression &e) const
 {
   if(const auto value = integer_constant(e))
     return *value;
-  gap(e.sourceRange.start(), "nonconstant or oversized part-select bound");
+  ctx.gap(e.sourceRange.start(), "nonconstant or oversized part-select bound");
 }
 
-void loweringt::check_index(
+void expr_lowerert::check_index(
   const Expression &selected,
   int64_t index,
   SourceLocation at) const
 {
   const auto range = selected.type->getFixedRange();
   if(index < range.lower() || index > range.upper())
-    gap(at, "constant out-of-range select");
+    ctx.gap(at, "constant out-of-range select");
 }
 
-std::string loweringt::spelling(const Expression &expr) const
+std::string expr_lowerert::spelling(const Expression &expr) const
 {
   // Slang can attach the cast's parentheses to the operand. EBMC's
   // literal converter expects just the literal tokens.
@@ -90,7 +90,7 @@ std::string loweringt::spelling(const Expression &expr) const
     literal->kind != K::IntegerLiteralExpression &&
     literal->kind != K::IntegerVectorExpression &&
     literal->kind != K::UnbasedUnsizedLiteralExpression)
-    gap(expr.sourceRange.start(), "nonliteral integer syntax");
+    ctx.gap(expr.sourceRange.start(), "nonliteral integer syntax");
   auto text =
     syntax::SyntaxPrinter{}.setIncludeTrivia(false).print(*literal).str();
   // Native includes the optional leading horizontal whitespace in the
@@ -146,7 +146,7 @@ static exprt integral_operand(const exprt &value)
 
 // Ordinary irep equality skips comment keys, including array kind and
 // direction. Both are significant at every dimension.
-bool loweringt::same_layout(const typet &lhs, const typet &rhs)
+bool expr_lowerert::same_layout(const typet &lhs, const typet &rhs)
 {
   if(lhs.id() != rhs.id())
     return false;
@@ -182,19 +182,20 @@ bool loweringt::same_layout(const typet &lhs, const typet &rhs)
 
 // Slang may flatten the operand in its assignment or case context. Keep
 // explicit casts as boundaries, but check through implicit conversions.
-std::optional<irep_idt>
-loweringt::aggregate_kind(const Expression &source, const exprt &value) const
+std::optional<irep_idt> expr_lowerert::aggregate_kind(
+  const Expression &source,
+  const exprt &value) const
 {
   if(aggregate(value.type()))
     return value.type().id();
   const auto &operand = source.unwrapImplicitConversions();
-  auto original = type(*operand.type, operand.sourceRange.start());
+  auto original = types.type(*operand.type, operand.sourceRange.start());
   if(aggregate(original))
     return original.id();
   return {};
 }
 
-exprt loweringt::aggregate_conversion(
+exprt expr_lowerert::aggregate_conversion(
   exprt value,
   const typet &target,
   SourceLocation at) const
@@ -204,21 +205,21 @@ exprt loweringt::aggregate_conversion(
   // Native assignment skips conversion for types equal without comments.
   // Do not silently copy an array with a different layout in this case.
   if(value.type() == target)
-    gap(at, "array kind or direction conversion");
+    ctx.gap(at, "array kind or direction conversion");
   if(
     (target.id() == ID_struct && !target.get_bool(ID_packed)) ||
     (value.type().id() == ID_struct && !value.type().get_bool(ID_packed)))
-    gap(at, "unpacked struct conversion");
+    ctx.gap(at, "unpacked struct conversion");
   if(target.get(ID_C_verilog_type) == ID_verilog_unpacked_array)
   {
     if(value.type().get(ID_C_verilog_type) != ID_verilog_unpacked_array)
-      gap(at, "unpacked array conversion");
+      ctx.gap(at, "unpacked array conversion");
     const auto &src = to_verilog_array_type(value.type());
     const auto &dest = to_verilog_array_type(target);
     if(
       src.size_int() != dest.size_int() ||
       !same_layout(src.element_type(), dest.element_type()))
-      gap(at, "array element conversion");
+      ctx.gap(at, "array element conversion");
     // Unpacked assignment pairs elements from the left of each range.
     exprt::operandst elements;
     const auto size = src.size_int();
@@ -231,11 +232,12 @@ exprt loweringt::aggregate_conversion(
     return array_exprt{std::move(elements), dest};
   }
   if(value.type().get(ID_C_verilog_type) == ID_verilog_unpacked_array)
-    gap(at, "unpacked array used as a vector");
+    ctx.gap(at, "unpacked array used as a vector");
   return typecast_exprt::conditional_cast(integral_operand(value), target);
 }
 
-verilog_function_callt loweringt::sampled_call(const CallExpression &call) const
+verilog_function_callt
+expr_lowerert::sampled_call(const CallExpression &call) const
 {
   const auto at = call.sourceRange.start();
   const auto name = call.getSubroutineName();
@@ -243,36 +245,36 @@ verilog_function_callt loweringt::sampled_call(const CallExpression &call) const
   if(
     !past && name != "$rose" && name != "$fell" && name != "$changed" &&
     name != "$stable")
-    gap(at, "system or method call");
+    ctx.gap(at, "system or method call");
   // Separate instance bodies require a verified shared sampling clock.
-  if(!current.shared_sampling)
-    gap(at, "sampled history across instances");
+  if(!samples.shared)
+    ctx.gap(at, "sampled history across instances");
   auto args = call.arguments();
   if(
     args.empty() || args.size() > (past ? 2u : 1u) ||
     (args.size() == 2 && args[1]->kind == ExpressionKind::EmptyArgument))
-    gap(at, "sampled gate or clock argument");
+    ctx.gap(at, "sampled gate or clock argument");
 
   // Native cold samples are zero. A four-state sample can instead be X, so
   // $past of a four-state operand must read a frame >= 0 in every attempt.
   const auto &input = *args[0];
   if(!input.type->isIntegral())
-    gap(at, "non-two-state sample");
+    ctx.gap(at, "non-two-state sample");
   if(input.type->isFourState())
   {
-    const auto frame = current.sample_frames.find(&call);
+    const auto frame = samples.frames.find(&call);
     const auto depth =
       args.size() == 2 ? integer_constant(*args[1]) : std::optional<int64_t>{1};
     if(
-      !past || frame == current.sample_frames.end() || !depth ||
+      !past || frame == samples.frames.end() || !depth ||
       *depth > frame->second)
-      gap(at, "non-two-state sample");
+      ctx.gap(at, "non-two-state sample");
   }
   input.visit(makeVisitor([&](auto &, const CallExpression &)
-                          { gap(at, "nested sampled call"); }));
+                          { ctx.gap(at, "nested sampled call"); }));
   auto value = expression(input);
   if(aggregate(value.type()) || is_four_valued(value))
-    gap(at, "aggregate or four-state sample");
+    ctx.gap(at, "aggregate or four-state sample");
   verilog_function_callt result;
   result.function() = verilog_identifier_exprt{std::string(name)};
   // Native system function names carry only a base name before synthesis.
@@ -284,21 +286,21 @@ verilog_function_callt loweringt::sampled_call(const CallExpression &call) const
     const auto &count = *args[1];
     const auto ticks = integer_constant(count);
     if(!ticks || *ticks <= 0 || *ticks > INT32_MAX)
-      gap(at, "invalid sample depth");
+      ctx.gap(at, "invalid sample depth");
     auto n = expression(count);
     if(!n.is_constant())
     {
       if(n.type().id() != ID_signedbv && n.type().id() != ID_unsignedbv)
-        gap(at, "sample depth type");
+        ctx.gap(at, "sample depth type");
       n = from_integer(*ticks, n.type());
     }
     result.arguments().push_back(std::move(n));
   }
-  result.add_source_location() = location(sources, at);
+  result.add_source_location() = location(ctx.sources, at);
   return result;
 }
 
-exprt loweringt::expression(const Expression &e, bool as_lvalue) const
+exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
 {
   const auto at = e.sourceRange.start();
   if(const auto *invocation = e.as_if<CallExpression>())
@@ -310,18 +312,18 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       // four-state operand.
       const auto args = invocation->arguments();
       if(args.size() != 1 || !args[0]->type->isIntegral())
-        gap(at, "signedness cast operand");
+        ctx.gap(at, "signedness cast operand");
       auto value = expression(*args[0]);
       if(is_four_valued(value))
-        gap(at, "four-state signedness cast");
+        ctx.gap(at, "four-state signedness cast");
       value = integral_operand(value);
-      const auto t = integral_type(type(*e.type, at));
+      const auto t = integral_type(types.type(*e.type, at));
       if(verilog_bits(t) != verilog_bits(value.type()))
-        gap(at, "signedness cast width");
-      widen(at, "system or method call");
+        ctx.gap(at, "signedness cast width");
+      ctx.recovery.widen(at, "system or method call");
       return typecast_exprt::conditional_cast(value, t);
     }
-    if(current.sampling && invocation->isSystemCall())
+    if(samples.active && invocation->isSystemCall())
       return sampled_call(*invocation);
     return call(*invocation, false);
   }
@@ -331,24 +333,24 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
   {
     if(ref->symbol.kind == SymbolKind::LocalAssertionVar)
     {
-      auto it = current.assertion_locals.find(&ref->symbol);
-      if(it == current.assertion_locals.end())
-        gap(at, "unbound assertion local");
+      auto it = samples.locals.find(&ref->symbol);
+      if(it == samples.locals.end())
+        ctx.gap(at, "unbound assertion local");
       return it->second;
     }
-    if(!as_lvalue && current.unwritten_locals.count(&ref->symbol))
-      gap(at, "read before local assignment");
+    if(!as_lvalue && procedure.unwritten_locals.count(&ref->symbol))
+      ctx.gap(at, "read before local assignment");
     if(const auto *param = ref->symbol.as_if<ParameterSymbol>();
        param && param->isFromGenvar())
     {
       signedbv_typet integer{32};
       integer.set(ID_C_verilog_type, ID_integer);
-      return literal(param->getValue().integer(), integer, at);
+      return types.literal(param->getValue().integer(), integer, at);
     }
-    const auto found = identifiers.find(&ref->symbol);
-    if(found == identifiers.end())
-      gap(at, "reference " + std::string(ref->symbol.name));
-    return symbols.lookup_ref(found->second).symbol_expr();
+    const auto found = ctx.identifiers.find(&ref->symbol);
+    if(found == ctx.identifiers.end())
+      ctx.gap(at, "reference " + std::string(ref->symbol.name));
+    return ctx.symbols.lookup_ref(found->second).symbol_expr();
   }
   if(const auto *access = e.as_if<MemberAccessExpression>())
   {
@@ -356,14 +358,14 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     if(
       (value.type().id() != ID_struct && value.type().id() != ID_union) ||
       access->member.kind != SymbolKind::Field)
-      gap(at, "non-field member");
+      ctx.gap(at, "non-field member");
     const auto &component = to_struct_union_type(value.type())
                               .get_component(std::string(access->member.name));
     if(component.is_nil())
-      gap(at, "unknown aggregate field");
+      ctx.gap(at, "unknown aggregate field");
     return member_exprt{value, component};
   }
-  auto t = type(*e.type, at);
+  auto t = types.type(*e.type, at);
   if(
     e.kind == ExpressionKind::IntegerLiteral ||
     e.kind == ExpressionKind::UnbasedUnsizedIntegerLiteral)
@@ -372,14 +374,14 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
                           ? e.as<IntegerLiteral>().getValue()
                           : e.as<UnbasedUnsizedIntegerLiteral>().getValue();
     if(!e.syntax)
-      return literal(value, t, at);
+      return types.literal(value, t, at);
     const auto text = spelling(e);
     auto result = convert_integral_literal(text);
     if(result.id() == ID_verilog_unbased_unsized_literal)
       result = to_verilog_unbased_unsized_literal_expr(result).with_context(
         value.getBitWidth());
     if(value.hasUnknown() && !is_four_valued(result))
-      gap(at, "unknown literal conversion");
+      ctx.gap(at, "unknown literal conversion");
     result.set("#verilog_value", text);
     return result;
   }
@@ -391,7 +393,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       if(
         !c->isImplicit() || aggregate(t) ||
         t.get(ID_C_verilog_type) == ID_verilog_enum)
-        gap(at, "four-state conversion");
+        ctx.gap(at, "four-state conversion");
       t = make_four_valued(t);
     }
     if(
@@ -422,7 +424,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
           t,
           {typecast_exprt::conditional_cast(value, t)});
       if(!same_layout(value.type(), t))
-        gap(at, "implicit enum conversion");
+        ctx.gap(at, "implicit enum conversion");
       return value;
     }
     if(
@@ -457,7 +459,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       {U::BitwiseXnor, ID_reduction_xnor}};
     auto value = expression(u->operand());
     if(is_four_valued(value))
-      gap(at, "four-state unary operator");
+      ctx.gap(at, "four-state unary operator");
     if(u->op == U::Plus)
       return integral_operand(value);
     if(u->op == U::LogicalNot)
@@ -465,7 +467,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     if(u->op == U::BitwiseNot)
     {
       if(const auto kind = aggregate_kind(u->operand(), value))
-        gap(at, "packed " + id2string(*kind) + " complement");
+        ctx.gap(at, "packed " + id2string(*kind) + " complement");
       if(value.type() == t)
       {
         const auto operand_type = value.type();
@@ -496,7 +498,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       t = value.type();
     const auto id = ids.find(u->op);
     if(id == ids.end())
-      gap(at, "unary operator " + std::string(toString(u->op)));
+      ctx.gap(at, "unary operator " + std::string(toString(u->op)));
     return node(id->second, std::move(t), {std::move(value)});
   }
   if(const auto *b = e.as_if<BinaryExpression>())
@@ -535,20 +537,20 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       // expands into a product of the result width, bounded to keep it small.
       const auto exponent = integer_constant(b->right());
       if(!exponent || *exponent < 0)
-        gap(at, "power with a variable or negative exponent");
+        ctx.gap(at, "power with a variable or negative exponent");
       if(*exponent > 32)
-        gap(at, "power exponent above 32");
+        ctx.gap(at, "power exponent above 32");
       auto base = expression(b->left());
       if(is_four_valued(base))
-        gap(at, "four-state binary operator");
+        ctx.gap(at, "four-state binary operator");
       base = integral_operand(base);
       t = integral_type(t);
       // Native multiplies a Boolean base into a fresh solver variable.
       if(
         base.type() != t ||
         (t.id() != ID_signedbv && t.id() != ID_unsignedbv))
-        gap(at, "power base type");
-      widen(at, "binary operator Power");
+        ctx.gap(at, "power base type");
+      ctx.recovery.widen(at, "binary operator Power");
       return node(
         ID_power,
         std::move(t),
@@ -556,7 +558,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     }
     const auto found = ids.find(b->op);
     if(found == ids.end())
-      gap(at, "binary operator " + std::string(toString(b->op)));
+      ctx.gap(at, "binary operator " + std::string(toString(b->op)));
     auto id = found->second;
     auto lhs = expression(b->left());
     auto rhs = expression(b->right());
@@ -565,7 +567,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       if(
         (id != ID_verilog_case_equality && id != ID_verilog_case_inequality) ||
         lhs.type() != rhs.type())
-        gap(at, "four-state binary operator");
+        ctx.gap(at, "four-state binary operator");
       return node(id, bool_typet{}, {std::move(lhs), std::move(rhs)});
     }
     if(id == ID_ashr && !b->left().type->isSigned())
@@ -573,7 +575,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     if(
       id == ID_verilog_implies &&
       (aggregate(lhs.type()) || aggregate(rhs.type())))
-      gap(
+      ctx.gap(
         at,
         "packed " +
           id2string(aggregate(lhs.type()) ? lhs.type().id() : rhs.type().id()) +
@@ -590,7 +592,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     if(
       equality && aggregate(lhs.type()) && lhs.type() == rhs.type() &&
       !same_layout(lhs.type(), rhs.type()))
-      gap(at, "array kind or direction comparison");
+      ctx.gap(at, "array kind or direction comparison");
     if(!equality || lhs.type() != rhs.type())
     {
       lhs = integral_operand(lhs);
@@ -611,7 +613,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
         rhs = typecast_exprt::conditional_cast(rhs, unsignedbv_typet{1});
       }
       else
-        gap(at, "incompatible equality operands");
+        ctx.gap(at, "incompatible equality operands");
     }
     if(
       id == ID_equal || id == ID_notequal || id == ID_lt || id == ID_le ||
@@ -687,17 +689,17 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
   if(const auto *c = e.as_if<ConditionalExpression>())
   {
     if(c->conditions.size() != 1 || c->conditions.front().pattern)
-      gap(at, "conditional pattern");
+      ctx.gap(at, "conditional pattern");
     if(
       t.get(ID_C_verilog_type) == ID_verilog_unpacked_array ||
       (t.id() == ID_struct && !t.get_bool(ID_packed)))
-      gap(at, "unpacked aggregate conditional");
+      ctx.gap(at, "unpacked aggregate conditional");
     t = integral_type(t);
     auto &condition = *c->conditions.front().expr;
     // Preserve a selected X/Z arm as part of the driver expression.
     const bool enum_result = t.get(ID_C_verilog_type) == ID_verilog_enum;
     if(const auto selected = integer_constant(condition, true);
-       selected && !current.subroutine && !enum_result)
+       selected && !procedure.subroutine && !enum_result)
     {
       auto value =
         integral_operand(expression(*selected ? c->left() : c->right()));
@@ -712,7 +714,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     if(is_four_valued(test) || is_four_valued(yes) || is_four_valued(no))
     {
       if(enum_result || aggregate(t))
-        gap(at, "four-state conditional result");
+        ctx.gap(at, "four-state conditional result");
       t = make_four_valued(t);
       const auto arm = [&](const Expression &source, const exprt &value)
       {
@@ -745,15 +747,16 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       {
         // slang still evaluates the replicated operand: keep its effects.
         if(has_effect(*operand, false))
-          gap(operand->sourceRange.start(), "side effect in a zero replication");
-        widen(operand->sourceRange.start(), "type void");
+          ctx.gap(
+            operand->sourceRange.start(), "side effect in a zero replication");
+        ctx.recovery.widen(operand->sourceRange.start(), "type void");
         continue;
       }
       auto part = integral_operand(expression(*operand, as_lvalue));
       if(
         part.id() == ID_verilog_based_unsized_literal ||
         part.id() == ID_verilog_unbased_unsized_literal)
-        gap(at, "unsized concatenation operand");
+        ctx.gap(at, "unsized concatenation operand");
       four_state |= is_four_valued(part);
       if(
         part.type().id() == ID_signedbv ||
@@ -791,7 +794,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
   {
     const auto count = integer_constant(rep->count());
     if(!count || *count <= 0 || as_lvalue)
-      gap(at, "replication count or target");
+      ctx.gap(at, "replication count or target");
     auto value = expression(rep->concat());
     if(value.id() == ID_concatenation && value.operands().size() == 1)
       value = exprt{value.operands().front()};
@@ -807,13 +810,13 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
   {
     auto src = expression(s->value(), as_lvalue);
     if(is_four_valued(src))
-      gap(at, "four-state bit select");
+      ctx.gap(at, "four-state bit select");
     if(src.type().id() == ID_struct || src.type().id() == ID_union)
-      gap(at, "direct aggregate bit select");
+      ctx.gap(at, "direct aggregate bit select");
     const auto index = integer_constant(s->selector());
     auto selector = expression(s->selector());
     if(is_four_valued(selector))
-      gap(at, "four-state select index");
+      ctx.gap(at, "four-state select index");
     if(src.type().id() == ID_array)
     {
       const auto &array = to_verilog_array_type(src.type());
@@ -825,10 +828,10 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
         std::move(element),
         {std::move(src), std::move(selector)});
     }
-    if(type(*s->value().type, at).id() == ID_array)
-      gap(at, "element select on a flattened array expression");
+    if(types.type(*s->value().type, at).id() == ID_array)
+      ctx.gap(at, "element select on a flattened array expression");
     const auto range = s->value().type->getFixedRange();
-    if(!index && !current.loop_depth)
+    if(!index && !procedure.loop_depth)
     {
       if(
         as_lvalue ||
@@ -838,13 +841,13 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
         (selector.type().id() != ID_bool &&
          selector.type().id() != ID_unsignedbv &&
          selector.type().id() != ID_signedbv))
-        gap(at, "nonconstant bit select");
-      widen(at, "nonconstant bit select");
+        ctx.gap(at, "nonconstant bit select");
+      ctx.recovery.widen(at, "nonconstant bit select");
     }
     if(index && (*index < range.lower() || *index > range.upper()))
     {
-      if(!current.unevaluated_branch || as_lvalue)
-        gap(at, "constant out-of-range select");
+      if(!procedure.unevaluated_branch || as_lvalue)
+        ctx.gap(at, "constant out-of-range select");
       // Native type checking replaces the invalid read in a dead
       // branch without issuing a diagnostic.
       return s->value().type->isFourState()
@@ -866,9 +869,9 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
                       : ID_verilog_indexed_part_select_minus;
     auto src = expression(s->value(), as_lvalue);
     if(is_four_valued(src))
-      gap(at, "four-state part select");
+      ctx.gap(at, "four-state part select");
     if(src.type().id() == ID_struct || src.type().id() == ID_union)
-      gap(at, "direct aggregate part select");
+      ctx.gap(at, "direct aggregate part select");
     auto right = part_select_bound(s->right());
     if(src.type().id() == ID_array)
     {
@@ -891,7 +894,7 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
         if(
           right <= 0 ||
           right - 1 > (up ? range.upper() - left : left - range.lower()))
-          gap(at, "out-of-range array slice");
+          ctx.gap(at, "out-of-range array slice");
         low = up ? left : left - right + 1;
         width = right;
       }
@@ -908,8 +911,8 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
          from_integer(left, integer_typet{}),
          from_integer(right, integer_typet{})});
     }
-    if(type(*s->value().type, at).id() == ID_array)
-      gap(at, "slice of a flattened array expression");
+    if(types.type(*s->value().type, at).id() == ID_array)
+      ctx.gap(at, "slice of a flattened array expression");
     exprt left;
     if(kind == RangeSelectionKind::Simple)
     {
@@ -925,14 +928,14 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
       const auto base = part_select_bound(s->left());
       check_index(s->value(), base, at);
       if(right <= 0)
-        gap(at, "nonpositive indexed part-select width");
+        ctx.gap(at, "nonpositive indexed part-select width");
       const auto displacement = right - 1;
       const auto range = s->value().type->getFixedRange();
       if(
         kind == RangeSelectionKind::IndexedUp
           ? displacement > range.upper() - base
           : displacement > base - range.lower())
-        gap(at, "constant out-of-range indexed part select");
+        ctx.gap(at, "constant out-of-range indexed part select");
       left = expression(s->left());
       if(!left.is_constant())
         left = from_integer(base, integer_typet{});
@@ -956,11 +959,12 @@ exprt loweringt::expression(const Expression &e, bool as_lvalue) const
     }
     return select;
   }
-  gap(at, "expression " + std::string(toString(e.kind)));
+  ctx.gap(at, "expression " + std::string(toString(e.kind)));
 }
 
-exprt loweringt::assignment_value(const Expression &source, const typet &target)
-  const
+exprt expr_lowerert::assignment_value(
+  const Expression &source,
+  const typet &target) const
 {
   if(target.id() == ID_struct)
   {
@@ -971,12 +975,12 @@ exprt loweringt::assignment_value(const Expression &source, const typet &target)
       // A typed pattern binds its elements to the prefix type. Equal
       // packed widths can hide a different field layout at assignment.
       const auto at = source.sourceRange.start();
-      if(!same_layout(type(*source.type, at), target))
-        gap(at, "struct assignment pattern layout conversion");
+      if(!same_layout(types.type(*source.type, at), target))
+        ctx.gap(at, "struct assignment pattern layout conversion");
       const auto values = simple ? simple->elements() : named->elements();
       const auto &fields = to_struct_type(target).components();
       if(values.size() != fields.size())
-        gap(at, "incomplete struct assignment pattern");
+        ctx.gap(at, "incomplete struct assignment pattern");
       exprt::operandst entries;
       for(size_t i = 0; i < fields.size(); ++i)
         entries.push_back(assignment_value(*values[i], fields[i].type()));
@@ -1019,7 +1023,8 @@ exprt loweringt::assignment_value(const Expression &source, const typet &target)
   if(
     target.get(ID_C_verilog_type) == ID_verilog_enum &&
     !same_layout(rhs.type(), target))
-    gap(source.sourceRange.start(), "assignment between distinct enum types");
+    ctx.gap(
+      source.sourceRange.start(), "assignment between distinct enum types");
   if(aggregate(target) || aggregate(rhs.type()))
     return aggregate_conversion(
       std::move(rhs), target, source.sourceRange.start());

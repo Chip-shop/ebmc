@@ -134,11 +134,11 @@ struct itemt
 // between logic and bit. No source files or compiler objects survive open.
 void loweringt::snapshot(const InstanceSymbol &instance)
 {
-  auto &s = (*scopes)[current.module];
-  s.invalid_default = !current.invalid_defaults.empty();
-  s.disabled = compilation.getDefaultDisable(instance.body) != nullptr;
-  const auto it = design.process_clocks.find(current.module);
-  const auto domain = it == design.process_clocks.end()
+  auto &s = (*scopes)[current.names.module];
+  s.invalid_default = !assertions.invalid_defaults.empty();
+  s.disabled = ctx.compilation.getDefaultDisable(instance.body) != nullptr;
+  const auto it = ctx.design.process_clocks.find(current.names.module);
+  const auto domain = it == ctx.design.process_clocks.end()
                         ? design_indext::clock_domaint{}
                         : it->second;
   s.mixed = domain.mixed ||
@@ -160,7 +160,7 @@ void loweringt::snapshot(const InstanceSymbol &instance)
       member.kind == SymbolKind::Parameter)
     {
       const auto &type = member.as<ValueSymbol>().getType().getCanonicalType();
-      if(!type.isSimpleBitVector() || !identifiers.count(&member))
+      if(!type.isSimpleBitVector() || !ctx.identifiers.count(&member))
         continue;
       auto decl = type.toString() + " " + std::string(member.name);
       if(auto *param = member.as_if<ParameterSymbol>())
@@ -180,33 +180,34 @@ std::vector<verilog_assert_assume_cover_module_itemt> loweringt::inject(
   std::vector<irep_idt> &ids)
 {
   select_module(proxy);
-  current.module = module;
-  current.prefix = id2string(instance) + ".";
-  current.top = flat;
+  current.names.module = module;
+  current.names.prefix = id2string(instance) + ".";
+  current.names.top = flat;
   if(flat)
-    flat_scope = &proxy.body;
-  symbols = std::move(table);
+    sva.flat_scope = &proxy.body;
+  ctx.symbols = std::move(table);
   for(const auto &var : proxy.body.members())
   {
     if(var.kind != SymbolKind::Parameter && var.kind != SymbolKind::Variable)
       continue;
-    const auto name = current.prefix + std::string(var.name);
-    if(!symbols.lookup(name))
+    const auto name = current.names.prefix + std::string(var.name);
+    if(!ctx.symbols.lookup(name))
       refuse("missing frozen signal " + name);
-    identifiers.emplace(&var, name);
+    ctx.identifiers.emplace(&var, name);
   }
   for(const auto &p : proxy.body.membersOfType<ProceduralBlockSymbol>())
   {
-    process(p);
+    rtl.process(p);
     const auto *block = p.getBody().as_if<BlockStatement>();
     if(!block || !block->blockSymbol)
       refuse("missing injected property label");
-    ids.emplace_back(current.prefix + std::string(block->blockSymbol->name));
+    ids.emplace_back(
+      current.names.prefix + std::string(block->blockSymbol->name));
   }
-  for(const auto &g : property_gaps)
+  for(const auto &g : ctx.recovery.property_gaps)
     message.warning() << "slang frontend: unsupported " << g.construct
                       << messaget::eom;
-  table = std::move(symbols);
+  table = std::move(ctx.symbols);
   std::vector<verilog_assert_assume_cover_module_itemt> checked;
   for(auto &item : current.items.module_items())
     checked.push_back(to_verilog_assert_assume_cover_module_item(item));

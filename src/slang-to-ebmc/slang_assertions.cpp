@@ -7,7 +7,7 @@
 #include <verilog/sva_expr.h>
 #include <verilog/verilog_bits.h>
 
-#include "slang_lowering.h"
+#include "slang_sva.h"
 
 namespace slang_to_ebmc
 {
@@ -280,7 +280,7 @@ bool has_effect(const Expression &expr, bool match)
   return effect;
 }
 
-void loweringt::index_assertion_locals(
+void sva_lowerert::index_assertion_locals(
   const InstanceSymbol &top,
   design_indext &builder)
 {
@@ -296,7 +296,8 @@ void loweringt::index_assertion_locals(
       if(
         !target || target->kind != SymbolKind::LocalAssertionVar ||
         has_effect(*item, true))
-        gap(item->sourceRange.start(), "side effect in sequence match action");
+        ctx.gap(
+          item->sourceRange.start(), "side effect in sequence match action");
     }
   };
   auto visitor = makeVisitor(
@@ -322,7 +323,7 @@ void loweringt::index_assertion_locals(
         builder.local_examples.emplace(&call.symbol, &call);
       for(const auto *var : call.localVars)
         if(auto *init = var->getInitializer(); init && has_effect(*init, false))
-          gap(var->location, "side effect in assertion local initializer");
+          ctx.gap(var->location, "side effect in assertion local initializer");
       v.visitDefault(call);
     });
   top.visit(visitor);
@@ -330,7 +331,7 @@ void loweringt::index_assertion_locals(
 
 // The declaration retains the unconverted expression with identifiers
 // resolved in its lexical scope. The typed body is specific to each use.
-exprt loweringt::declaration_body(const syntax::SyntaxNode &n) const
+exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
 {
   using namespace syntax;
   using K = SyntaxKind;
@@ -339,7 +340,7 @@ exprt loweringt::declaration_body(const syntax::SyntaxNode &n) const
   {
     exprt result{id};
     result.operands() = std::move(operands);
-    result.add_source_location() = location(sources, at);
+    result.add_source_location() = location(ctx.sources, at);
     return result;
   };
   if(auto *s = n.as_if<SimplePropertyExprSyntax>())
@@ -376,20 +377,20 @@ exprt loweringt::declaration_body(const syntax::SyntaxNode &n) const
   if(n.kind == K::IdentifierName || n.kind == K::IdentifierSelectName)
   {
     const auto name = std::string(n.getFirstToken().valueText());
-    const auto local = current.prefix + current.assertion_scope + name;
+    const auto local = current.names.prefix + assertions.scope + name;
     std::optional<exprt> ref;
-    if(!current.assertion_scope.empty() && current.pending_locals.count(local))
+    if(!assertions.scope.empty() && assertions.pending_locals.count(local))
     {
       ref = exprt{ID_verilog_identifier};
       ref->set(ID_base_name, name);
       ref->set(
-        ID_scope, current.lexical_prefix + current.assertion_scope + name);
+        ID_scope, current.names.lexical_prefix + assertions.scope + name);
       ref->set(ID_preresolved, local);
     }
     else
-      ref = written_identifier(n.as<ExpressionSyntax>(), false, true);
+      ref = types.written_identifier(n.as<ExpressionSyntax>(), false, true);
     if(!ref)
-      gap(at, "unresolved assertion identifier");
+      ctx.gap(at, "unresolved assertion identifier");
     const auto *source = n.as_if<IdentifierSelectNameSyntax>();
     if(source)
       for(auto *sel : source->selectors)
@@ -415,7 +416,7 @@ exprt loweringt::declaration_body(const syntax::SyntaxNode &n) const
              declaration_body(*range->right)});
         }
         else
-          gap(at, "assertion range select");
+          ctx.gap(at, "assertion range select");
       }
     return std::move(*ref);
   }
@@ -560,7 +561,7 @@ exprt loweringt::declaration_body(const syntax::SyntaxNode &n) const
       const auto *bounds =
         part->range ? part->range->as_if<RangeSelectSyntax>() : nullptr;
       if(!part->delayVal && !bounds)
-        gap(at, "named sequence delay range");
+        ctx.gap(at, "named sequence delay range");
       lhs = op(
         ID_sva_cycle_delay,
         {std::move(lhs),
@@ -582,7 +583,7 @@ exprt loweringt::declaration_body(const syntax::SyntaxNode &n) const
     {
       const auto *argument_expr = argument->as_if<OrderedArgumentSyntax>();
       if(!argument_expr)
-        gap(at, "named sample argument");
+        ctx.gap(at, "named sample argument");
       arguments.add_to_operands(declaration_body(*argument_expr->expr));
     }
     return op(ID_function_call, {std::move(function), std::move(arguments)});
@@ -591,10 +592,10 @@ exprt loweringt::declaration_body(const syntax::SyntaxNode &n) const
      s && s->attributes.empty() && s->left->kind == K::IdentifierName &&
      s->arguments && s->arguments->parameters.empty())
     return op(ID_function_call, {declaration_body(*s->left), exprt{}});
-  gap(at, "named assertion body");
+  ctx.gap(at, "named assertion body");
 }
 
-void loweringt::assertion_declarations(
+void sva_lowerert::assertion_declarations(
   const Symbol &symbol,
   const syntax::SyntaxList<syntax::LocalVariableDeclarationSyntax> &variables,
   verilog_sequence_property_declaration_baset &declaration)
@@ -602,17 +603,17 @@ void loweringt::assertion_declarations(
   if(variables.empty())
     return;
   if(auto at = shadowed_initializer(variables))
-    gap(at, "shadowed assertion local initializer");
-  const auto example = design.local_examples.find(&symbol);
-  if(example == design.local_examples.end())
-    gap(symbol.location, "unused assertion locals");
+    ctx.gap(at, "shadowed assertion local initializer");
+  const auto example = ctx.design.local_examples.find(&symbol);
+  if(example == ctx.design.local_examples.end())
+    ctx.gap(symbol.location, "unused assertion locals");
   const auto locals = example->second->localVars;
   std::size_t index = 0;
   for(const auto *group : variables)
   {
-    auto raw = declaration_type(group->type);
+    auto raw = types.declaration_type(group->type);
     if(!raw || !group->attributes.empty())
-      gap(symbol.location, "assertion local type or attributes");
+      ctx.gap(symbol.location, "assertion local type or attributes");
     verilog_declt decl;
     decl.set_class(ID_reg);
     decl.type() = std::move(*raw);
@@ -622,47 +623,46 @@ void loweringt::assertion_declarations(
         index >= locals.size() ||
         locals[index]->name != source->name.valueText() ||
         !source->dimensions.empty())
-        gap(symbol.location, "assertion local declaration");
+        ctx.gap(symbol.location, "assertion local declaration");
       const auto &var = *locals[index++];
-      auto t = type(var.getType(), var.location, &var);
+      auto t = types.type(var.getType(), var.location, &var);
       if(aggregate(t) || var.getType().isSigned())
-        gap(var.location, "aggregate or signed assertion local");
-      auto local = named_symbol(
-        current.assertion_scope + std::string(var.name), t, var.location);
+        ctx.gap(var.location, "aggregate or signed assertion local");
+      auto local = current.named_symbol(
+        ctx, assertions.scope + std::string(var.name), t, var.location);
       local.base_name = std::string(var.name);
       local.is_lvalue = true;
       verilog_declaratort d;
       d.id(ID_declarator);
       d.set(ID_base_name, local.base_name);
-      d.set(ID_scope, current.lexical_prefix + current.assertion_scope);
+      d.set(ID_scope, current.names.lexical_prefix + assertions.scope);
       d.type().make_nil();
       if(source->initializer)
         d.value() = declaration_body(*source->initializer->expr);
       decl.declarators().push_back(std::move(d));
-      current.pending_locals.emplace(local.name, std::move(local));
+      assertions.pending_locals.emplace(local.name, std::move(local));
     }
     declaration.local_declarations().push_back(std::move(decl));
   }
   if(index != locals.size())
-    gap(symbol.location, "assertion local count");
+    ctx.gap(symbol.location, "assertion local count");
 }
 
-void loweringt::named_declaration(const Symbol &symbol)
+void sva_lowerert::named_declaration(const Symbol &symbol)
 {
-  current.assertion_scope = std::string(symbol.name) + ".";
+  assertions.scope = std::string(symbol.name) + ".";
   const ScopeGuard restore(
     [&]
     {
-      current.assertion_scope.clear();
-      current.pending_locals.clear();
+      assertions.scope.clear();
+      assertions.pending_locals.clear();
     });
   try
   {
-    ++property_depth;
-    const ScopeGuard local([&] { --property_depth; });
+    const auto local = ctx.recovery.property_scope();
     const auto *syntax = symbol.getSyntax();
     if(!syntax)
-      gap(symbol.location, "named assertion syntax");
+      ctx.gap(symbol.location, "named assertion syntax");
     const bool prop = symbol.kind == SymbolKind::Property;
     verilog_sequence_property_declaration_baset declaration{
       prop ? ID_verilog_property_declaration : ID_verilog_sequence_declaration,
@@ -678,7 +678,7 @@ void loweringt::named_declaration(const Symbol &symbol)
       {
         exprt guard{ID_sva_disable_iff};
         guard.add_source_location() =
-          location(sources, d->sourceRange().start());
+          location(ctx.sources, d->sourceRange().start());
         guard.add_to_operands(declaration_body(*d->expr), std::move(body));
         body = std::move(guard);
       }
@@ -691,43 +691,44 @@ void loweringt::named_declaration(const Symbol &symbol)
       declaration.type() = verilog_sva_named_sequence_typet{};
       declaration.cond() = declaration_body(*s.seqExpr);
     }
-    auto entry = named_symbol(
-      std::string(symbol.name), declaration.type(), symbol.location);
+    auto entry = current.named_symbol(
+      ctx, std::string(symbol.name), declaration.type(), symbol.location);
     declaration.set(ID_base_name, entry.base_name);
     declaration.add(ID_variables);
     declaration.add_source_location() = entry.location;
-    for(auto &local : current.pending_locals)
-      add(std::move(local.second));
-    identifiers.emplace(&symbol, entry.name);
+    for(auto &local : assertions.pending_locals)
+      ctx.add(std::move(local.second));
+    ctx.identifiers.emplace(&symbol, entry.name);
     entry.value = declaration;
-    add(std::move(entry));
+    ctx.add(std::move(entry));
     current.items.module_items().push_back(std::move(declaration));
   }
   catch(const lowering_gapt &error)
   {
-    if(strict)
+    if(ctx.recovery.strict)
       throw;
-    invalid_declarations.emplace(&symbol, error);
+    ctx.recovery.invalid_declarations.emplace(&symbol, error);
   }
 }
 
 // Native assertion assignments convert the RHS before casting it to the
 // local type. Do not rely on context widening of a fill or an operation.
-exprt loweringt::assertion_value(const Expression &source, const typet &target)
-  const
+exprt sva_lowerert::assertion_value(
+  const Expression &source,
+  const typet &target) const
 {
   source.visit(makeVisitor(
     [&](auto &, const UnbasedUnsizedIntegerLiteral &literal)
     {
       if(literal.type->getBitWidth() > 1 || verilog_bits(target) > 1)
-        gap(literal.sourceRange.start(), "widened assertion local fill");
+        ctx.gap(literal.sourceRange.start(), "widened assertion local fill");
     }));
   if(widened_operation(source))
-    gap(source.sourceRange.start(), "widened assertion local operation");
-  return assignment_value(source, target);
+    ctx.gap(source.sourceRange.start(), "widened assertion local operation");
+  return exprs.assignment_value(source, target);
 }
 
-exprt loweringt::match_items(
+exprt sva_lowerert::match_items(
   exprt seq,
   std::span<const Expression *const> actions,
   SourceLocation at) const
@@ -741,8 +742,8 @@ exprt loweringt::match_items(
     if(auto *assign = action->as_if<AssignmentExpression>())
     {
       if(assign->timingControl || assign->isNonBlocking())
-        gap(at, "nonblocking or timed match item");
-      lhs = expression(assign->left(), true);
+        ctx.gap(at, "nonblocking or timed match item");
+      lhs = exprs.expression(assign->left(), true);
       const ScopeGuard restore([&] { current.compound_lhs = nullptr; });
       if(assign->op)
         current.compound_lhs = &assign->left();
@@ -756,10 +757,10 @@ exprt loweringt::match_items(
       using U = UnaryOperator;
       const bool inc = u->op == U::Preincrement || u->op == U::Postincrement;
       if(!inc && u->op != U::Predecrement && u->op != U::Postdecrement)
-        gap(at, "unary match item");
-      lhs = expression(u->operand(), true);
+        ctx.gap(at, "unary match item");
+      lhs = exprs.expression(u->operand(), true);
       if(lhs.type().id() != ID_unsignedbv)
-        gap(at, "non-vector local increment");
+        ctx.gap(at, "non-vector local increment");
       const auto width = to_unsignedbv_type(lhs.type()).get_width();
       auto one = from_integer(1, unsignedbv_typet{1});
       rhs = binary_exprt{
@@ -770,9 +771,9 @@ exprt loweringt::match_items(
         binary_exprt{lhs, ID_verilog_blocking_assign, std::move(rhs)});
     }
     else
-      gap(at, "unsupported sequence match item");
+      ctx.gap(at, "unsupported sequence match item");
     if(!is_sva_local_target(lhs))
-      gap(at, "nonlocal match assignment");
+      ctx.gap(at, "nonlocal match assignment");
   }
   return binary_exprt{
     std::move(seq),
@@ -781,33 +782,35 @@ exprt loweringt::match_items(
     verilog_sva_sequence_typet{}};
 }
 
-exprt loweringt::named_call(
+exprt sva_lowerert::named_call(
   const AssertionInstanceExpression &call,
   AssertionKind kind,
   bool sequence) const
 {
   const auto at = call.sourceRange.start();
   if(
-    call.symbol.getParentScope() != current.scope || !call.arguments.empty() ||
-    call.isRecursiveProperty)
-    gap(at, "named assertion scope or arguments");
-  if(auto bad = invalid_declarations.find(&call.symbol);
-     bad != invalid_declarations.end())
+    call.symbol.getParentScope() != current.names.scope ||
+    !call.arguments.empty() || call.isRecursiveProperty)
+    ctx.gap(at, "named assertion scope or arguments");
+  if(auto bad = ctx.recovery.invalid_declarations.find(&call.symbol);
+     bad != ctx.recovery.invalid_declarations.end())
     throw bad->second;
-  const auto it = identifiers.find(&call.symbol);
-  if(it == identifiers.end())
-    throw ebmc_errort{}.with_exit_code(2).with_location(location(sources, at))
+  const auto it = ctx.identifiers.find(&call.symbol);
+  if(it == ctx.identifiers.end())
+    throw ebmc_errort{}.with_exit_code(2).with_location(
+      location(ctx.sources, at))
       << "slang frontend: unresolved named assertion";
-  const auto &entry = symbols.lookup_ref(it->second);
+  const auto &entry = ctx.symbols.lookup_ref(it->second);
   const bool is_sequence = entry.type.id() == ID_verilog_sva_named_sequence;
   if(
     !is_sequence &&
     (sequence || entry.type.id() != ID_verilog_sva_named_property))
-    gap(at, "property in sequence position");
+    ctx.gap(at, "property in sequence position");
   const auto *clock = call.body.as_if<ClockingAssertionExpr>();
   const auto &body = clock ? clock->expr : call.body;
-  if((clock || !body.as_if<SimpleAssertionExpr>()) && !current.sampling)
-    gap(at, "unverified named assertion clock");
+  if(
+    (clock || !body.as_if<SimpleAssertionExpr>()) && !assertions.samples.active)
+    ctx.gap(at, "unverified named assertion clock");
   sva_sequence_property_instance_exprt instance{
     entry.symbol_expr(),
     {},
@@ -824,7 +827,7 @@ exprt loweringt::named_call(
   exprt initializers{ID_arguments};
   for(const auto *var : call.localVars)
   {
-    const auto &local = current.assertion_locals.at(var);
+    const auto &local = assertions.samples.locals.at(var);
     const auto *init = var->getInitializer();
     if(init || is_sequence)
       initializers.add_to_operands(binary_exprt{
@@ -859,7 +862,7 @@ exprt loweringt::named_call(
         std::move(cond)};
     }
   }
-  instance.add_source_location() = location(sources, at);
+  instance.add_source_location() = location(ctx.sources, at);
   if(is_sequence && !sequence)
     return sva_sequence_property_exprt{std::move(instance)};
   return instance;
