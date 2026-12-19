@@ -92,6 +92,12 @@ std::string expr_lowerert::spelling(const Expression &expr) const
           literal->as_if<syntax::ParenthesizedExpressionSyntax>())
     literal = parens->expression.get();
   using K = syntax::SyntaxKind;
+  // Slang can attach a formal's name or a let invocation to the expanded
+  // literal. Its value is bound, but there are no literal tokens to parse.
+  if(
+    literal->kind == K::IdentifierName ||
+    literal->kind == K::InvocationExpression || literal->kind == K::ScopedName)
+    return {};
   if(
     literal->kind != K::IntegerLiteralExpression &&
     literal->kind != K::IntegerVectorExpression &&
@@ -851,9 +857,9 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     const auto &value = e.kind == ExpressionKind::IntegerLiteral
                           ? e.as<IntegerLiteral>().getValue()
                           : e.as<UnbasedUnsizedIntegerLiteral>().getValue();
-    if(!e.syntax)
+    const auto text = e.syntax ? spelling(e) : std::string{};
+    if(text.empty())
       return types.literal(value, t, at);
-    const auto text = spelling(e);
     auto result = convert_integral_literal(text);
     if(result.id() == ID_verilog_unbased_unsized_literal)
       result = to_verilog_unbased_unsized_literal_expr(result).with_context(

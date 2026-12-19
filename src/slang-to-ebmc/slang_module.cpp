@@ -1411,6 +1411,10 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     }
     switch(s.kind)
     {
+    case SymbolKind::LetDecl:
+      // Slang substitutes the bound expression at each reference (11.12).
+      ctx.recovery.widen(s.location, "let declaration");
+      break;
     case SymbolKind::ExplicitImport:
     case SymbolKind::WildcardImport:
       ctx.recovery.widen(s.location, "package import");
