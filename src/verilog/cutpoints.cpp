@@ -395,9 +395,7 @@ std::vector<cutpointt> apply_cutpoints(
   const std::set<std::string> protected_set(
     protected_names.begin(), protected_names.end());
 
-  // The variables of the transition relation. This uses only the
-  // relation, names and symbol fields that a compiled goto-vv object
-  // keeps, e.g. not is_type.
+  // The variables of the transition relation.
   auto &trans = transition_system.trans_expr;
   std::set<irep_idt> in_relation;
   auto collect = [&in_relation](const exprt &expr)
