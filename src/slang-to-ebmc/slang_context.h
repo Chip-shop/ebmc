@@ -268,7 +268,7 @@ struct procedure_statet
 // Expression lowering only needs the current sampling and local bindings.
 struct sampling_statet
 {
-  bool active = false;
+  const Symbol *active = nullptr;
   bool shared = false;
   bool monitor = false;
   // Earliest frame after an attempt's start for each sampled call.

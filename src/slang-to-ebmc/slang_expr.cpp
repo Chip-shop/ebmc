@@ -1190,6 +1190,18 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     return expression(*current.compound_lhs);
   if(const auto *ref = e.as_if<ValueExpressionBase>())
   {
+    if(const auto *input = ref->symbol.as_if<ClockVarSymbol>())
+    {
+      const auto &block =
+        input->getParentScope()->asSymbol().as<ClockingBlockSymbol>();
+      if(
+        as_lvalue || !samples.active ||
+        input->direction != ArgumentDirection::In ||
+        !ctx.design.same_clock(
+          samples.active, ctx.design.canonical(process_edge(block.getEvent()))))
+        ctx.gap(at, "clocking variable outside its sampling event");
+      return expression(*input->getInitializer());
+    }
     // A modport view has no storage. Follow the bound expression even for
     // writes so a renamed or selected member updates the original signal.
     if(const auto *port = ref->symbol.as_if<ModportPortSymbol>())
