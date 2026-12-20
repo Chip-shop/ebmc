@@ -278,6 +278,17 @@ static exprt bitstream_order(exprt value)
   return value;
 }
 
+// Select by position from the left bound, regardless of declaration direction.
+static exprt unpacked_element(const exprt &value, const mp_integer &position)
+{
+  const auto &array = to_verilog_array_type(value.type());
+  const auto index =
+    array.offset() +
+    (array.increasing() ? position : array.size_int() - 1 - position);
+  return verilog_bit_select_exprt{
+    value, from_integer(index, integer_typet{}), array.element_type()};
+}
+
 exprt expr_lowerert::aggregate_conversion(
   exprt value,
   const typet &target,
@@ -311,11 +322,7 @@ exprt expr_lowerert::aggregate_conversion(
     exprt::operandst elements;
     const auto size = src.size_int();
     for(mp_integer i = 0; i < size; ++i)
-    {
-      const auto index = src.offset() + (src.increasing() ? i : size - 1 - i);
-      elements.push_back(verilog_bit_select_exprt{
-        value, from_integer(index, integer_typet{}), src.element_type()});
-    }
+      elements.push_back(unpacked_element(value, i));
     return array_exprt{std::move(elements), dest};
   }
   if(value.type().get(ID_C_verilog_type) == ID_verilog_unpacked_array)
@@ -890,6 +897,37 @@ static exprt reorder_stream(
   return concatenation_exprt{std::move(parts), unsignedbv_typet{width}};
 }
 
+// The outer stream distributes bits from the left. Each nested target
+// then unpacks its own portion with its own slice size and remainder.
+static exprt
+unpack_stream(exprt value, const StreamingConcatenationExpression &stream)
+{
+  value = reorder_stream(std::move(value), stream, true);
+  const auto parts = stream.streams();
+  if(std::none_of(
+       parts.begin(),
+       parts.end(),
+       [](const auto &part)
+       { return part.operand->kind == ExpressionKind::Streaming; }))
+    return value;
+
+  auto offset = stream.getBitstreamWidth();
+  exprt::operandst fields;
+  for(const auto &part : parts)
+  {
+    const auto *nested =
+      part.operand->as_if<StreamingConcatenationExpression>();
+    const auto bits = nested ? nested->getBitstreamWidth()
+                             : part.operand->type->getBitstreamWidth();
+    offset -= bits;
+    exprt field = extractbits_exprt{value, offset, unsignedbv_typet{bits}};
+    if(nested)
+      field = unpack_stream(std::move(field), *nested);
+    fields.push_back(std::move(field));
+  }
+  return node(ID_concatenation, value.type(), std::move(fields));
+}
+
 exprt expr_lowerert::assignment_rhs(
   const AssignmentExpression &assignment,
   const typet &target) const
@@ -911,7 +949,7 @@ exprt expr_lowerert::assignment_rhs(
     value = extractbits_exprt{std::move(value), bits - width, target};
   else
     value = typecast_exprt::conditional_cast(value, target);
-  return reorder_stream(std::move(value), *stream, true);
+  return unpack_stream(std::move(value), *stream);
 }
 
 static const AssignmentPatternExpressionBase *pattern(const Expression &e)
@@ -1232,15 +1270,27 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     {
       const auto &op = *part.operand;
       if(
-        part.withExpr || (!op.type->isIntegral() &&
-                          (as_lvalue || op.kind != ExpressionKind::Streaming)))
+        part.withExpr ||
+        (!op.type->isIntegral() && op.kind != ExpressionKind::Streaming &&
+         !op.type->isUnpackedArray()))
         ctx.gap(at, "unsupported stream operand");
       auto value = expression(op, as_lvalue);
       if(is_four_valued(value))
         ctx.gap(at, "four-state stream operand");
-      if(!as_lvalue)
-        value = integral_operand(value);
-      parts.push_back(std::move(value));
+      if(value.type().get(ID_C_verilog_type) == ID_verilog_unpacked_array)
+      {
+        // Stream fixed arrays in declaration order for both reads and writes.
+        const auto &array = to_verilog_array_type(value.type());
+        if(aggregate(integral_type(array.element_type())))
+          ctx.gap(at, "nonintegral stream element");
+        for(mp_integer i = 0; i < array.size_int(); ++i)
+        {
+          auto item = unpacked_element(value, i);
+          parts.push_back(as_lvalue ? item : integral_operand(item));
+        }
+      }
+      else
+        parts.push_back(as_lvalue ? value : integral_operand(value));
     }
     ctx.recovery.widen(at, "expression Streaming");
     auto packed = node(
@@ -1284,9 +1334,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   if(const auto *p = pattern(e))
   {
     const bool record = t.id() == ID_struct;
-    if(
-      as_lvalue ||
-      (!record && t.get(ID_C_verilog_type) != ID_verilog_unpacked_array))
+    if(as_lvalue || (!record && t.id() != ID_array))
       ctx.gap(at, "assignment pattern type or target");
     const auto values = p->elements();
     const auto count =
@@ -1333,6 +1381,10 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       else
         entries.push_back(assignment_value(item, type));
     }
+    // Slang recursively expands type and default keys, including packed
+    // dimensions nested in records. Packed storage starts at the right bound.
+    if(!record && to_verilog_array_type(t).is_packed())
+      std::reverse(entries.begin(), entries.end());
     return node(record ? ID_struct : ID_array, t, std::move(entries));
   }
   if(
