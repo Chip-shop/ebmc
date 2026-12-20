@@ -50,6 +50,7 @@ struct design_indext
   std::map<irep_idt, clock_domaint> process_clocks;
   std::map<const Symbol *, const Symbol *> input_origins;
   std::set<const Symbol *> top_inputs;
+  std::set<const Symbol *> unavailable_defaults;
   std::set<const Symbol *> assertion_clocks;
   std::map<std::filesystem::path, std::string> input_paths;
   std::map<irep_idt, irept> declaration_attributes;

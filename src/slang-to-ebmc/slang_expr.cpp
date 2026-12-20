@@ -594,6 +594,9 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
     {
       if(const auto *var = symbol.as_if<VariableSymbol>())
       {
+        if(ctx.design.unavailable_defaults.contains(var))
+          throw verilog_injection_unsupportedt{
+            "nonconstant cold sample of " + std::string(var->name)};
         if(var->lifetime != VariableLifetime::Static)
           ctx.gap(at, "automatic cold sample");
         if(const auto *init = var->getInitializer())
