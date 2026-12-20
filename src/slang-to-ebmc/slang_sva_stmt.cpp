@@ -570,7 +570,7 @@ void sva_lowerert::check_sequence(
         excessive();
       const auto child = self(self, rep.op());
       if(trigger && child.matches > 1)
-        ctx.gap(at, "repeated trigger with multiple matches");
+        ctx.gap(at, "repeated sequence with multiple matches");
       if(child.stars)
         excessive();
       if(child.has_empty)
@@ -649,7 +649,85 @@ void sva_lowerert::check_sequence(
   if(
     trigger && (size.stars || size.has_empty || size.span > limit ||
                 size.matches * size.span > 65536))
-    ctx.gap(at, "empty, unbounded or excessive sequence trigger");
+    ctx.gap(at, "empty, unbounded or excessive sequence expansion");
+}
+
+void sva_lowerert::expand_sequence(exprt &sequence, SourceLocation at) const
+{
+  const auto expand = [&](auto &&self, exprt &e) -> void
+  {
+    if(e.id() == ID_sva_sequence_property_instance)
+    {
+      auto body =
+        to_sva_sequence_property_instance_expr(e).declaration().cond();
+      e = std::move(body);
+      return self(self, e);
+    }
+    if(e.id() == ID_sva_sequence_match_items || e.id() == ID_sva_local)
+      ctx.gap(at, "sequence expansion with match actions or locals");
+    for(auto &op : e.operands())
+      self(self, op);
+  };
+  expand(expand, sequence);
+  check_sequence(sequence, at, true);
+}
+
+// A reset can cancel an unfinished match, but cannot rescue a path that
+// already failed. Keep each candidate's tests at their decision frames,
+// including the extra tick before the consequent of #=#.
+exprt sva_lowerert::disabled_property(
+  exprt reset,
+  exprt body,
+  SourceLocation at) const
+{
+  const auto &property =
+    body.id() == ID_sva_sequence_property_instance
+      ? to_sva_sequence_property_instance_expr(body).declaration().cond()
+      : body;
+  if(
+    (property.id() != ID_sva_overlapped_followed_by &&
+     property.id() != ID_sva_nonoverlapped_followed_by) ||
+    to_sva_followed_by_expr(property).antecedent().id() == ID_sva_boolean)
+    return sva_disable_iff_exprt{std::move(reset), std::move(body)};
+
+  const auto &follow = to_sva_followed_by_expr(property);
+  auto sequence = follow.antecedent();
+  expand_sequence(sequence, at);
+  exprt paths = nil_exprt{};
+  try
+  {
+    for(const auto &match : LTL_sequence_matches(sequence))
+    {
+      exprt path = follow.consequent();
+      auto op = property.id();
+      for(auto it = match.cond_vector.rbegin(); it != match.cond_vector.rend();
+          ++it)
+      {
+        path = sva_followed_by_exprt{
+          sva_boolean_exprt{*it, verilog_sva_sequence_typet{}},
+          op,
+          std::move(path)};
+        op = ID_sva_nonoverlapped_followed_by;
+      }
+      path = sva_disable_iff_exprt{reset, std::move(path)};
+      if(paths.is_nil())
+        paths = std::move(path);
+      else
+        paths = sva_or_exprt{
+          std::move(paths), std::move(path), verilog_sva_property_typet{}};
+    }
+  }
+  catch(const sva_sequence_match_unsupportedt &)
+  {
+    ctx.gap(at, "unsupported disabled followed-by sequence");
+  }
+  if(paths.is_nil())
+    ctx.gap(at, "empty disabled followed-by sequence");
+  if(
+    paths.id() == ID_sva_or &&
+    ctx.compilation.getDefaultDisable(*current.names.scope))
+    ctx.gap(at, "default disable with multiple followed-by endpoints");
+  return paths;
 }
 
 // A sequence triggers at the end of any nonempty match (16.9.11).
@@ -666,22 +744,7 @@ exprt sva_lowerert::triggered(const CallExpression &call, AssertionKind kind)
   if(!seq || !seq->type->isSequenceType() || !assertions.samples.shared)
     ctx.gap(at, "sequence trigger without a shared clock");
   auto sequence = named_call(*seq, kind, true);
-  const auto expand = [&](auto &&self, exprt &e) -> void
-  {
-    if(e.id() == ID_sva_sequence_property_instance)
-    {
-      auto body =
-        to_sva_sequence_property_instance_expr(e).declaration().cond();
-      e = std::move(body);
-      return self(self, e);
-    }
-    if(e.id() == ID_sva_sequence_match_items || e.id() == ID_sva_local)
-      ctx.gap(at, "sequence trigger with match actions or locals");
-    for(auto &op : e.operands())
-      self(self, op);
-  };
-  expand(expand, sequence);
-  check_sequence(sequence, at, true);
+  expand_sequence(sequence, at);
   const auto past = [&](exprt value, size_t ticks)
   {
     verilog_function_callt history;
@@ -945,7 +1008,10 @@ exprt sva_lowerert::property_condition(
   // disabled check would therefore satisfy a cover without a match.
   const bool sequence_cover = kind == AssertionKind::CoverSequence;
   const bool cover = sequence_cover || kind == AssertionKind::CoverProperty;
-  if(cover && !flat)
+  const bool shared_cover =
+    cover && module_level && clock && !disable && !fallback &&
+    (!current.names.top || current.names.in_checker()) && shared_clock(clock);
+  if(cover && !flat && !shared_cover)
     ctx.gap(at, "property " + std::string(toString(kind)));
 
   if(
@@ -1283,10 +1349,11 @@ exprt sva_lowerert::property_condition(
   {
     if(
       kind == AssertionKind::CoverProperty &&
-      !(contract_root && body.as_if<SequenceConcatExpr>()))
+      !((contract_root || shared_cover) && body.as_if<SequenceConcatExpr>()))
       ctx.gap(at, "property " + std::string(toString(kind)));
     if(
-      (!clock || (!flat_scope && !contract_root && !checker_clock)) &&
+      (!clock ||
+       (!flat_scope && !contract_root && !checker_clock && !shared_cover)) &&
       !widened())
     {
       const auto *u = body.as_if<UnaryAssertionExpr>();
@@ -1348,7 +1415,9 @@ exprt sva_lowerert::property_condition(
         if(!assertions.samples.locals.emplace(var, std::move(local)).second)
           ctx.gap(at, "shared assertion local");
       }
-      if(!in_trigger && (dual || kind == AssertionKind::CoverProperty))
+      if(
+        !in_trigger &&
+        (dual || (kind == AssertionKind::CoverProperty && !shared_cover)))
         ctx.gap(at, "named cover or dual");
       const auto *timed = call.body.as_if<ClockingAssertionExpr>();
       if(timed)
@@ -1363,7 +1432,9 @@ exprt sva_lowerert::property_condition(
           ctx.gap(at, "conflicting named assertion clock");
         clock = signal;
       }
-      if(!flat_scope && !call.body.as_if<SimpleAssertionExpr>() && !widened())
+      if(
+        !flat_scope && !shared_cover &&
+        !call.body.as_if<SimpleAssertionExpr>() && !widened())
       {
         const auto *guard =
           (timed ? timed->expr : call.body).as_if<DisableIffAssertionExpr>();
@@ -1477,9 +1548,13 @@ exprt sva_lowerert::property_condition(
     assertions.samples.triggered.emplace(call, triggered(*call, kind));
   auto result = dual ? boolean(exprs.expression(simple->expr))
                      : assertion_expr(body, kind, sequence_cover);
-  if(disable)
-    result = sva_disable_iff_exprt{
-      disable_condition(disable->condition, bound_input), std::move(result)};
+  if(
+    disable || (inherited && (result.id() == ID_sva_overlapped_followed_by ||
+                              result.id() == ID_sva_nonoverlapped_followed_by)))
+    result = disabled_property(
+      disable_condition(disable ? disable->condition : *fallback, bound_input),
+      std::move(result),
+      at);
   if(dual)
     result = sva_not_exprt{sva_strong_exprt{
       ID_sva_strong,
@@ -1578,7 +1653,7 @@ verilog_statementt sva_lowerert::assertion(
     {
       if(
         kind == AssertionKind::CoverProperty && label.empty() &&
-        !current.names.in_checker())
+        current.names.top && !current.names.in_checker())
         ctx.gap(at, "unlabeled cover property");
       condition = gated ? std::move(*gated)
                         : property_condition(*concurrent, module_level);

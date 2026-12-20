@@ -916,8 +916,10 @@ exprt sva_lowerert::named_call(
   // The declared disable belongs to the instance. Keep it inside the
   // expanded body so it takes precedence over a module default.
   if(auto *d = body.as_if<DisableIffAssertionExpr>())
-    instance.declaration().cond() = sva_disable_iff_exprt{
-      disable_condition(d->condition), assertion_expr(d->expr, kind, false)};
+    instance.declaration().cond() = disabled_property(
+      disable_condition(d->condition),
+      assertion_expr(d->expr, kind, false),
+      at);
   else
     instance.declaration().cond() = assertion_expr(body, kind, is_sequence);
   exprt initializers{ID_arguments};
