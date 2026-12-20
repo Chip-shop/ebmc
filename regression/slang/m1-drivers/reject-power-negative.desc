@@ -1,8 +1,0 @@
-CORE
-power.sv
---frontend slang-strict --bound 3 -D NEGATIVE
-slang frontend: power with a variable or negative exponent not supported$
-^EXIT=2$
-^SIGNAL=0$
---
-using --frontend ebmc

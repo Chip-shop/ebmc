@@ -1240,11 +1240,12 @@ exprt sva_lowerert::property_condition(
           // Keep the hierarchy guard against observing projected X/Z bits.
           // Size queries on four-state types must still fold to a constant.
           const auto name = c.getSubroutineName();
-          if(c.arguments().size() != 1)
+          if(array_query(name))
+            ok &= folded_int(c).has_value();
+          else if(c.arguments().size() != 1)
             ok = false;
-          else if(name == "$bits" || c.arguments()[0]->type->isFourState())
-            ok &= (name == "$bits" || name == "$clog2") &&
-                  folded_int(c).has_value();
+          else if(c.arguments()[0]->type->isFourState())
+            ok &= name == "$clog2" && folded_int(c).has_value();
           else
             c.arguments()[0]->visit(v);
           return;
