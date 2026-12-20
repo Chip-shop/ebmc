@@ -323,7 +323,7 @@ void statement_lowerert::declare_subroutine(
     ctx.check_attributes(*arg);
     if(
       arg->flags.has(VariableFlags::RefStatic) || arg->getMergedVariable() ||
-      arg->getDefaultValue())
+      (arg->direction != ArgumentDirection::In && arg->getDefaultValue()))
       ctx.gap(arg->location, "static reference, redeclared or default formal");
     auto formal = current.named_symbol(
       ctx,
@@ -512,7 +512,10 @@ expr_lowerert::call(const CallExpression &expr, bool as_statement) const
       ctx.gap(at, "qualified or attributed subroutine call");
     if(as_statement && syntax->arguments)
       for(const auto *arg : syntax->arguments->parameters)
-        if(arg->kind != syntax::SyntaxKind::OrderedArgument)
+        // Slang substitutes the bound formal default at each empty slot.
+        if(
+          arg->kind != syntax::SyntaxKind::OrderedArgument &&
+          arg->kind != syntax::SyntaxKind::EmptyArgument)
           ctx.gap(at, "named statement argument");
   }
   // The native statement-call path has no return slot for an explicit
