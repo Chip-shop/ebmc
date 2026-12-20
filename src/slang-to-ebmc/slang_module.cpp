@@ -561,7 +561,28 @@ void loweringt::declare_latch(const ProceduralBlockSymbol &p)
     [&](auto &, const ExpressionStatement &stmt)
     {
       const auto *a = stmt.expr.as_if<AssignmentExpression>();
-      const auto *lhs = a ? a->left().as_if<NamedValueExpression>() : nullptr;
+      if(!a)
+        ctx.gap(stmt.sourceRange.start(), "always_latch assignment");
+      // Default the whole object from saved storage once. Ordered RTL
+      // updates then replace just the selected bits or array elements.
+      const auto *base = &a->left();
+      if(const auto *part = base->as_if<RangeSelectExpression>())
+      {
+        if(
+          !exprs.integer_constant(part->left()) ||
+          !part->value().type->isIntegral())
+          ctx.gap(stmt.sourceRange.start(), "latch part select");
+        base = &part->value();
+      }
+      while(const auto *bit = base->as_if<ElementSelectExpression>())
+      {
+        const auto index = exprs.integer_constant(bit->selector());
+        const auto range = bit->value().type->getFixedRange();
+        if(!index || *index < range.lower() || *index > range.upper())
+          ctx.gap(stmt.sourceRange.start(), "latch element select");
+        base = &bit->value();
+      }
+      const auto *lhs = base->as_if<NamedValueExpression>();
       if(
         !lhs || lhs->symbol.kind != SymbolKind::Variable ||
         !ctx.identifiers.contains(&lhs->symbol) ||
@@ -573,7 +594,9 @@ void loweringt::declare_latch(const ProceduralBlockSymbol &p)
       if(targets.contains(q.name))
         return;
       if(
-        !q.is_lvalue || aggregate(q.type) ||
+        !q.is_lvalue ||
+        (aggregate(q.type) &&
+         q.type.get(ID_C_verilog_type) != ID_verilog_unpacked_array) ||
         latch_storage.contains(&lhs->symbol))
         ctx.gap(p.location, "aggregate or multiply driven latch");
       auto saved = current.named_symbol(
