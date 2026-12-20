@@ -361,6 +361,23 @@ int ebmc_parse_optionst::doit()
       return 0;
     }
 
+#ifdef HAVE_SLANG
+    // Check before opening any output or removing unsupported properties.
+    // --aig alone runs bit-level BMC. --aiger writes a model.
+    if(
+      cmdline.isset("smt2") || cmdline.isset("outfile") ||
+      cmdline.isset("show-formula") || cmdline.isset("dimacs") ||
+      cmdline.isset("btor2") || cmdline.isset("aiger") ||
+      cmdline.isset("smv-word-level") || cmdline.isset("smv-netlist") ||
+      cmdline.isset("show-trans") || cmdline.isset("verilog-rtl") ||
+      cmdline.isset("verilog-netlist") || cmdline.isset("show-netlist") ||
+      cmdline.isset("dot-netlist"))
+      for(const auto &p : properties.properties)
+        if(p.is_assumption() && p.is_unsupported())
+          throw ebmc_errort{}.with_location(p.location)
+            << "refusing export without unsupported assumption " << p.name;
+#endif
+
     if(cmdline.isset("btor2"))
     {
       const auto model = output_btor2(transition_system, properties);

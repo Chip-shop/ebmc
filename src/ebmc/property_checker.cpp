@@ -723,8 +723,14 @@ property_checker_resultt property_checker(
     if(
       current->is_unsupported() &&
       !current->original_expr.get("#slang_unsupported").empty())
+    {
+      if(current->is_assumption())
+        messaget{message_handler}.warning()
+          << "Omitting unsupported assumption " << current->name
+          << " from property checking" << messaget::eom;
       frontend_unsupported.splice(
         frontend_unsupported.end(), properties.properties, current);
+    }
   }
 #endif
 
