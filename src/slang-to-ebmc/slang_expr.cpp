@@ -355,7 +355,8 @@ system_functiont system_function(std::string_view name)
     return system_functiont::sampled;
   if(
     name == "$isunknown" || name == "$countones" || name == "$onehot" ||
-    name == "$onehot0" || name == "$clog2" || array_query(name))
+    name == "$onehot0" || name == "$clog2" || name == "$rtoi" ||
+    array_query(name))
     return system_functiont::bit_vector;
   if(
     name == "first" || name == "last" || name == "num" || name == "next" ||
@@ -441,9 +442,13 @@ exprt expr_lowerert::bit_vector_call(const CallExpression &call) const
   if(call.arguments().size() != 1 || has_effect(call, false))
     ctx.gap(at, "bit-vector system function argument");
   const auto &arg = *call.arguments().front();
-  if(name == "$clog2")
+  if(name == "$clog2" || name == "$rtoi")
+  {
     if(const auto n = integer_constant(call))
       return from_integer(*n, result);
+    if(name == "$rtoi")
+      ctx.gap(at, "nonconstant $rtoi");
+  }
   if(!arg.type->isIntegral())
     ctx.gap(at, "nonintegral bit-vector system function argument");
   auto value = integral_operand(expression(arg));
@@ -1135,6 +1140,12 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   const auto at = e.sourceRange.start();
   if(!as_lvalue && ctx.design.clocks && ctx.design.clocks->data_use(e))
     ctx.gap(at, "clock gate contract does not support gated clock data use");
+  if(const auto *choice = e.as_if<MinTypMaxExpression>();
+     choice && !as_lvalue && e.type->isIntegral())
+  {
+    ctx.recovery.widen(at, "expression MinTypMax");
+    return expression(choice->typ());
+  }
   if(const auto *invocation = e.as_if<CallExpression>())
   {
     const auto function = invocation->isSystemCall()
@@ -1420,6 +1431,17 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   }
   if(const auto *c = e.as_if<ConversionExpression>())
   {
+    // Evaluate the complete conversion so slang applies the time scale,
+    // rounding and destination width before any floating operand reaches RTL.
+    if(!as_lvalue && c->type->isIntegral() && c->operand().type->isFloating())
+    {
+      EvalContext eval(current.names.scope->asSymbol());
+      const auto value = c->eval(eval);
+      if(!value.isInteger() || aggregate(t) || has_effect(*c, false))
+        ctx.gap(at, "runtime or aggregate real conversion");
+      ctx.recovery.widen(at, "constant real conversion");
+      return types.literal(value.integer(), t, at);
+    }
     auto value = expression(c->operand(), as_lvalue);
     if(!c->type->isFourState() && c->type->isIntegral())
       zero_unknown_result(value, ctx);
@@ -2093,6 +2115,7 @@ exprt expr_lowerert::assignment_value(
     const auto *conversion = source.as_if<ConversionExpression>();
     if(
       conversion && conversion->isImplicit() &&
+      !conversion->operand().type->isFloating() &&
       conversion->operand().type->getBitWidth() > 1)
     {
       auto value = integral_operand(expression(conversion->operand()));
