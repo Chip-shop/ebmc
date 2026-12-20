@@ -26,5 +26,15 @@ module pipeline(input clk);
 `endif
   p_control: assert property (@(posedge sample) first |-> !inactive);
   p_data: assert property (@(posedge clk) !first |-> second == $past(first));
+  p_sample: assert property (@(posedge clk)
+    second == $past(first, , , @(posedge sample)) || first);
   p_bad: assert property (@(posedge sample) !second);
+endmodule
+
+module capture(input clk, d, output bit q);
+  always_ff @(posedge clk) q <= d;
+endmodule
+
+module gated_input(input clk, en, d, output wire q);
+  capture u(clk & en, d, q);
 endmodule
