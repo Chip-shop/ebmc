@@ -262,10 +262,14 @@ exprt expr_lowerert::aggregate_conversion(
 {
   if(same_layout(value.type(), target))
     return value;
-  // Native assignment skips conversion for types equal without comments.
-  // Do not silently copy an array with a different layout in this case.
+  // Unpacked slices pair elements from the left even when the ranges
+  // differ only in direction, which irep equality ignores.
   if(value.type() == target)
-    ctx.gap(at, "array kind or direction conversion");
+  {
+    if(target.get(ID_C_verilog_type) != ID_verilog_unpacked_array)
+      ctx.gap(at, "array kind or direction conversion");
+    ctx.recovery.widen(at, "unpacked array direction conversion");
+  }
   if(
     (target.id() == ID_struct && !target.get_bool(ID_packed)) ||
     (value.type().id() == ID_struct && !value.type().get_bool(ID_packed)))
@@ -1641,7 +1645,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       ctx.gap(at, "four-state bit select");
     if(src.type().id() == ID_struct || src.type().id() == ID_union)
     {
-      if(as_lvalue || !src.type().get_bool(ID_packed))
+      if(!src.type().get_bool(ID_packed))
         ctx.gap(at, "direct aggregate bit select");
       ctx.recovery.widen(at, "packed record select");
       src = integral_operand(src);
@@ -1712,7 +1716,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       ctx.gap(at, "four-state part select");
     if(src.type().id() == ID_struct || src.type().id() == ID_union)
     {
-      if(as_lvalue || !src.type().get_bool(ID_packed))
+      if(!src.type().get_bool(ID_packed))
         ctx.gap(at, "direct aggregate part select");
       ctx.recovery.widen(at, "packed record select");
       src = integral_operand(src);
