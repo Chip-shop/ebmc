@@ -95,7 +95,8 @@ struct expr_lowerert
   exprt membership(
     const Expression &left,
     std::span<const Expression *const> items,
-    bool casez = false) const;
+    bool casez = false,
+    const exprt *captured = nullptr) const;
 
 private:
   exprt power(const BinaryExpression &, const typet &) const;

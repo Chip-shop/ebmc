@@ -1,6 +1,8 @@
 CORE
 cases.sv
 --frontend slang-strict --bound 2
+^\[main\.once\] .*: PROVED up to bound 2$
+^\[main\.exhaustive\] .*: PROVED up to bound 2$
 ^\[main\.only_z\] .*: PROVED up to bound 2$
 ^\[main\.both\] .*: PROVED up to bound 2$
 ^\[main\.ranges\] .*: PROVED up to bound 2$

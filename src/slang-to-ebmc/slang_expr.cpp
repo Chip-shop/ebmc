@@ -737,10 +737,11 @@ irep_idt expr_lowerert::binary_id(BinaryOperator op)
 exprt expr_lowerert::membership(
   const Expression &left,
   std::span<const Expression *const> items,
-  bool casez) const
+  bool casez,
+  const exprt *captured) const
 {
   const auto at = left.sourceRange.start();
-  if(!left.type->isIntegral() || has_effect(left, false))
+  if(!left.type->isIntegral() || (!captured && has_effect(left, false)))
     ctx.gap(at, "nonintegral or effectful membership operand");
   const auto width = left.type->getBitWidth();
   const typet type = left.type->isSigned() ? typet{signedbv_typet{width}}
@@ -754,7 +755,10 @@ exprt expr_lowerert::membership(
       ctx.gap(e.sourceRange.start(), "four-state membership operand");
     return typecast_exprt::conditional_cast(value, type);
   };
-  const auto lhs = operand(left);
+  const auto lhs =
+    captured
+      ? typecast_exprt::conditional_cast(integral_operand(*captured), type)
+      : operand(left);
   exprt::operandst matches;
   for(const auto *item : items)
   {
