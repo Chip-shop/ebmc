@@ -723,6 +723,7 @@ irep_idt expr_lowerert::binary_id(BinaryOperator op)
     {B::LogicalAnd, ID_and},
     {B::LogicalOr, ID_or},
     {B::LogicalImplication, ID_verilog_implies},
+    {B::LogicalEquivalence, ID_verilog_iff},
     {B::LogicalShiftLeft, ID_shl},
     {B::ArithmeticShiftLeft, ID_shl},
     {B::LogicalShiftRight, ID_lshr},
@@ -1498,15 +1499,9 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     }
     if(id == ID_ashr && !b->left().type->isSigned())
       id = ID_lshr;
-    if(
-      id == ID_verilog_implies &&
-      (aggregate(lhs.type()) || aggregate(rhs.type())))
-      ctx.gap(
-        at,
-        "packed " +
-          id2string(aggregate(lhs.type()) ? lhs.type().id() : rhs.type().id()) +
-          " condition");
-    if(id == ID_and || id == ID_or)
+    if(id == ID_verilog_iff)
+      return equal_exprt{boolean(std::move(lhs)), boolean(std::move(rhs))};
+    if(id == ID_and || id == ID_or || id == ID_verilog_implies)
     {
       lhs = boolean(std::move(lhs));
       rhs = boolean(std::move(rhs));
@@ -1546,7 +1541,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     }
     if(
       id == ID_equal || id == ID_notequal || id == ID_lt || id == ID_le ||
-      id == ID_gt || id == ID_ge || id == ID_verilog_implies)
+      id == ID_gt || id == ID_ge)
       t = bool_typet{};
     // Slang makes integral division and remainder four-state because a
     // zero divisor produces X (IEEE 1800-2017 11.4.3). Mark the arithmetic
