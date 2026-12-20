@@ -2505,8 +2505,12 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
   if(expr.get_bool("#free_x_read"))
   {
     expr.remove("#free_x_read");
-    auto fresh = [&]
+    const bool zero = expr.get_bool("#zero_x_read");
+    expr.remove("#zero_x_read");
+    auto invalid = [&]() -> exprt
     {
+      if(zero)
+        return from_integer(0, expr.type());
       return nondet_symbol_exprt{
         id2string(module) + "::read_x" + std::to_string(read_unknowns++),
         expr.type()};
@@ -2515,9 +2519,9 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
     {
       const auto &divisor = to_binary_expr(expr).op1();
       if(divisor.is_constant())
-        return divisor == 0 ? fresh() : expr;
+        return divisor == 0 ? invalid() : expr;
       return if_exprt{
-        equal_exprt{divisor, from_integer(0, divisor.type())}, fresh(), expr};
+        equal_exprt{divisor, from_integer(0, divisor.type())}, invalid(), expr};
     }
     if(expr.id() == ID_verilog_bit_select)
     {
@@ -2529,16 +2533,18 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
         array ? array->offset() : to_verilog_vector_type(type).offset();
       const auto size = array ? array->size_int() : verilog_bits(type);
       if(auto valid = index_in_range(select.index(), low, low + size - 1))
-        return if_exprt{*valid, expr, fresh()};
+        return if_exprt{*valid, expr, invalid()};
     }
     else
     {
       // The normal indexed slice zero-fills missing bits. Slice all ones
       // with the same coordinates to identify just those missing bits.
+      if(zero)
+        return expr;
       auto mask = expr;
       auto &src = to_verilog_indexed_part_select_plus_or_minus_expr(mask).src();
       src = from_integer(-1, src.type());
-      return bitor_exprt{expr, bitand_exprt{fresh(), bitnot_exprt{mask}}};
+      return bitor_exprt{expr, bitand_exprt{invalid(), bitnot_exprt{mask}}};
     }
   }
 

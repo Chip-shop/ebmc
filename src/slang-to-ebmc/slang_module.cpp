@@ -378,6 +378,26 @@ void loweringt::declare(
       }
     }
   }
+  // A cast of a single UDP output is true only on rows driving one.
+  // Give that predicate a wire so a read before the instance works too.
+  if(
+    s.getType().isScalar() && s.getType().isFourState() &&
+    (net || s.kind == SymbolKind::Variable))
+  {
+    const auto drivers = analysis_manager->getDrivers(s);
+    const auto *gate =
+      drivers.size() == 1
+        ? drivers[0]->containingSymbol->as_if<PrimitiveInstanceSymbol>()
+        : nullptr;
+    if(
+      gate && gate->primitiveType.primitiveKind == PrimitiveSymbol::UserDefined)
+    {
+      auto one = current.named_symbol(
+        ctx, std::string(s.name) + "::udp_one", bool_typet{}, at);
+      ctx.udp_ones.emplace(result.name, one.symbol_expr());
+      ctx.add(std::move(one));
+    }
+  }
   ctx.identifiers.emplace(&s, result.name);
   ctx.add(std::move(result));
 }
@@ -1038,15 +1058,26 @@ void loweringt::primitive_item(
       }
       matches[row.output - '0'].push_back(conjunction(terms));
     }
-    auto value = if_exprt{
-      disjunction(matches[1]),
-      true_exprt{},
-      if_exprt{
-        disjunction(matches[0]),
-        false_exprt{},
-        nondet_symbol_exprt{
-          current.names.prefix + id2string(base) + "::udp_x", bool_typet{}}}};
     verilog_module_itemt assign{ID_continuous_assign};
+    exprt value = disjunction(matches[1]);
+    if(pins.front().id() == ID_symbol)
+    {
+      auto it = ctx.udp_ones.find(to_symbol_expr(pins.front()).identifier());
+      if(it != ctx.udp_ones.end())
+      {
+        assign.add_to_operands(equal_exprt{it->second, value});
+        value = it->second;
+      }
+    }
+    if(ports.front()->type->isFourState())
+      value = if_exprt{
+        value,
+        true_exprt{},
+        if_exprt{
+          disjunction(matches[0]),
+          false_exprt{},
+          nondet_symbol_exprt{
+            current.names.prefix + id2string(base) + "::udp_x", bool_typet{}}}};
     assign.add_source_location() = location(ctx.sources, at);
     assign.add_to_operands(equal_exprt{
       pins.front(),

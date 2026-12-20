@@ -174,6 +174,23 @@ static exprt integral_operand(const exprt &value)
   return typecast_exprt::conditional_cast(value, integral_type(value.type()));
 }
 
+// A conversion consumes the unknown result of a read or division. Follow
+// representation casts only: indices and divisors retain their own domains.
+static void zero_unknown_result(exprt &value, const lowering_contextt &ctx)
+{
+  auto *op = &value;
+  while(op->id() == ID_typecast)
+    op = &to_typecast_expr(*op).op();
+  if(op->get_bool("#free_x_read"))
+    op->set("#zero_x_read", true);
+  else if(op->id() == ID_symbol)
+  {
+    const auto it = ctx.udp_ones.find(to_symbol_expr(*op).identifier());
+    if(it != ctx.udp_ones.end())
+      *op = it->second;
+  }
+}
+
 // Convert X/Z to zero before selecting the low bit of a two-state
 // assignment. A cast directly to bool would test the entire vector.
 static exprt assignment_bit(exprt value, const typet &target)
@@ -1340,6 +1357,8 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   if(const auto *c = e.as_if<ConversionExpression>())
   {
     auto value = expression(c->operand(), as_lvalue);
+    if(!c->type->isFourState() && c->type->isIntegral())
+      zero_unknown_result(value, ctx);
     if(c->conversionKind == ConversionKind::BitstreamCast)
     {
       const auto width = verilog_bits(t);
@@ -2011,8 +2030,12 @@ exprt expr_lowerert::assignment_value(
     if(
       conversion && conversion->isImplicit() &&
       conversion->operand().type->getBitWidth() > 1)
-      return assignment_bit(
-        integral_operand(expression(conversion->operand())), target);
+    {
+      auto value = integral_operand(expression(conversion->operand()));
+      if(!conversion->type->isFourState())
+        zero_unknown_result(value, ctx);
+      return assignment_bit(std::move(value), target);
+    }
   }
   auto rhs = expression(source);
   // A direct assignment sizes the original four-state literal once.
