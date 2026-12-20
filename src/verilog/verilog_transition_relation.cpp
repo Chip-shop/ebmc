@@ -88,6 +88,7 @@ protected:
   message_handlert &message_handler;
 
   std::size_t nondet_count = 0;
+  std::vector<std::pair<symbolt, exprt>> gated_history;
 
   using kindt = verilog_rtl_definitiont::kindt;
 
@@ -473,6 +474,28 @@ exprt verilog_transition_relationt::lower_system_functions(
       auto ticks = call.arguments().size() < 2
                      ? from_integer(1, integer_typet{})
                      : call.arguments()[1];
+      if(call.arguments().size() == 3)
+      {
+        // A gated delay counts enabled samples, not elapsed frames. Use
+        // ordinary state so word-level unwinding and induction agree.
+        const auto &enable = call.arguments()[2];
+        const auto depth = numeric_cast_v<std::size_t>(to_constant_expr(ticks));
+        PRECONDITION(depth > 0 && depth <= 4096);
+        exprt previous = what;
+        for(std::size_t i = 0; i < depth; ++i)
+        {
+          const auto id = id2string(module) + "::$gated_past@" +
+                          std::to_string(gated_history.size());
+          symbolt stage{id, what.type(), ID_Verilog};
+          stage.module = module;
+          stage.is_state_var = true;
+          const auto value = stage.symbol_expr();
+          gated_history.emplace_back(
+            std::move(stage), if_exprt{enable, previous, value});
+          previous = value;
+        }
+        return previous;
+      }
       return verilog_past_exprt{what, ticks}.with_source_location(call);
     }
     else if(
@@ -1510,8 +1533,8 @@ bool verilog_transition_relationt::convert_appended_properties(
   verilog_rtlt rtl;
   rtl.properties = properties;
   convert_properties(rtl);
-  // $ND choices are numbered per conversion.
-  return nondet_count == 0;
+  // Fresh choices and history state require a full conversion.
+  return nondet_count == 0 && gated_history.empty();
 }
 
 /*******************************************************************\
@@ -1595,6 +1618,15 @@ transt verilog_transition_relationt::convert(
   convert_initial_values(rtl, trans);
   convert_constraints(rtl, trans);
   convert_properties(rtl);
+  for(auto &[stage, update] : gated_history)
+  {
+    auto initial = verilog_default_initializer(stage.type);
+    CHECK_RETURN(initial.has_value());
+    trans.init().add_to_operands(equal_exprt{stage.symbol_expr(), *initial});
+    trans.trans().add_to_operands(
+      equal_exprt{symbol_expr(stage, true), update});
+    CHECK_RETURN(!symbol_table.add(stage));
+  }
 
   trans.invar() = conjunction(trans.invar().operands());
   trans.init() = conjunction(trans.init().operands());

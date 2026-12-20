@@ -1228,9 +1228,9 @@ exprt sva_lowerert::property_condition(
         {
           for(const auto *arg : c.arguments())
           {
-            if(arg->kind == ExpressionKind::EmptyArgument)
-              ok = false;
-            else
+            if(
+              arg->kind != ExpressionKind::EmptyArgument &&
+              arg->kind != ExpressionKind::ClockingEvent)
               arg->visit(v);
           }
           return;
@@ -1374,6 +1374,13 @@ exprt sva_lowerert::property_condition(
           ctx.gap(at, "unverified named assertion clock");
       }
       visitor.visitDefault(call);
+    },
+    [&](auto &, const ClockingEventExpression &event)
+    {
+      const auto *signal = assertion_clock(event.timingControl);
+      if(clock && !ctx.design.same_clock(clock, signal))
+        ctx.gap(event.sourceRange.start(), "conflicting sampled-value clock");
+      clock = signal;
     },
     [&](auto &visitor, const CallExpression &call)
     {

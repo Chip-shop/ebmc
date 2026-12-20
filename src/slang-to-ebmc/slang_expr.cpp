@@ -491,13 +491,23 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   if(!samples.shared)
     ctx.gap(at, "sampled history across instances");
   auto args = call.arguments();
-  if(
-    args.empty() || args.size() > (past ? 2u : 1u) ||
-    (args.size() == 2 && args[1]->kind == ExpressionKind::EmptyArgument))
+  // The assertion visitor has checked the explicit event against its clock.
+  const bool explicit_clock =
+    args.back()->kind == ExpressionKind::ClockingEvent;
+  if(explicit_clock)
+  {
+    if(!samples.active)
+      ctx.gap(at, "explicit sampling clock outside an assertion");
+    args = args.first(args.size() - 1);
+  }
+  const auto present = [&](size_t i)
+  { return i < args.size() && args[i]->kind != ExpressionKind::EmptyArgument; };
+  const bool gated = present(2);
+  if(gated && !explicit_clock)
     ctx.gap(at, "sampled gate or clock argument");
 
   const auto depth =
-    args.size() == 2 ? integer_constant(*args[1]) : std::optional<int64_t>{1};
+    present(1) ? integer_constant(*args[1]) : std::optional<int64_t>{1};
   if(!depth || *depth <= 0)
     ctx.gap(at, "invalid sample depth");
   if(*depth > 4096)
@@ -541,6 +551,26 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
       cold =
         nondet_symbol_exprt{id2string(symbol.name) + "::cold", symbol.type};
   }
+  if(
+    explicit_clock && ref && input.type->isFourState() &&
+    ctx.design.top_inputs.contains(&ref->symbol))
+  {
+    // A binary input differs from its pre-simulation X on the first tick.
+    const auto value = expression(input);
+    if(past)
+      cold = nondet_symbol_exprt{
+        id2string(ctx.identifiers.at(&ref->symbol)) + "::cold", value.type()};
+    else if(name == "$stable" || name == "$changed")
+      cold = name == "$stable" ? exprt{false_exprt{}} : exprt{true_exprt{}};
+    else
+    {
+      exprt lsb =
+        value.type().id() == ID_bool ? value : extractbit_exprt{value, 0};
+      cold = name == "$rose" ? lsb : not_exprt{lsb};
+    }
+  }
+  if(gated && input.type->isFourState() && !cold)
+    ctx.gap(at, "unknown gated sample default");
   const bool rose = samples.monitor && name == "$rose" && ref &&
                     ctx.design.top_inputs.contains(&ref->symbol) &&
                     input.type->isFourState() && input.type->getBitWidth() == 1;
@@ -584,7 +614,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   const auto frame = samples.frames.find(&call);
   if(
     !input.type->isFourState() && !cold &&
-    (frame == samples.frames.end() || frame->second < *depth))
+    (gated || frame == samples.frames.end() || frame->second < *depth))
   {
     EvalContext eval(
       ASTContext(*current.names.scope, LookupLocation::max),
@@ -650,7 +680,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   result.function().remove(ID_type);
   result.type() = past ? value.type() : bool_typet{};
   result.arguments().push_back(std::move(value));
-  if(args.size() == 2)
+  if(present(1))
   {
     const auto &count = *args[1];
     auto n = expression(count);
@@ -661,6 +691,14 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
       n = from_integer(*depth, n.type());
     }
     result.arguments().push_back(std::move(n));
+  }
+  if(gated)
+  {
+    if(has_effect(*args[2], false))
+      ctx.gap(at, "effectful sample gate");
+    if(!present(1))
+      result.arguments().push_back(from_integer(1, integer_typet{}));
+    result.arguments().push_back(boolean(expression(*args[2])));
   }
   result.add_source_location() = location(ctx.sources, at);
   if(cold)
