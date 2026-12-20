@@ -558,9 +558,14 @@ std::optional<typet> type_lowerert::declaration_type(
       field.type() = std::move(*raw);
       for(const auto *name : group->declarators)
       {
-        if(!name->dimensions.empty() || name->initializer)
-          ctx.gap(
-            name->sourceRange().start(), "field dimensions or initializer");
+        if(name->initializer)
+          ctx.gap(name->sourceRange().start(), "field initializer");
+        if(!name->dimensions.empty())
+        {
+          // The resolved field type already includes its unpacked ranges.
+          ctx.recovery.widen(name->sourceRange().start(), "field dimensions");
+          return {};
+        }
         verilog_declaratort d;
         d.id(ID_declarator);
         d.type() = typet{ID_nil};
