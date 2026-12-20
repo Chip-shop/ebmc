@@ -4517,9 +4517,20 @@ void verilog_rtl_buildert::build_check(
   // The procedural guard uses the active region values in either case.
   if(!state.guard.empty())
   {
-    condition = verilog_implies_exprt{
-      conjunction(state.guard),
-      typecast_exprt::conditional_cast(std::move(condition), bool_typet{})};
+    // A cover needs an enabled attempt. A false guard is only a
+    // vacuous success for an assertion or assumption.
+    if(statement.id() == ID_verilog_cover_sequence)
+      condition = sva_and_exprt{
+        sva_boolean_exprt{
+          conjunction(state.guard), verilog_sva_sequence_typet{}},
+        std::move(condition),
+        verilog_sva_sequence_typet{}};
+    else if(*kind_opt == verilog_rtl_propertyt::kindt::COVER)
+      condition = and_exprt{conjunction(state.guard), std::move(condition)};
+    else
+      condition = verilog_implies_exprt{
+        conjunction(state.guard),
+        typecast_exprt::conditional_cast(std::move(condition), bool_typet{})};
   }
 
   // The type checker sets the base name for labeled property

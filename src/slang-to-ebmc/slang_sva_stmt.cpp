@@ -1015,7 +1015,12 @@ exprt sva_lowerert::property_condition(
   {
     if(!module_level)
       ctx.gap(at, "procedural clocking event");
-    clock = assertion_clock(timing->clocking);
+    if(!current.process_clock || !inferred_clock(*timing))
+      clock = assertion_clock(timing->clocking);
+    if(
+      current.process_clock &&
+      !ctx.design.same_clock(clock, current.process_clock))
+      ctx.gap(at, "conflicting procedural checker clock");
   }
   else if(!clock)
   {
@@ -1030,8 +1035,6 @@ exprt sva_lowerert::property_condition(
     contract_root || (module_level && clock &&
                       (current.names.scope == flat_scope || checker_clock) &&
                       !disable && !fallback);
-  // A procedural guard becomes an implication in the RTL builder. A
-  // disabled check would therefore satisfy a cover without a match.
   const bool sequence_cover = kind == AssertionKind::CoverSequence;
   const bool cover = sequence_cover || kind == AssertionKind::CoverProperty;
   const bool shared_cover =
@@ -1600,7 +1603,8 @@ verilog_statementt sva_lowerert::assertion(
   const std::string &label,
   assertion_sitet site)
 {
-  const bool module_level = site == assertion_sitet::module;
+  const bool checker = site == assertion_sitet::procedural_checker;
+  const bool module_level = site == assertion_sitet::module || checker;
   const auto *immediate = s.as_if<ImmediateAssertionStatement>();
   const auto *concurrent = s.as_if<ConcurrentAssertionStatement>();
   const auto at = s.sourceRange.start();
@@ -1691,6 +1695,17 @@ verilog_statementt sva_lowerert::assertion(
     ctx.add(std::move(symbol));
     return verilog_statementt{ID_skip};
   }
+  if(checker)
+  {
+    // RTL skips branches with a constant false guard. A procedural
+    // checker there has no attempts. Reachable checks replace this
+    // value with their guarded property during transition conversion.
+    symbol.location.set_comment("procedural checker with no enabled attempts");
+    if(kind == AssertionKind::Assert)
+      symbol.value = sva_always_exprt{true_exprt{}};
+    else
+      symbol.value = sva_cover_exprt{false_exprt{}};
+  }
   const auto id =
     kind == AssertionKind::Restrict        ? ID_verilog_restrict_property
     : kind == AssertionKind::CoverSequence ? ID_verilog_cover_sequence
@@ -1727,6 +1742,56 @@ verilog_statementt sva_lowerert::property_statement(
   item.add_source_location() = symbol.location;
   ctx.add(std::move(symbol));
   return item;
+}
+
+verilog_statementt sva_lowerert::procedural_checker(const Symbol &symbol)
+{
+  const auto at = symbol.location;
+  const auto *instance = symbol.as_if<CheckerInstanceSymbol>();
+  if(
+    !instance || !instance->body.isProcedural || symbol.name.empty() ||
+    !shared_clock(current.process_clock) ||
+    ctx.compilation.getDefaultDisable(instance->body))
+    ctx.gap(at, "unsupported procedural checker");
+  ctx.check_attributes(symbol);
+  for(const auto &port : instance->getPortConnections())
+    if(
+      port.formal.kind != SymbolKind::AssertionPort || !port.attributes.empty())
+      ctx.gap(at, "unsupported procedural checker port");
+
+  // Slang substitutes the input actuals. Keep the checker scope for names
+  // and clock inference, but emit its checks here in the enclosing process.
+  ctx.recovery.widen(at, "procedural checker");
+  auto &names = current.names;
+  const auto outer = names.scope;
+  const auto length = names.prefix.size();
+  names.scope = &instance->body;
+  names.prefix += std::string(symbol.name) + ".";
+  verilog_statementt result{ID_block};
+  result.add_source_location() = location(ctx.sources, at);
+  for(const auto &member : instance->body.members())
+  {
+    ctx.check_attributes(member);
+    if(
+      member.kind == SymbolKind::AssertionPort ||
+      member.kind == SymbolKind::StatementBlock)
+      continue;
+    const auto *process = member.as_if<ProceduralBlockSymbol>();
+    const auto *check = process ? module_assertion(*process) : nullptr;
+    if(
+      !check || (check->assertionKind != AssertionKind::Assert &&
+                 check->assertionKind != AssertionKind::CoverProperty &&
+                 check->assertionKind != AssertionKind::CoverSequence))
+      ctx.gap(member.location, "unsupported procedural checker member");
+    const auto *block = process->getBody().as_if<BlockStatement>();
+    const auto label =
+      block && block->blockSymbol ? std::string(block->blockSymbol->name) : "";
+    result.operands().push_back(
+      assertion(*check, label, assertion_sitet::procedural_checker));
+  }
+  names.prefix.resize(length);
+  names.scope = outer;
+  return result;
 }
 
 void sva_lowerert::assertion_item(const Statement &body, SourceLocation at)

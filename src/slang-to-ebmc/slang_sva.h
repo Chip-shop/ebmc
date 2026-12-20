@@ -32,6 +32,7 @@ struct sva_lowerert
   void named_declaration(const Symbol &symbol);
   verilog_statementt
   assertion(const Statement &, const std::string &label, assertion_sitet site);
+  verilog_statementt procedural_checker(const Symbol &);
   void assertion_item(const Statement &body, SourceLocation at);
   void clocking_item(const ClockingBlockSymbol &);
   std::optional<exprt> default_disable(const Expression &);
