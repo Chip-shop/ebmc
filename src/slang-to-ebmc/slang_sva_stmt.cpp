@@ -109,11 +109,38 @@ void sva_lowerert::clocking_item(const ClockingBlockSymbol &block)
     block.getSyntax()
       ? block.getSyntax()->as_if<syntax::ClockingDeclarationSyntax>()
       : nullptr;
-  // Data members may contribute RTL. An empty block only provides
-  // timing, so relaxed mode validates the event at each property use.
-  if(!decl || !decl->items.empty())
+  if(!decl)
     ctx.gap(block.location, "unsupported clocking block");
-  if(ctx.recovery.strict)
+  if(!decl->items.empty())
+  {
+    // Only inputs sampled at the modeled tick can alias their source.
+    const auto supported = [&](const ClockingSkew &skew)
+    {
+      const auto *delay =
+        skew.delay ? skew.delay->as_if<DelayControl>() : nullptr;
+      return skew.edge == EdgeKind::None &&
+             (!skew.delay ||
+              skew.delay->kind == TimingControlKind::OneStepDelay ||
+              (delay && exprs.integer_constant(delay->expr) == 0));
+    };
+    if(
+      !supported(block.getDefaultInputSkew()) ||
+      block.getDefaultOutputSkew().hasValue())
+      ctx.gap(block.location, "unsupported clocking block");
+    for(const auto &member : block.members())
+    {
+      ctx.check_attributes(member);
+      const auto *input = member.as_if<ClockVarSymbol>();
+      if(
+        !input || input->direction != ArgumentDirection::In ||
+        !supported(input->inputSkew) || !input->getInitializer() ||
+        has_effect(*input->getInitializer(), false))
+        ctx.gap(member.location, "unsupported clocking block");
+    }
+    if(!shared_clock(clocking_block(block)))
+      ctx.gap(block.location, "unverified clocking block clock");
+  }
+  else if(ctx.recovery.strict)
     clocking_block(block);
   auto &item = current.items.module_items().emplace_back(ID_verilog_clocking);
   item.add_source_location() = location(ctx.sources, block.location);
@@ -125,8 +152,7 @@ const Symbol *sva_lowerert::clocking_block(const ClockingBlockSymbol &block)
   const auto *decl =
     node ? node->as_if<syntax::ClockingDeclarationSyntax>() : nullptr;
   if(
-    !decl || !decl->items.empty() ||
-    decl->globalOrDefault.kind == parsing::TokenKind::GlobalKeyword ||
+    !decl || decl->globalOrDefault.kind == parsing::TokenKind::GlobalKeyword ||
     !decl->parent ||
     (decl->parent->kind != syntax::SyntaxKind::ModuleDeclaration &&
      decl->parent->kind != syntax::SyntaxKind::InterfaceDeclaration))
@@ -1524,7 +1550,7 @@ exprt sva_lowerert::property_condition(
        (clock && !ctx.design.same_clock(domain->second.signal, clock))))
       ctx.gap(at, "conflicting sampling event");
   }
-  assertions.samples.active = clock != nullptr;
+  assertions.samples.active = clock;
   const bool no_mixed = std::none_of(
     ctx.design.process_clocks.begin(),
     ctx.design.process_clocks.end(),
@@ -1538,7 +1564,7 @@ exprt sva_lowerert::property_condition(
   const ScopeGuard restore(
     [&]
     {
-      assertions.samples.active = false;
+      assertions.samples.active = nullptr;
       assertions.samples.shared = false;
       assertions.samples.monitor = false;
       assertions.samples.frames.clear();
