@@ -23,6 +23,12 @@ endmodule
 
 module sensitivity(input wire clk, a, b, input wire [3:0] bus,
                    output reg star, paren_star, ored, comma, bare, wide);
+  reg tmp, result;
+  always @(a or b) begin
+    if (a) tmp = 1;
+    else tmp = b;
+    result = tmp;
+  end
   always @* star = a | b;
   always @(*) paren_star = a | b;
   always @(a or b) ored = a | b;
@@ -32,7 +38,7 @@ module sensitivity(input wire clk, a, b, input wire [3:0] bus,
 
   p: assert property (@(posedge clk)
     star == (a | b) && paren_star == star && ored == star &&
-    comma == star && bare == a && wide == bus[0]);
+    comma == star && result == star && bare == a && wide == bus[0]);
 endmodule
 
 module multiple_clocks(input wire clk1, clk2, d, output reg q1, q2
@@ -65,4 +71,10 @@ endmodule
 module expression_sensitivity(input wire clk, a, b, output reg q);
   always @(a & b) q = a | b;
   p: assert property (@(posedge clk) q == (a | b));
+endmodule
+
+module incomplete(input bit clk, a, b, c, output bit y, z);
+  always @(a) y = b;
+  always @(a or b) z = a & b & c;
+  p: assert property (@(posedge clk) y == b && z == (a & b & c));
 endmodule

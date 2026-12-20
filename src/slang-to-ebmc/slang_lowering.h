@@ -36,6 +36,7 @@ private:
   statement(const Statement &s, bool interface_scope = false);
   exprt
   event_term(const TimingControl &timing, const Symbol *reset = nullptr) const;
+  verilog_statementt timed_body(const TimedStatement &);
   exprt legacy_event(const TimingControl &timing, const Symbol *reset = nullptr)
     const;
   void check_recursion(const SubroutineSymbol &sub) const;

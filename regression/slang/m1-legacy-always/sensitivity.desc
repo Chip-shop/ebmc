@@ -4,3 +4,6 @@ main.sv
 ^\[sensitivity\.p\].*: PROVED up to bound 3$
 ^EXIT=0$
 ^SIGNAL=0$
+--
+incomplete sensitivity list
+legacy always treated as combinational
