@@ -47,6 +47,7 @@ enum class system_functiont
   unknown
 };
 
+bool array_query(std::string_view name);
 system_functiont system_function(std::string_view name);
 
 struct expr_lowerert
@@ -97,6 +98,7 @@ struct expr_lowerert
     bool casez = false) const;
 
 private:
+  exprt power(const BinaryExpression &, const typet &) const;
   exprt enum_method(const CallExpression &) const;
   exprt bit_vector_call(const CallExpression &) const;
   int64_t part_select_bound(const Expression &e) const;

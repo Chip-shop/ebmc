@@ -24,6 +24,10 @@ exprt node(irep_idt id, typet type, exprt::operandst operands)
 
 exprt boolean(exprt value)
 {
+  if(
+    value.id() == ID_verilog_logical_equality ||
+    value.id() == ID_verilog_logical_inequality)
+    return typecast_exprt{std::move(value), bool_typet{}};
   if(is_four_valued(value))
     throw lowering_gapt{
       value.source_location(), "four-state Boolean conversion"};
@@ -175,7 +179,9 @@ static exprt integral_operand(const exprt &value)
 static exprt assignment_bit(exprt value, const typet &target)
 {
   if(is_four_valued(value) && !is_four_state_vector(target))
-    value = typecast_exprt{std::move(value), unsignedbv_typet{1}};
+    value = verilog_explicit_type_cast_exprt{
+      typecast_exprt{std::move(value), unsignedbv_typet{1}},
+      unsignedbv_typet{1}};
   return extractbit_exprt{std::move(value), from_integer(0, integer_typet{})};
 }
 
@@ -306,6 +312,14 @@ exprt expr_lowerert::aggregate_conversion(
   return typecast_exprt::conditional_cast(value, target);
 }
 
+bool array_query(std::string_view name)
+{
+  return name == "$bits" || name == "$left" || name == "$right" ||
+         name == "$low" || name == "$high" || name == "$increment" ||
+         name == "$size" || name == "$dimensions" ||
+         name == "$unpacked_dimensions";
+}
+
 system_functiont system_function(std::string_view name)
 {
   if(name == "$signed" || name == "$unsigned")
@@ -317,7 +331,7 @@ system_functiont system_function(std::string_view name)
     return system_functiont::sampled;
   if(
     name == "$isunknown" || name == "$countones" || name == "$onehot" ||
-    name == "$onehot0" || name == "$clog2" || name == "$bits")
+    name == "$onehot0" || name == "$clog2" || array_query(name))
     return system_functiont::bit_vector;
   if(
     name == "first" || name == "last" || name == "num" || name == "next" ||
@@ -391,31 +405,47 @@ exprt expr_lowerert::bit_vector_call(const CallExpression &call) const
 {
   const auto at = call.sourceRange.start();
   const auto name = call.getSubroutineName();
-  if(call.arguments().size() != 1 || has_effect(call, false))
-    ctx.gap(at, "bit-vector system function argument");
-  const auto &arg = *call.arguments().front();
   const auto result = types.type(*call.type, at);
-  // $bits also accepts a data type. Never read its operand at runtime.
-  if(name == "$bits" || name == "$clog2")
+  // A fixed-size query inspects the elaborated type, not the runtime
+  // value. Slang also resolves the optional dimension in this scope.
+  if(array_query(name))
   {
     if(const auto n = integer_constant(call))
       return from_integer(*n, result);
-    if(name == "$bits")
-      ctx.gap(at, "nonconstant $bits");
+    ctx.gap(at, "nonconstant " + std::string(name));
   }
+  if(call.arguments().size() != 1 || has_effect(call, false))
+    ctx.gap(at, "bit-vector system function argument");
+  const auto &arg = *call.arguments().front();
+  if(name == "$clog2")
+    if(const auto n = integer_constant(call))
+      return from_integer(*n, result);
   if(!arg.type->isIntegral())
     ctx.gap(at, "nonintegral bit-vector system function argument");
   auto value = integral_operand(expression(arg));
-  if(is_four_valued(value))
-    ctx.gap(at, "four-state bit-vector system function argument");
   if(name == "$isunknown")
   {
+    // An integer power is either fully known or all X.
+    if(const auto *b = arg.as_if<BinaryExpression>();
+       b && b->op == BinaryOperator::Power)
+    {
+      if(!is_four_valued(value))
+        return false_exprt{};
+      auto x =
+        constant_exprt{std::string(arg.type->getBitWidth(), 'x'), value.type()};
+      return node(
+        ID_verilog_case_equality,
+        bool_typet{},
+        {std::move(value), std::move(x)});
+    }
     // Storage projects logic to two states. Its original X/Z bits cannot
     // be recovered from the projected value.
     if(arg.type->isFourState())
       ctx.gap(at, "four-state $isunknown argument");
     return false_exprt{};
   }
+  if(is_four_valued(value))
+    ctx.gap(at, "four-state bit-vector system function argument");
   const auto width = arg.type->getBitWidth();
   const unsignedbv_typet bits{width};
   value = typecast_exprt::conditional_cast(value, bits);
@@ -897,6 +927,108 @@ exprt expr_lowerert::match(const Pattern &pattern, const exprt &value) const
   ctx.gap(at, "invalid match pattern");
 }
 
+// The result context sizes only the base (1800-2017 11.4.3, 11.8).
+// The exponent keeps its own width and sign, even for an unsigned base.
+exprt expr_lowerert::power(const BinaryExpression &b, const typet &target) const
+{
+  const auto at = b.sourceRange.start();
+  if(!b.type->isIntegral() || has_effect(b, false, &ctx.design))
+    ctx.gap(at, "nonintegral or effectful power");
+  ctx.recovery.widen(at, "binary operator Power");
+  const auto width = b.type->getBitWidth();
+  const auto t =
+    target.id() == ID_bool ? typet{unsignedbv_typet{1}} : integral_type(target);
+  const auto unknown = [&] {
+    return constant_exprt{std::string(width, 'x'), make_four_valued(t)};
+  };
+  EvalContext eval(current.names.scope->asSymbol());
+  if(const auto folded = b.eval(eval); folded.isInteger())
+  {
+    if(folded.integer().hasUnknown())
+      return unknown();
+    return typecast_exprt::conditional_cast(
+      types.literal(folded.integer(), t, at), target);
+  }
+
+  auto base = integral_operand(expression(b.left()));
+  if(is_four_valued(base))
+    ctx.gap(at, "four-state power base");
+  base = typecast_exprt::conditional_cast(base, t);
+  const auto one = from_integer(1, t);
+  const auto zero = from_integer(0, t);
+
+  // Bound expansion to 255 base occurrences. A fixed negative exponent
+  // only needs its parity, even when it exceeds the host integer width.
+  const auto fixed = b.right().eval(eval);
+  exprt result = one, odd, sign;
+  if(fixed.isInteger())
+  {
+    const auto &n = fixed.integer();
+    if(n.hasUnknown())
+      return unknown();
+    if(!n.isSigned() || !n.isNegative())
+    {
+      if(n.getActiveBits() > 8)
+        ctx.gap(at, "power exponent above 255");
+      return typecast_exprt::conditional_cast(
+        node(
+          ID_power,
+          t,
+          {base, from_integer(*n.as<unsigned>(), natural_typet{})}),
+        target);
+    }
+    odd = from_integer(n.isOdd() ? 1 : 0, bool_typet{});
+  }
+  else
+  {
+    const auto bits =
+      b.right().type->getBitWidth() - b.right().type->isSigned();
+    if(bits > 8)
+      ctx.gap(at, "power exponent wider than eight magnitude bits");
+    auto exponent = integral_operand(expression(b.right()));
+    if(is_four_valued(exponent))
+      ctx.gap(at, "four-state power exponent");
+    if(exponent.type().id() == ID_bool)
+      exponent = typecast_exprt{exponent, unsignedbv_typet{1}};
+
+    auto factor = base;
+    for(unsigned i = 0; i < bits; ++i)
+    {
+      auto term = if_exprt{extractbit_exprt{exponent, i}, factor, one};
+      result = mult_exprt{std::move(result), std::move(term)};
+      if(i + 1 < bits)
+        factor = mult_exprt{factor, factor};
+    }
+    if(!b.right().type->isSigned())
+      return typecast_exprt::conditional_cast(result, target);
+    odd = extractbit_exprt{exponent, 0};
+    sign = extractbit_exprt{exponent, bits};
+  }
+
+  // Negative integer powers truncate to zero except for +/-1. Zero to
+  // a negative power produces X, retained until a two-state conversion.
+  exprt reciprocal = if_exprt{equal_exprt{base, one}, one, zero};
+  if(t.id() == ID_signedbv)
+  {
+    const auto minus_one = from_integer(-1, t);
+    reciprocal = if_exprt{
+      equal_exprt{base, minus_one},
+      if_exprt{odd, minus_one, one},
+      std::move(reciprocal)};
+  }
+  const auto four = make_four_valued(t);
+  exprt negative = if_exprt{
+    equal_exprt{base, zero},
+    unknown(),
+    typecast_exprt{std::move(reciprocal), four}};
+  if(fixed.isInteger())
+    return negative;
+  return if_exprt{
+    std::move(sign),
+    std::move(negative),
+    typecast_exprt{std::move(result), four}};
+}
+
 exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
 {
   const auto at = e.sourceRange.start();
@@ -1244,9 +1376,9 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
         {aggregate_conversion(std::move(value), t, at)});
     if(aggregate(t) || aggregate(value.type()))
       return aggregate_conversion(std::move(value), t, at);
-    if(
-      c->conversionKind == ConversionKind::Explicit &&
-      !c->type->isFourState() && is_four_valued(value))
+    // A conversion to two-state storage consumes X before the driver
+    // samples any remaining unknowns.
+    if(!c->type->isFourState() && is_four_valued(value))
       return node(
         ID_verilog_explicit_type_cast,
         t,
@@ -1334,32 +1466,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       return b->op == B::WildcardEquality ? match : not_exprt{match};
     }
     if(b->op == B::Power)
-    {
-      // 1800-2017 Table 11-21: the base is context-determined (slang gives it
-      // the result type, as native's downwards_type_propagation does) and the
-      // exponent self-determined. Only a known exponent >= 0, which native
-      // expands into a product of the result width, bounded to keep it small.
-      const auto exponent = integer_constant(b->right());
-      if(!exponent || *exponent < 0)
-        ctx.gap(at, "power with a variable or negative exponent");
-      if(*exponent > 32)
-        ctx.gap(at, "power exponent above 32");
-      auto base = expression(b->left());
-      if(is_four_valued(base))
-        ctx.gap(at, "four-state binary operator");
-      base = integral_operand(base);
-      t = integral_type(t);
-      // Native multiplies a Boolean base into a fresh solver variable.
-      if(
-        base.type() != t ||
-        (t.id() != ID_signedbv && t.id() != ID_unsignedbv))
-        ctx.gap(at, "power base type");
-      ctx.recovery.widen(at, "binary operator Power");
-      return node(
-        ID_power,
-        std::move(t),
-        {std::move(base), from_integer(*exponent, natural_typet{})});
-    }
+      return power(*b, t);
     auto id = binary_id(b->op);
     if(id == ID_nil)
       ctx.gap(at, "binary operator " + std::string(toString(b->op)));
@@ -1367,9 +1474,22 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     auto rhs = expression(b->right());
     if(is_four_valued(lhs) || is_four_valued(rhs))
     {
+      // Keep the X from zero raised to a negative power observable in
+      // comparisons. Both operands need the same four-state encoding.
+      const auto four = is_four_valued(lhs) ? lhs.type() : rhs.type();
       if(
-        (id != ID_verilog_case_equality && id != ID_verilog_case_inequality) ||
-        lhs.type() != rhs.type())
+        verilog_bits(lhs.type()) != verilog_bits(rhs.type()) ||
+        aggregate(lhs.type()) || aggregate(rhs.type()))
+        ctx.gap(at, "four-state comparison type");
+      lhs = typecast_exprt::conditional_cast(lhs, four);
+      rhs = typecast_exprt::conditional_cast(rhs, four);
+      if(id == ID_equal || id == ID_notequal)
+        return node(
+          id == ID_equal ? ID_verilog_logical_equality
+                         : ID_verilog_logical_inequality,
+          verilog_unsignedbv_typet{1},
+          {std::move(lhs), std::move(rhs)});
+      if(id != ID_verilog_case_equality && id != ID_verilog_case_inequality)
         ctx.gap(at, "four-state binary operator");
       return node(id, bool_typet{}, {std::move(lhs), std::move(rhs)});
     }

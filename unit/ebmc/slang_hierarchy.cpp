@@ -2647,36 +2647,22 @@ endmodule
     resident_propertyt::statust::PROVED_WITH_BOUND);
 }
 
-TEST_CASE("Only a known nonnegative exponent lowers a power", "[ebmc][verilog]")
+TEST_CASE("Runtime power expansion is bounded", "[ebmc][verilog]")
 {
   require_lowering_gap(
     R"(
-module main(input bit [7:0] a, input bit [3:0] e);
+module main(input bit [7:0] a, input bit [8:0] e);
   wire [7:0] y = a ** e;
 endmodule
 )",
-    "power with a variable or negative exponent");
+    "power exponent wider than eight magnitude bits");
   require_lowering_gap(
     R"(
 module main(input bit [7:0] a);
-  wire [7:0] y = a ** -1;
+  wire [7:0] y = a ** 256;
 endmodule
 )",
-    "power with a variable or negative exponent");
-  require_lowering_gap(
-    R"(
-module main(input bit [7:0] a);
-  wire [7:0] y = a ** 33;
-endmodule
-)",
-    "power exponent above 32");
-  require_lowering_gap(
-    R"(
-module main(input bit a);
-  wire y = a ** 0;
-endmodule
-)",
-    "power base type");
+    "power exponent above 255");
 }
 
 TEST_CASE("A signedness cast needs a two-state operand", "[ebmc][verilog]")

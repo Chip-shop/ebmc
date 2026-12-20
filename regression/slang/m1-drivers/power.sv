@@ -6,7 +6,7 @@ module main(input wire clk, input bit [7:0] a, input bit signed [7:0] s, input b
   wire [3:0] narrow = a ** 2;
   wire [7:0] full = a ** 8;
   wire [7:0] us = s ** 3;
-  // the admission limit, against repeated squaring
+  // Check a large constant exponent against repeated squaring.
   wire [7:0] p32 = a ** 32;
   wire [7:0] a2 = a * a, a4 = a2 * a2, a8 = a4 * a4, a16 = a8 * a8, a32 = a16 * a16;
   p_const: assert property (@(posedge clk) 2 ** 6 == 64);
@@ -23,15 +23,12 @@ module main(input wire clk, input bit [7:0] a, input bit signed [7:0] s, input b
   p_us: assert property (@(posedge clk) us == 8'(s * s * s));
   p_32: assert property (@(posedge clk) p32 == a32);
   p_wrong: assert property (@(posedge clk) sq != 8'd4);
-`ifdef VARIABLE
+`ifdef SLANG_POWER
   p_var: assert property (@(posedge clk) (a ** e) != 8'd3);
-`endif
-`ifdef SCALAR
   bit c, c2;
   assign c = a[0];
   assign c2 = c ** 2;
-`endif
-`ifdef NEGATIVE
+  p_scalar: assert property (@(posedge clk) c2 == c);
   p_neg: assert property (@(posedge clk) (2 ** -1) == 0);
 `endif
 `ifdef NOLOSS
