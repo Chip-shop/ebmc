@@ -1663,8 +1663,10 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
       // Slang substitutes input actuals in each elaborated body, including
       // bind products. Keep local storage and property names per instance.
       const auto &body = instance->body;
-      if(body.isProcedural || s.name.empty())
-        ctx.gap(s.location, "procedural or unnamed checker");
+      if(body.isProcedural)
+        continue; // Lower at the statement, under its procedural guard.
+      if(s.name.empty())
+        ctx.gap(s.location, "unnamed checker");
       if(declarations)
         ctx.recovery.widen(s.location, "checker instance");
       scoped_items(body, std::string(s.name), declarations);

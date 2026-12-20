@@ -235,6 +235,7 @@ struct module_contextt
 enum class assertion_sitet
 {
   module,
+  procedural_checker,
   procedural,
   unguarded,
   restricted

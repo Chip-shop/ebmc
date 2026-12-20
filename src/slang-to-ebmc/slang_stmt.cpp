@@ -540,6 +540,19 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
     s.as_if<ImmediateAssertionStatement>() ||
     s.as_if<ConcurrentAssertionStatement>())
     return sva.assertion(s, "", procedure.assertion_site(interface_scope));
+  if(const auto *check = s.as_if<ProceduralCheckerStatement>())
+  {
+    if(
+      !current.process_clock ||
+      procedure.assertion_site() == assertion_sitet::restricted ||
+      check->instances.empty() || procedure.gated_writes)
+      ctx.gap(at, "unsupported procedural checker context");
+    result.id(ID_block);
+    for(const auto *instance : check->instances)
+      result.operands().push_back(sva.procedural_checker(*instance));
+    result.add_source_location() = location(ctx.sources, at);
+    return result;
+  }
   // Evaluate once on each entry, before RTL substitutes the uses.
   auto capture = [&](exprt &value, SourceLocation where)
   {
