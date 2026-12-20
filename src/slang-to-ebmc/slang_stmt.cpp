@@ -584,6 +584,18 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
     result.operands().push_back(statement(body));
     return result;
   };
+  // Keep first-match behavior without assuming exclusivity or coverage.
+  auto qualifier = [&](UniquePriorityCheck check, const char *kind)
+  {
+    using Q = UniquePriorityCheck;
+    if(check == Q::None)
+      return;
+    const std::string name = check == Q::Unique    ? "unique"
+                             : check == Q::Unique0 ? "unique0"
+                                                   : "priority";
+    ctx.recovery.omissions.emplace(
+      at, name + " " + kind + " violation checks omitted");
+  };
   if(const auto *stmts = s.as_if<StatementList>())
   {
     result.id(ID_block);
@@ -592,9 +604,7 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
   }
   else if(const auto *cond = s.as_if<ConditionalStatement>())
   {
-    // Like the native parser, retain first-match semantics for unique,
-    // unique0 and priority on if and case. No implicit violation properties
-    // or assumptions are generated for overlap or missing matches.
+    qualifier(cond->check, "if");
     if(cond->check != UniquePriorityCheck::None)
       ctx.recovery.widen(at, "qualified if statement");
     const bool matching = std::any_of(
@@ -640,6 +650,7 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
   }
   else if(const auto *cases = s.as_if<PatternCaseStatement>())
   {
+    qualifier(cases->check, "case matches");
     if(
       cases->condition != CaseStatementCondition::Normal ||
       has_effect(cases->expr, false))
@@ -679,6 +690,7 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
   }
   else if(const auto *cases = s.as_if<CaseStatement>())
   {
+    qualifier(cases->check, "case");
     if(cases->check != UniquePriorityCheck::None)
       ctx.recovery.widen(at, "qualified case statement");
     const bool wildcard = cases->condition != CaseStatementCondition::Normal;

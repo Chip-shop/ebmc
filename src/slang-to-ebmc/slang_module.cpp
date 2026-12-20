@@ -86,8 +86,11 @@ bool contains_aggregate_or_enum(const Type &t)
 
 void recovery_statet::widen(SourceLocation at, std::string what) const
 {
-  if(!widened && !property_depth)
-    widened.emplace(at, std::move(what));
+  if(property_depth)
+    return;
+  if(!first_widening)
+    first_widening.emplace(at, what);
+  widenings.emplace(at, std::move(what));
 }
 
 void lowering_contextt::check_attributes(const Symbol &s) const
@@ -1911,13 +1914,25 @@ symbol_tablet loweringt::lower_modules(std::vector<modulet> &modules)
 {
   for(auto &[instance, type] : modules)
     lower_module(*instance, std::move(type));
+  const auto &recovery = ctx.recovery;
+  for(const auto &[at, what] : recovery.widenings)
+  {
+    auto &status = message.status();
+    status.source_location = location(ctx.sources, at);
+    status << "slang [widening] " << what << messaget::eom;
+  }
+  for(const auto &[at, what] : recovery.omissions)
+  {
+    auto &warning = message.warning();
+    warning.source_location = location(ctx.sources, at);
+    warning << "slang [omission] " << what << messaget::eom;
+  }
   // No lost native verdict: with an unsupported property, a design that a
   // widening used to send to native still takes the whole-design fallback.
-  const auto &recovery = ctx.recovery;
-  if(recovery.widened && !recovery.property_gaps.empty())
+  if(recovery.first_widening && !recovery.property_gaps.empty())
     ctx.gap(
-      recovery.widened->first,
-      recovery.widened->second + " with an unsupported " +
+      recovery.first_widening->first,
+      recovery.first_widening->second + " with an unsupported " +
         recovery.property_gaps.front().construct);
   for(const auto &gap : recovery.property_gaps)
   {
