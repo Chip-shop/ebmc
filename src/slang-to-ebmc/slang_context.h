@@ -149,11 +149,12 @@ struct recovery_statet
 {
   const bool strict;
   std::vector<lowering_gapt> property_gaps{};
-  // A construct that used to send the whole design to native and is now
-  // lowered or ignored (a compilation-unit typedef, a sized enum initializer,
-  // an attribute native ignores): its first location and name. Design-wide,
-  // not per instance.
-  mutable std::optional<std::pair<SourceLocation, std::string>> widened{};
+  // Report each construct once per source site, even across instances.
+  // Retry still depends on the first widening in traversal order.
+  using noticet = std::pair<SourceLocation, std::string>;
+  mutable std::optional<noticet> first_widening{};
+  mutable std::set<noticet> widenings{};
+  std::set<noticet> omissions{};
   // Inside property-local recovery (a named assertion declaration, an
   // assertion, a default disable): its gaps never send the design to native,
   // so nothing lowered there widens the design.
