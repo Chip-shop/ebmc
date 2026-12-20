@@ -540,6 +540,29 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
     s.as_if<ImmediateAssertionStatement>() ||
     s.as_if<ConcurrentAssertionStatement>())
     return sva.assertion(s, "", procedure.assertion_site(interface_scope));
+  // Evaluate once on each entry, before RTL substitutes the uses.
+  auto capture = [&](exprt &value, SourceLocation where)
+  {
+    auto temp = current.named_symbol(
+      ctx,
+      "$match" + std::to_string(ctx.symbols.symbols.size()),
+      value.type(),
+      where);
+    temp.is_lvalue = true;
+    verilog_declt decl;
+    decl.set_class(ID_reg);
+    decl.add(ID_verilog_lifetime).id(ID_automatic);
+    verilog_declaratort d;
+    d.id(ID_declarator);
+    d.identifier(temp.name);
+    d.set(ID_base_name, temp.base_name);
+    d.type() = temp.type;
+    d.value() = std::move(value);
+    decl.declarators().push_back(std::move(d));
+    value = temp.symbol_expr();
+    ctx.add(std::move(temp));
+    return decl;
+  };
   // A pattern variable captures the value at the match. Materialize it
   // before any blocking assignment in the arm can change the selector.
   auto matched_body = [&](const Statement &arm, size_t start)
@@ -556,25 +579,7 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
     for(auto i = start; i < exprs.bindings.size(); ++i)
     {
       auto &[var, value] = exprs.bindings[i];
-      auto temp = current.named_symbol(
-        ctx,
-        "$match" + std::to_string(ctx.symbols.symbols.size()),
-        value.type(),
-        var->location);
-      temp.is_lvalue = true;
-      verilog_declt decl;
-      decl.set_class(ID_reg);
-      decl.add(ID_verilog_lifetime).id(ID_automatic);
-      verilog_declaratort d;
-      d.id(ID_declarator);
-      d.identifier(temp.name);
-      d.set(ID_base_name, temp.base_name);
-      d.type() = temp.type;
-      d.value() = std::move(value);
-      decl.declarators().push_back(std::move(d));
-      result.operands().push_back(std::move(decl));
-      value = temp.symbol_expr();
-      ctx.add(std::move(temp));
+      result.operands().push_back(capture(value, var->location));
     }
     result.operands().push_back(statement(body));
     return result;
@@ -679,19 +684,19 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
     const bool wildcard = cases->condition != CaseStatementCondition::Normal;
     if(wildcard)
       ctx.recovery.widen(at, "wildcard case statement");
-    result.id(ID_verilog_case);
-    result.operands().push_back(exprs.expression(cases->expr));
-    if(is_four_valued(result.operands().front()))
+    auto selector = exprs.expression(cases->expr);
+    if(is_four_valued(selector))
       ctx.gap(at, "four-state case selector");
-    if(
-      const auto kind =
-        exprs.aggregate_kind(cases->expr, result.operands().front()))
+    if(const auto kind = exprs.aggregate_kind(cases->expr, selector))
       ctx.gap(at, id2string(*kind) + " case selector");
 
-    // Match each group against true. Shared RTL still handles the ordered
-    // chain and default, while membership checks purity and constant masks.
-    if(wildcard)
-      result.operands().front() = true_exprt{};
+    // Match wildcard groups against true, but evaluate the selector once.
+    // Repeating a dynamic invalid read would give each label its own X.
+    verilog_statementt block{ID_block};
+    if(wildcard && selector.id() != ID_symbol && !selector.is_constant())
+      block.operands().push_back(capture(selector, at));
+    result.id(ID_verilog_case);
+    result.operands().push_back(wildcard ? true_exprt{} : std::move(selector));
 
     // Slang keeps the default separately. Keep its source position in the
     // typed module items, including when it precedes a matching group.
@@ -734,7 +739,8 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
             values.operands().push_back(exprs.membership(
               cases->expr,
               {&label, 1},
-              cases->condition == CaseStatementCondition::WildcardJustZ));
+              cases->condition == CaseStatementCondition::WildcardJustZ,
+              &selector));
             continue;
           }
           auto value = exprs.expression(*label);
@@ -766,13 +772,19 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
     if(vector_label)
     {
       const unsignedbv_typet one{1};
-      auto &selector = result.operands().front();
-      selector = typecast_exprt{selector, one};
+      auto &operand = result.operands().front();
+      operand = typecast_exprt{operand, one};
       for(std::size_t i = 1; i < result.operands().size(); ++i)
         for(auto &label : result.operands()[i].operands().front().operands())
           label = typecast_exprt::conditional_cast(label, one);
     }
     procedure.unwritten_locals = std::move(unwritten);
+    if(!block.operands().empty())
+    {
+      result.add_source_location() = location(ctx.sources, at);
+      block.operands().push_back(std::move(result));
+      result = std::move(block);
+    }
   }
   else if(const auto *st = s.as_if<ExpressionStatement>())
   {
