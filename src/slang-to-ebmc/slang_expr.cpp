@@ -1240,7 +1240,19 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       return it->second;
     }
     if(!as_lvalue && procedure.unwritten_locals.count(&ref->symbol))
-      ctx.gap(at, "read before local assignment");
+    {
+      if(procedure.subroutine)
+        ctx.gap(at, "read before local assignment");
+      if(!procedure.unevaluated_branch)
+      {
+        const auto site = procedure.process->location;
+        ctx.recovery.widen(site, "legacy always treated as combinational");
+        ctx.recovery.omissions.emplace(
+          site,
+          "incomplete sensitivity list in legacy always, missing signal '" +
+            std::string(ref->symbol.name) + "'");
+      }
+    }
     if(const auto *param = ref->symbol.as_if<ParameterSymbol>();
        param && param->isFromGenvar())
     {

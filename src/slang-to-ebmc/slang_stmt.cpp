@@ -112,7 +112,7 @@ verilog_statementt statement_lowerert::assignment(const Expression &e)
   current.compound_lhs = nullptr;
   // Check the RHS before marking a local written. Neither a partial
   // update nor a scheduled write initializes the whole variable here.
-  if(procedure.subroutine && !a->isNonBlocking() && !a->op)
+  if(!procedure.unwritten_locals.empty() && !a->isNonBlocking() && !a->op)
     if(const auto *target = a->left().as_if<NamedValueExpression>())
       procedure.unwritten_locals.erase(&target->symbol);
   return verilog_statementt{
@@ -1394,6 +1394,35 @@ exprt statement_lowerert::event_term(
     {std::move(signal)});
 }
 
+verilog_statementt statement_lowerert::timed_body(const TimedStatement &timed)
+{
+  if(
+    procedure.process->procedureKind != ProceduralBlockKind::Always ||
+    timed.timing.kind == TimingControlKind::ImplicitEvent ||
+    !level_sensitive(timed.timing))
+    return statement(timed.stmt, true);
+
+  // Only reads of entry values depend on the event list. Reuse the
+  // existing checks for a full blocking assignment on every path.
+  auto &pending = procedure.unwritten_locals;
+  timed.stmt.visit(makeVisitor(
+    [&](auto &, const ValueExpressionBase &ref)
+    {
+      const auto &s = ref.symbol;
+      if(s.kind != SymbolKind::Net && s.kind != SymbolKind::Variable)
+        return;
+      const auto scope = s.getParentScope()->asSymbol().kind;
+      if(
+        scope == SymbolKind::InstanceBody || scope == SymbolKind::GenerateBlock)
+        pending.insert(&s);
+    }));
+  auto listed = makeVisitor([&](auto &, const ValueExpressionBase &ref)
+                            { pending.erase(&ref.symbol); });
+  timed.timing.visit(listed);
+  const ScopeGuard clear([&] { pending.clear(); });
+  return statement(timed.stmt, true);
+}
+
 exprt statement_lowerert::legacy_event(
   const TimingControl &timing,
   const Symbol *reset) const
@@ -1607,7 +1636,8 @@ void statement_lowerert::latch(
   const auto *timed = p.getBody().as_if<TimedStatement>();
   if(timed)
     legacy_event(timed->timing); // Keep the usual sensitivity checks.
-  visible.add_to_operands(statement(timed ? timed->stmt : p.getBody(), true));
+  visible.add_to_operands(
+    timed ? timed_body(*timed) : statement(p.getBody(), true));
   auto &items = current.items.module_items();
   auto &comb = items.emplace_back(ID_verilog_always_comb);
   comb.add_source_location() = loc;
@@ -1697,7 +1727,7 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
     verilog_statementt event_guard{ID_event_guard};
     if(current.process_clock && process_edge(timed->timing))
       sva.guard_history(timed->stmt);
-    event_guard.operands() = {std::move(guard), statement(timed->stmt, true)};
+    event_guard.operands() = {std::move(guard), timed_body(*timed)};
     sva.assertions.samples.frames.clear();
     sva.assertions.samples.shared = false;
     item.operands().push_back(std::move(event_guard));

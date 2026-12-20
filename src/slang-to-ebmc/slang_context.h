@@ -154,7 +154,7 @@ struct recovery_statet
   using noticet = std::pair<SourceLocation, std::string>;
   mutable std::optional<noticet> first_widening{};
   mutable std::set<noticet> widenings{};
-  std::set<noticet> omissions{};
+  mutable std::set<noticet> omissions{};
   // Inside property-local recovery (a named assertion declaration, an
   // assertion, a default disable): its gaps never send the design to native,
   // so nothing lowered there widens the design.
@@ -245,6 +245,8 @@ struct procedure_statet
 {
   const ProceduralBlockSymbol *process = nullptr;
   const SubroutineSymbol *subroutine = nullptr;
+  // Definite assignment tracks subroutine locals or, in a legacy always,
+  // signals absent from the event list that could still read their entry value.
   std::set<const Symbol *> unwritten_locals;
   std::map<const Symbol *, exprt> iterators;
   struct named_blockt
