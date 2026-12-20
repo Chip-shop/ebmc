@@ -261,7 +261,8 @@ void loweringt::declare(
     net && !port && !aggregate(result.type) &&
     result.type.get(ID_C_verilog_vector_type).empty())
     result.type.set(ID_C_verilog_vector_type, ID_wire);
-  result.is_lvalue = s.kind == SymbolKind::Variable;
+  result.is_lvalue =
+    s.kind == SymbolKind::Variable || s.kind == SymbolKind::FormalArgument;
   if(const auto *var = s.as_if<VariableSymbol>();
      var && var->flags.has(VariableFlags::CheckerFreeVariable))
   {
@@ -1665,15 +1666,36 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
       if(body.isProcedural || s.name.empty())
         ctx.gap(s.location, "procedural or unnamed checker");
       if(declarations)
-      {
         ctx.recovery.widen(s.location, "checker instance");
-        for(const auto &port : instance->getPortConnections())
-          if(
-            port.formal.kind != SymbolKind::AssertionPort ||
-            !port.attributes.empty())
-            ctx.gap(s.location, "checker output or attributed connection");
-      }
       scoped_items(body, std::string(s.name), declarations);
+      if(!declarations)
+        for(const auto &port : instance->getPortConnections())
+        {
+          if(!port.attributes.empty() || port.getOutputInitialExpr())
+            ctx.gap(s.location, "attributed or initialized checker port");
+          if(port.formal.kind == SymbolKind::AssertionPort)
+            continue;
+          // Outputs have per-instance storage. Drive the actual in the
+          // enclosing scope, leaving an open output local to the checker.
+          const auto *actual = std::get<const Expression *>(port.actual);
+          if(!actual)
+            continue;
+          if(const auto *a = actual->as_if<AssignmentExpression>())
+            actual = &a->left();
+          auto lhs = exprs.expression(*actual, true);
+          auto rhs = ctx.symbols.lookup_ref(ctx.identifiers.at(&port.formal))
+                       .symbol_expr();
+          if(
+            actual->type->getBitWidth() !=
+              port.formal.as<FormalArgumentSymbol>().getType().getBitWidth() ||
+            aggregate(lhs.type()) || aggregate(rhs.type()))
+            ctx.gap(s.location, "checker output conversion");
+          auto &item =
+            current.items.module_items().emplace_back(ID_continuous_assign);
+          item.add_source_location() = location(ctx.sources, s.location);
+          item.add_to_operands(equal_exprt{
+            lhs, typecast_exprt::conditional_cast(rhs, lhs.type())});
+        }
       continue;
     }
     if(const auto *loop = s.as_if<GenerateBlockArraySymbol>())
@@ -1758,6 +1780,7 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
           ctx, std::string(s.name), verilog_genvar_typet{}, s.location));
       else if(
         (s.kind == SymbolKind::Net || s.kind == SymbolKind::Variable ||
+         s.kind == SymbolKind::FormalArgument ||
          (s.kind == SymbolKind::Parameter &&
           !s.as<ParameterSymbol>().isFromGenvar())) &&
         !ctx.identifiers.count(&s))
@@ -1788,6 +1811,7 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     case SymbolKind::Subroutine:
       rtl.subroutine_item(s.as<SubroutineSymbol>());
       break;
+    case SymbolKind::FormalArgument:
     case SymbolKind::Net:
     case SymbolKind::Variable:
       declaration_item(s.as<ValueSymbol>());

@@ -560,11 +560,22 @@ bool delayed_state(const AssertionExpr &a)
 // Native aborts and disable iff are exact when every obligation is timed at
 // the frame that decides it: ##n b or ##[m:n] b, or an implication with any
 // antecedent and such a consequent. Native decides the rest (E23).
-bool safe_disable(const AssertionExpr &a)
+bool safe_disable(const AssertionExpr &a, bool abort = false)
 {
   if(fixed_completion(a) || delayed_state(a))
     return true;
+  if(const auto *simple = a.as_if<SimpleAssertionExpr>();
+     simple && !simple->repetition)
+    if(const auto *call = simple->expr.as_if<AssertionInstanceExpression>();
+       call && !call->isRecursiveProperty && call->localVars.empty() &&
+       call->body.as_if<BinaryAssertionExpr>())
+      return safe_disable(call->body, abort);
   const auto *b = a.as_if<BinaryAssertionExpr>();
+  if(
+    !abort && b &&
+    (b->op == B::OverlappedFollowedBy || b->op == B::NonOverlappedFollowedBy))
+    return followed_by_sequence(b->left) &&
+           (fixed_completion(b->right) || delayed_state(b->right));
   return b &&
          (b->op == B::OverlappedImplication ||
           b->op == B::NonOverlappedImplication) &&
@@ -773,7 +784,7 @@ temporal_hazard(const AssertionExpr &a, bool disabled, bool cover, bool retry)
     }
     else if(auto *ab = expr.as_if<AbortAssertionExpr>())
     {
-      if(!retry && !safe_disable(ab->expr))
+      if(!retry && !safe_disable(ab->expr, true))
         record(
           temporal_hazard_kindt::unsafe,
           "variable completion under assertion abort");

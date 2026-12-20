@@ -70,6 +70,8 @@ private:
     SourceLocation) const;
   void
   check_sequence(const exprt &, SourceLocation, bool trigger = false) const;
+  void expand_sequence(exprt &, SourceLocation) const;
+  exprt disabled_property(exprt reset, exprt body, SourceLocation) const;
   exprt triggered(const CallExpression &, AssertionKind) const;
   exprt
   assertion_expr(const AssertionExpr &, AssertionKind, bool sequence) const;
