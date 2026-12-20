@@ -16,6 +16,10 @@ struct statement_lowerert
   const expr_lowerert &exprs;
   sva_lowerert &sva;
 
+  void latch_targets(
+    const ProceduralBlockSymbol &,
+    const Statement &,
+    std::set<const ValueSymbol *> &) const;
   void process(const ProceduralBlockSymbol &p);
   void
   latch(const ProceduralBlockSymbol &, const std::map<irep_idt, irep_idt> &);
