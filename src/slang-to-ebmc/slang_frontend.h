@@ -6,6 +6,8 @@
 #include <verilog/verilog_ebmc_language.h>
 #include <verilog/verilog_inject.h>
 
+#include <set>
+
 // A native retry cannot enforce these explicit lowering policies.
 inline bool slang_requires_lowering(const cmdlinet &cmd)
 {
@@ -18,6 +20,7 @@ inline bool slang_requires_lowering(const cmdlinet &cmd)
 struct slang_scopet
 {
   std::map<std::string, std::string> declarations;
+  std::set<std::string, std::less<>> nonconstant_initializers;
   std::string clock;
   bool mixed = false, disabled = false, invalid_default = false;
 };

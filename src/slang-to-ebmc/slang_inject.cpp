@@ -1,4 +1,5 @@
 #include <slang/analysis/AnalysisManager.h>
+#include <slang/ast/EvalContext.h>
 #include <slang/diagnostics/TextDiagnosticClient.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxFacts.h>
@@ -194,6 +195,20 @@ void loweringt::snapshot(const InstanceSymbol &instance)
       if(auto *param = member.as_if<ParameterSymbol>())
         decl = "localparam " + decl + " = " +
                param->getValue().integer().toString(LiteralBase::Binary);
+      else if(auto *var = member.as_if<VariableSymbol>();
+              var && var->getInitializer())
+      {
+        // Freeze the value, not the initializer's source dependencies. A
+        // nonconstant initializer matters only if history can be cold.
+        EvalContext eval(instance.body);
+        auto value = var->getInitializer()->eval(eval);
+        if(
+          var->lifetime == VariableLifetime::Static && value.isInteger() &&
+          eval.getAllDiagnostics().empty())
+          decl += " = " + value.integer().toString(LiteralBase::Binary, true);
+        else
+          s.nonconstant_initializers.emplace(member.name);
+      }
       declaration = decl + ";\n";
     }
   }
@@ -350,6 +365,9 @@ try
     std::vector<irep_idt> ids;
     check_proxy(*tops.front(), scope);
     design_indext index;
+    for(const auto &var : tops.front()->body.membersOfType<VariableSymbol>())
+      if(scope.nonconstant_initializers.contains(var.name))
+        index.unavailable_defaults.insert(&var);
     const auto checked =
       loweringt{driver, *compilation, handler, strict, index}.inject(
         *tops.front(), index, instance, module, flat, table, ids);

@@ -68,3 +68,16 @@ assert "system call in injected property" in effect["error"]["message"]
 assert "temporal nesting deeper than 4096 cycles" in cost["error"]["message"]
 assert proved["properties"][-1]["status"] == "PROVED_WITH_BOUND"
 assert refuted["properties"][-1]["status"] == "REFUTED"
+
+# The proxy must retain declaration defaults even for compound operands.
+opened, cold, wrong, unavailable, warm = run(
+    strict, design([], "frontend/history.sv"),
+    inject("(!a || ($past(a) && !$past(!a) && $past(count) == 5)) && "
+           "$past(count, 2) == 5"),
+    inject("!a || $past(count, 2) == 0"), inject("$past(!saved)"),
+    inject("1'b1 |=> $past(saved) == saved"))
+assert opened["ok"]
+assert [p["status"] for p in cold["properties"]] == ["PROVED_WITH_BOUND"] * 2
+assert wrong["properties"][-1]["status"] == "REFUTED"
+assert "nonconstant cold sample" in unavailable["error"]["message"]
+assert warm["properties"][-1]["status"] == "PROVED_WITH_BOUND"
