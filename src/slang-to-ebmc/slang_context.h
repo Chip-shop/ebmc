@@ -181,6 +181,7 @@ struct lowering_contextt
   const irep_idt root = verilog_module_symbol(verilog_root_module_name());
   std::map<const Symbol *, irep_idt> identifiers{};
   symbol_tablet symbols{};
+  std::map<irep_idt, symbol_exprt> udp_ones{};
   struct reset_targett
   {
     const ProceduralBlockSymbol *owner;
