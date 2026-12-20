@@ -159,6 +159,8 @@ void ebmc_propertiest::select_property(
         if(p.name == property_id)
         {
           found = true;
+          if(p.is_assumption())
+            break;
 #ifdef HAVE_SLANG
           if(const auto &reason = p.original_expr.get("#slang_unsupported");
              !reason.empty())
@@ -217,8 +219,21 @@ ebmc_propertiest ebmc_propertiest::from_command_line(
                     << messaget::eom;
 
     ebmc_propertiest properties;
-    properties.properties.push_back(propertyt());
-    auto &p = properties.properties.back();
+#ifdef HAVE_SLANG
+    // Keep the design assumptions for an expression supplied with -p.
+    // Unsupported ones must reach the same export and witness checks.
+    const auto frontend = cmdline.get_value("frontend");
+    if(frontend == "slang" || frontend == "slang-strict")
+    {
+      properties = from_transition_system(transition_system, message_handler);
+      properties.properties.remove_if([](const propertyt &p)
+                                      { return !p.is_assumption(); });
+    }
+#endif
+    auto &p = properties.properties.emplace_back();
+    std::size_t number = 0;
+    for(auto &property : properties.properties)
+      property.number = number++;
     p.original_expr = expr;
     p.normalized_expr = normalize_property(expr);
     p.mode = transition_system.main_symbol->mode;
