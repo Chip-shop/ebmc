@@ -247,6 +247,7 @@ void loweringt::declare(
                                     id == ID_triand || id == ID_trior;
       if(
         port &&
+        !(id == ID_tri && port->direction == ArgumentDirection::InOut) &&
         (!supported_output || port->direction != ArgumentDirection::Out))
         ctx.gap(at, "net port " + std::string(s.name));
       if(supported_output)
@@ -275,9 +276,9 @@ void loweringt::declare(
   {
     const bool inout = port->direction == ArgumentDirection::InOut;
     if(
-      inout && (!net || !port->isAnsiPort || result.type.id() != ID_bool ||
-                result.type.get(ID_C_verilog_type) == ID_verilog_enum))
-      ctx.gap(at, "non-scalar or non-ANSI inout port");
+      inout && (!net || !port->isAnsiPort || aggregate(result.type) ||
+                !s.getType().isIntegral() || s.getType().isEnum()))
+      ctx.gap(at, "nonintegral or non-ANSI inout port");
     if(
       port->name != s.name ||
       (port->direction != ArgumentDirection::In &&
@@ -1104,6 +1105,41 @@ void loweringt::primitive_item(
     .push_back(std::move(item));
 }
 
+// Net aliases and inout actuals collapse the same physical bits. Slang
+// validates select direction and bounds against the declared range.
+static exprt net_binding(const expr_lowerert &exprs, const Expression &ref)
+{
+  const auto at = ref.sourceRange.start();
+  const auto *base = &ref;
+  if(const auto *bit = ref.as_if<ElementSelectExpression>())
+  {
+    if(!exprs.integer_constant(bit->selector()))
+      exprs.ctx.gap(at, "nonconstant net bit select");
+    base = &bit->value();
+  }
+  else if(const auto *part = ref.as_if<RangeSelectExpression>())
+  {
+    if(!exprs.integer_constant(part->left()))
+      exprs.ctx.gap(at, "nonconstant net part select");
+    base = &part->value();
+  }
+  const auto *name = base->as_if<NamedValueExpression>();
+  const auto *net = name ? name->symbol.as_if<NetSymbol>() : nullptr;
+  if(
+    !net ||
+    (net->netType.netKind != NetType::Wire &&
+     net->netType.netKind != NetType::Tri) ||
+    !base->type->isIntegral() || base->type->isEnum())
+    exprs.ctx.gap(at, "binding other than a wire or tri net or slice");
+  auto value = exprs.expression(ref, true);
+  const auto &root = base == &ref ? value : value.operands().front();
+  if(
+    root.id() != ID_symbol || aggregate(root.type()) ||
+    !root.type().get("#verilog_any").empty())
+    exprs.ctx.gap(at, "aggregate or attributed net binding");
+  return value;
+}
+
 void loweringt::instance_item(
   const InstanceSymbol &child,
   std::map<const syntax::SyntaxNode *, std::size_t> &groups)
@@ -1179,20 +1215,14 @@ void loweringt::instance_item(
           actual = &assignment->left();
       if(port->direction == ArgumentDirection::InOut)
       {
-        const auto *ref = actual->as_if<ValueExpressionBase>();
-        if(
-          !ref || ref->symbol.kind != SymbolKind::Net ||
-          actual->type->getBitWidth() != 1)
-          ctx.gap(child.location, "non-scalar inout net binding");
+        if(actual->type->getBitWidth() != port->getType().getBitWidth())
+          ctx.gap(child.location, "inout net width mismatch");
+        value = net_binding(exprs, *actual);
       }
-      value = port->direction == ArgumentDirection::In
-                ? exprs.assignment_value(*actual, formal_symbol.type())
-                : exprs.expression(*actual, true);
-      if(
-        port->direction == ArgumentDirection::InOut &&
-        (value.type().id() != ID_bool ||
-         value.type().get(ID_C_verilog_type) == ID_verilog_enum))
-        ctx.gap(child.location, "non-scalar inout net binding");
+      else
+        value = port->direction == ArgumentDirection::In
+                  ? exprs.assignment_value(*actual, formal_symbol.type())
+                  : exprs.expression(*actual, true);
       if(
         port->direction == ArgumentDirection::Out &&
         (aggregate(value.type()) || aggregate(formal_symbol.type()) ||
@@ -1786,22 +1816,7 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
       verilog_module_itemt item{ID_alias};
       item.add_source_location() = location(ctx.sources, s.location);
       for(const auto *ref : s.as<NetAliasSymbol>().getNetReferences())
-      {
-        const auto *name = ref->as_if<NamedValueExpression>();
-        const auto *net = name ? name->symbol.as_if<NetSymbol>() : nullptr;
-        if(
-          !net ||
-          (net->netType.netKind != NetType::Wire &&
-           net->netType.netKind != NetType::Tri) ||
-          !ref->type->isIntegral() || ref->type->isEnum())
-          ctx.gap(s.location, "alias other than whole wire or tri nets");
-        auto value = exprs.expression(*ref, true);
-        if(
-          value.id() != ID_symbol || aggregate(value.type()) ||
-          !value.type().get("#verilog_any").empty())
-          ctx.gap(s.location, "aggregate or attributed net alias");
-        item.add_to_operands(std::move(value));
-      }
+        item.add_to_operands(net_binding(exprs, *ref));
       current.items.module_items().push_back(std::move(item));
       break;
     }

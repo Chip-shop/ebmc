@@ -7170,16 +7170,24 @@ void verilog_rtl_buildert::build_module_item(
   }
   else if(module_item.id() == ID_alias)
   {
-    // Whole-net aliases collapse exactly like equal-width inout ports.
+    // Both sides may be slices. Use the first member's physical low bit
+    // as the starting offset for each equal-width connection.
     const auto &nets = module_item.operands();
+    statet state;
+    const auto first = decompose_lhs(nets.front(), state);
+    if(
+      !first || first->slice.lower < 0 ||
+      first->slice.higher >= verilog_bits(first->symbol.type()))
+      throw errort{}.with_location(module_item.source_location())
+        << "invalid net alias slice";
     for(std::size_t i = 1; i < nets.size(); ++i)
     {
-      std::size_t offset = 0;
+      if(verilog_bits(nets[i].type()) != first->slice.width())
+        throw errort{}.with_location(module_item.source_location())
+          << "net alias width mismatch";
+      auto offset = numeric_cast_v<std::size_t>(first->slice.lower);
       connect_inout(
-        to_symbol_expr(nets.front()),
-        nets[i],
-        offset,
-        module_item.source_location());
+        first->symbol, nets[i], offset, module_item.source_location());
     }
   }
   else if(module_item.id() == ID_continuous_assign)
