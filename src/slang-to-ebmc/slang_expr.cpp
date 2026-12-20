@@ -231,6 +231,30 @@ std::optional<irep_idt> expr_lowerert::aggregate_kind(
   return {};
 }
 
+// Unpacked arrays store the leftmost element at internal index zero.
+// Native bit-vector casts put that element at the LSB. Reverse each
+// unpacked dimension on the way into or out of an MSB-first stream.
+static exprt bitstream_order(exprt value)
+{
+  const auto &type = value.type();
+  exprt::operandst parts;
+  if(type.get(ID_C_verilog_type) == ID_verilog_unpacked_array)
+  {
+    const auto &array = to_verilog_array_type(type);
+    for(auto i = array.size_int(); i > 0; --i)
+      parts.push_back(bitstream_order(
+        index_exprt{value, from_integer(i - 1, array.index_type())}));
+    return array_exprt{std::move(parts), array};
+  }
+  if(type.id() == ID_struct && !type.get_bool(ID_packed))
+  {
+    for(const auto &field : to_struct_type(type).components())
+      parts.push_back(bitstream_order(member_exprt{value, field}));
+    return struct_exprt{std::move(parts), to_struct_type(type)};
+  }
+  return value;
+}
+
 exprt expr_lowerert::aggregate_conversion(
   exprt value,
   const typet &target,
@@ -1134,6 +1158,17 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   if(const auto *c = e.as_if<ConversionExpression>())
   {
     auto value = expression(c->operand(), as_lvalue);
+    if(c->conversionKind == ConversionKind::BitstreamCast)
+    {
+      const auto width = verilog_bits(t);
+      if(width != verilog_bits(value.type()) || is_four_valued(value))
+        ctx.gap(at, "variable-width or four-state bit-stream cast");
+      ctx.recovery.widen(at, "bit-stream cast");
+      auto bits = typecast_exprt::conditional_cast(
+        bitstream_order(std::move(value)),
+        unsignedbv_typet{numeric_cast_v<size_t>(width)});
+      return bitstream_order(typecast_exprt::conditional_cast(bits, t));
+    }
     if(c->conversionKind == ConversionKind::StreamingConcat)
     {
       if(!e.type->isIntegral())
@@ -1175,6 +1210,15 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       // a direct assignment extends according to the RHS signedness.
       return typecast_exprt::conditional_cast(
         zero_extend_exprt{integral_operand(value), integral_type(t)}, t);
+    }
+    if(c->conversionKind == ConversionKind::Explicit && c->type->isIntegral())
+    {
+      // Flatten before repacking, even for arrays that differ only in
+      // direction. A one-bit cast truncates instead of testing for nonzero.
+      if(aggregate(value.type()))
+        value = integral_operand(value);
+      if(t.id() == ID_bool && verilog_bits(value.type()) > 1)
+        return assignment_bit(std::move(value), t);
     }
     if(t.get(ID_C_verilog_type) == ID_verilog_enum)
     {
