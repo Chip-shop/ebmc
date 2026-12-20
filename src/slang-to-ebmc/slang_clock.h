@@ -33,18 +33,13 @@ struct gate_resett
   bool active_low;
 };
 
-// Optional single-clock proof. Only verified scalar pass-throughs can
-// replace a sampling edge. An ordinary data reference keeps its own net.
-class clock_passt
+// The ordinary edge check and the optional single-clock proof both follow
+// elaborated scalar port and continuous-assignment connections.
+class clock_linkst
 {
-  lowering_contextt &ctx;
+protected:
   analysis::AnalysisManager &am;
   std::map<const Expression *, const ValueSymbol *> connections;
-  const ValueSymbol *master = nullptr;
-  std::string name(const Symbol &s) const
-  {
-    return id2string(ctx.root) + "." + s.getHierarchicalPath();
-  }
   struct clock_linkt
   {
     const ValueSymbol *source;
@@ -53,12 +48,27 @@ class clock_passt
   std::map<const ValueSymbol *, clock_linkt> clock_links{};
   std::set<const ValueSymbol *> clock_inputs{};
   const ValueSymbol *analyzed_value(const ValueSymbol &) const;
+
+public:
+  clock_linkst(analysis::AnalysisManager &, const InstanceSymbol &);
+  void check_derived(const InstanceSymbol &, const SourceManager &) const;
+};
+
+// Optional single-clock proof. Only verified scalar pass-throughs can
+// replace a sampling edge. An ordinary data reference keeps its own net.
+class clock_passt : private clock_linkst
+{
+  lowering_contextt &ctx;
+  const ValueSymbol *master = nullptr;
+  std::string name(const Symbol &s) const
+  {
+    return id2string(ctx.root) + "." + s.getHierarchicalPath();
+  }
   bool owns_reset_target(
     const ValueSymbol &,
     const ProceduralBlockSymbol &,
     uint64_t,
     uint64_t) const;
-  void index_clock_links(const InstanceSymbol &);
   const ValueSymbol *
   clock_source(const ValueSymbol &, SourceLocation diagnose = {}) const;
   static const SignalEventControl *first_event(const TimedStatement &);

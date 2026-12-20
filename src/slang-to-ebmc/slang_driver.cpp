@@ -13,6 +13,7 @@
 #include <slang/syntax/SyntaxRewriter.h>
 #include <slang/syntax/SyntaxTree.h>
 
+#include "slang_clock.h"
 #include "slang_frontend.h"
 #include "slang_lowering.h"
 
@@ -357,6 +358,14 @@ static std::optional<verilog_elaborationt> elaborate(
     return code == diag::MaxGenerateStepsExceeded || is_enum_range(code) ||
            (oob_read && (code == diag::IndexOOB || code == diag::RangeOOB));
   };
+  // A native retry drops event controls too. Check the clocks after
+  // existing errors and retry hazards, before either frontend can proceed.
+  auto check_edges = [&](analysis::AnalysisManager &am)
+  {
+    if(!cmdline.isset("clock-aliases") && !cmdline.isset("clock-gate-contract"))
+      for(const auto *top : compilation->getRoot().topInstances)
+        clock_linkst(am, *top).check_derived(*top, driver.sourceManager);
+  };
   // Classify by the driver's effective severity: slang counts issued errors
   // by default severity, which misses the promoted out-of-range warnings.
   if(
@@ -486,6 +495,8 @@ static std::optional<verilog_elaborationt> elaborate(
         other |= !clockless_invariant(d, *compilation) &&
                  driver.diagEngine.getSeverity(d.code, d.location) >=
                    DiagnosticSeverity::Error;
+      if(!other)
+        check_edges(analysis);
     }
     if(!other && (limit || oob || enum_range))
     {
@@ -576,6 +587,7 @@ static std::optional<verilog_elaborationt> elaborate(
     {
       check_assertion_bindings(
         *compilation, driver.sourceManager, assertion_checkt::retry, message);
+      check_edges(analysis);
       const auto warnings = driver.textDiagClient->getString();
       if(!warnings.empty())
         message.warning() << warnings << messaget::eom;
@@ -632,6 +644,7 @@ static std::optional<verilog_elaborationt> elaborate(
       analysis,
       result,
       open ? &scopes : nullptr);
+    check_edges(analysis);
     if(result.clock_gate)
       message.status() << "coral-w4-env1-env2.v1 ENV1 "
                        << result.clock_gate->test << "=0 | ENV2 "
@@ -663,6 +676,7 @@ static std::optional<verilog_elaborationt> elaborate(
         << "slang frontend: " << e.construct << " not supported";
     check_assertion_bindings(
       *compilation, driver.sourceManager, assertion_checkt::retry, message);
+    check_edges(analysis);
     auto &warning = message.warning();
     warning.source_location = e.location;
     warning << "slang frontend: " << e.construct << " at "

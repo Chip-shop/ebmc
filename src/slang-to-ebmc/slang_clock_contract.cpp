@@ -785,9 +785,8 @@ clock_passt::clock_passt(
   const InstanceSymbol &top,
   const cmdlinet &cmd,
   verilog_elaborationt &result)
-  : ctx(ctx), am(am)
+  : clock_linkst(am, top), ctx(ctx)
 {
-  index_clock_links(top);
   if(cmd.isset("clock-gate-contract"))
   {
     load_clock_gate(cmd.get_value("clock-gate-contract"), top);

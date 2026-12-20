@@ -1,3 +1,5 @@
+#include <ebmc/ebmc_error.h>
+
 #include "slang_clock.h"
 
 namespace slang_to_ebmc
@@ -99,14 +101,14 @@ const ValueSymbol *scalar_clock_signal(const Expression *expression)
   return &symbol->as<ValueSymbol>();
 }
 
-void clock_passt::index_clock_links(const InstanceSymbol &top)
+clock_linkst::clock_linkst(
+  analysis::AnalysisManager &am,
+  const InstanceSymbol &top)
+  : am(am)
 {
   auto link =
     [&](const ValueSymbol &to, const ValueSymbol &from, const Symbol &driver)
   {
-    // No implicit state-domain conversion in a pass-through.
-    if(to.getType().isFourState() != from.getType().isFourState())
-      return;
     auto [it, unique] = clock_links.emplace(&to, clock_linkt{&from, &driver});
     if(!unique)
       it->second = {nullptr, nullptr};
@@ -130,9 +132,16 @@ void clock_passt::index_clock_links(const InstanceSymbol &top)
           const auto *port = connection->port.as_if<PortSymbol>();
           const auto *formal = port ? scalar_port(*port) : nullptr;
           const auto *expr = port_expression(*connection);
-          const auto *actual = scalar_clock_signal(expr);
-          if(!formal || !actual)
+          if(!formal || !expr)
             continue;
+          const auto *actual =
+            scalar_clock_signal(&expr->unwrapImplicitConversions());
+          if(!actual)
+          {
+            if(port->direction == ArgumentDirection::In)
+              clock_links.emplace(formal, clock_linkt{nullptr, &inst->body});
+            continue;
+          }
           if(port->direction == ArgumentDirection::In)
           {
             connections.emplace(expr, formal);
@@ -163,7 +172,8 @@ void clock_passt::index_clock_links(const InstanceSymbol &top)
         if(strengths.first || strengths.second)
           continue;
         const auto *target = scalar_clock_signal(&a->left());
-        const auto *source = scalar_clock_signal(&a->right());
+        const auto *source =
+          scalar_clock_signal(&a->right().unwrapImplicitConversions());
         if(target && source)
         {
           connections.emplace(&a->right(), target);
@@ -177,7 +187,7 @@ void clock_passt::index_clock_links(const InstanceSymbol &top)
 
 // Slang shares driver analysis across instances with identical bodies.
 // Read drivers in that body, but always follow this instance's connections.
-const ValueSymbol *clock_passt::analyzed_value(const ValueSymbol &value) const
+const ValueSymbol *clock_linkst::analyzed_value(const ValueSymbol &value) const
 {
   const auto *parent = value.getParentScope();
   const auto *canonical = parent ? driver_scope(*parent, am) : nullptr;
@@ -236,9 +246,24 @@ const ValueSymbol *clock_passt::clock_source(
 
     const bool primary = clock_inputs.count(value);
     const auto found = clock_links.find(value);
+    if(const auto *init = wire_initializer(*value))
+    {
+      if(const auto *source =
+           scalar_clock_signal(&init->unwrapImplicitConversions());
+         source && !primary && found == clock_links.end())
+      {
+        value = source;
+        continue;
+      }
+    }
     if(!primary && found == clock_links.end() && !diagnose)
       return nullptr;
     const auto drivers = am.getDrivers(*value);
+    if(
+      found != clock_links.end() && !found->second.source &&
+      found->second.driver)
+      return reject(
+        *value, "derived input clock (check --clock-gate-contract)");
     if(
       drivers.size() > 1 ||
       (found != clock_links.end() && !found->second.source))
@@ -247,9 +272,13 @@ const ValueSymbol *clock_passt::clock_source(
     {
       if(master)
         ctx.gap(diagnose, "multiple clock domains");
-      return reject(*value, "unsupported clock source");
+      return reject(
+        *value, "unsupported clock source (check --clock-gate-contract)");
     }
-    if(value->getInitializer())
+    if(
+      value->getInitializer() ||
+      (!primary && value->getType().isFourState() !=
+                     found->second.source->getType().isFourState()))
       return reject(*value, "unsupported clock source");
 
     // Connections belong to the actual instance. Slang may analyze its
@@ -323,6 +352,79 @@ const Symbol *clock_passt::canonical(const Symbol *symbol) const
   if(master && source != master)
     ctx.gap(symbol->location, "multiple clock domains");
   return source;
+}
+
+// Ordinary lowering keeps distinct clock domains, but still discards the
+// event expression. Never retry a derived edge natively: that loses its
+// enable in exactly the same way.
+void clock_linkst::check_derived(
+  const InstanceSymbol &top,
+  const SourceManager &sources) const
+{
+  top.visit(makeVisitor(
+    [&](auto &v, const GenerateBlockSymbol &block)
+    {
+      if(!block.isUninstantiated)
+        v.visitDefault(block);
+    },
+    [&](auto &, const SignalEventControl &event)
+    {
+      if(event.edge == EdgeKind::None)
+        return;
+      const auto *clock = process_edge(event);
+      if(!clock)
+        clock = scalar_clock_signal(&event.expr);
+      const auto *signal = clock ? clock->as_if<ValueSymbol>() : nullptr;
+      // Follow scalar links without requiring a shared root. Leave
+      // unconnected ports and undriven variables to the undriven policy.
+      std::set<const ValueSymbol *> seen;
+      while(signal && seen.insert(signal).second)
+      {
+        if(clock_inputs.count(signal))
+          return;
+        if(const auto *init = clock_passt::wire_initializer(*signal, am))
+        {
+          signal = scalar_clock_signal(&init->unwrapImplicitConversions());
+          continue;
+        }
+        if(auto link = clock_links.find(signal); link != clock_links.end())
+        {
+          signal = link->second.source;
+          continue;
+        }
+        const auto *canonical = analyzed_value(*signal);
+        if(!canonical)
+          return;
+        const auto drivers = am.getDrivers(*canonical);
+        if(std::none_of(
+             drivers.begin(),
+             drivers.end(),
+             [](const analysis::ValueDriver *d)
+             {
+               if(d->source == analysis::DriverSource::Always)
+               {
+                 const auto &p =
+                   d->containingSymbol->as<ProceduralBlockSymbol>();
+                 const auto *stmt = p.getBody().as_if<TimedStatement>();
+                 return stmt && level_sensitive(stmt->timing);
+               }
+               return d->source == analysis::DriverSource::AlwaysComb ||
+                      (d->kind == analysis::DriverKind::Continuous &&
+                       !d->isInputPort());
+             }))
+          return;
+        break;
+      }
+      if(
+        !clock && !event.expr.as_if<BinaryExpression>() &&
+        !event.expr.as_if<ConditionalExpression>())
+        return;
+      throw ebmc_errort{}.with_exit_code(2).with_location(
+        location(sources, event.sourceRange.start()))
+        << "slang frontend: derived clock "
+        << (clock ? clock->getHierarchicalPath() : "expression")
+        << " requires a verified pass-through or --clock-gate-contract";
+    }));
 }
 
 void clock_passt::check_domains() const
