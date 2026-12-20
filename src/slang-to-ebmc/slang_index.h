@@ -62,12 +62,13 @@ struct design_indext
   std::set<const SubroutineSymbol *> value_returns;
   // Slang's synthetic alias links to the parameter but has no type syntax.
   std::map<const Type *, const DeclaredType *> type_parameters;
-  // Enumerators by scope prefix and declarator, so a written initializer
+  // Expanded labels share one declarator. Keep them in declaration order
+  // by scope prefix and declarator, so a written initializer
   // takes slang's evaluated value for this elaboration: one declaration is
   // shared by every parameterization and generate iteration.
   std::map<
     std::pair<std::string, const syntax::SyntaxNode *>,
-    const EnumValueSymbol *>
+    std::vector<const EnumValueSymbol *>>
     enumerators;
   // Elaborated enum types by scope prefix and syntax, so a 1-D packed base
   // range whose written bounds cannot be expressed takes slang's evaluated

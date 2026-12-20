@@ -432,12 +432,27 @@ std::optional<typet> type_lowerert::declaration_type(
     result.set(ID_verilog_scope_prefix, current.lexical_prefix);
     for(const auto *member : spec->members)
     {
-      if(!member->dimensions.empty())
-        ctx.gap(member->sourceRange().start(), "ranged enumerator");
-      auto &entry = result.enum_names().emplace_back();
-      entry.base_name(std::string(member->name.valueText()));
-      entry.set(ID_verilog_scope_prefix, current.lexical_prefix);
-      entry.value() = nil_exprt{};
+      const auto it = ctx.design.enumerators.find({current.prefix, member});
+      const auto first = result.enum_names().size();
+      auto add_name = [&](std::string_view label)
+      {
+        auto &entry = result.enum_names().emplace_back();
+        entry.base_name(std::string(label));
+        entry.set(ID_verilog_scope_prefix, current.lexical_prefix);
+        entry.value() = nil_exprt{};
+      };
+      if(member->dimensions.empty())
+        add_name(member->name.valueText());
+      else
+      {
+        if(it == ctx.design.enumerators.end())
+          ctx.gap(member->sourceRange().start(), "unresolved enum range");
+        ctx.recovery.widen(member->sourceRange().start(), "ranged enumerator");
+        for(const auto *label : it->second)
+          add_name(label->name);
+      }
+      // Only the first expanded label takes the written initializer.
+      auto &entry = result.enum_names()[first];
       if(member->initializer)
       {
         // A written constant is kept as written, as native does.
@@ -448,11 +463,10 @@ std::optional<typet> type_lowerert::declaration_type(
         {
           // Any other initializer used to send the whole design to native.
           // An enumerator not declared for this scope keeps the plain gap.
-          const auto it = ctx.design.enumerators.find({current.prefix, member});
           if(it == ctx.design.enumerators.end())
             ctx.gap(member->sourceRange().start(), "enum initializer");
           ctx.recovery.widen(member->sourceRange().start(), "enum initializer");
-          const auto &evaluated = it->second->getValue();
+          const auto &evaluated = it->second.front()->getValue();
           if(!evaluated.isInteger() || evaluated.integer().hasUnknown())
             ctx.gap(member->sourceRange().start(), "four-state enum value");
           exprt number{ID_constant};

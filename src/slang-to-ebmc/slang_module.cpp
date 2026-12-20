@@ -1277,7 +1277,8 @@ void loweringt::declare_enum(
     builder.enum_bases[{current.names.prefix, spec}] = &enumeration;
   for(const auto &member : enumeration.values())
     if(member.getSyntax())
-      builder.enumerators[{current.names.prefix, member.getSyntax()}] = &member;
+      builder.enumerators[{current.names.prefix, member.getSyntax()}].push_back(
+        &member);
   auto raw = types.declaration_type(spec);
   if(!raw)
     ctx.gap(at, "enum syntax");
