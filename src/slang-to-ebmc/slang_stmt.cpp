@@ -2,6 +2,7 @@
 
 #include <ebmc/ebmc_error.h>
 #include <slang/ast/EvalContext.h>
+#include <slang/ast/ValuePath.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <verilog/aval_bval_encoding.h>
@@ -275,68 +276,84 @@ verilog_statementt statement_lowerert::while_loop(
   return result;
 }
 
-// A loop can initialize a local lane by lane. Prove coverage only for
-// a single unconditional store. Evaluate just the loop control and index,
-// never the assigned data, and require contiguous nonoverlapping writes.
-static const Symbol *filled_local(
+static std::pair<const ValueSymbol *, const Expression *>
+loop_initializer(const ForLoopStatement &loop)
+{
+  if(loop.loopVars.size() == 1)
+  {
+    const auto *var = loop.loopVars.front();
+    return {var, var->getInitializer()};
+  }
+  if(loop.initializers.size() == 1)
+  {
+    const auto *a = loop.initializers.front()->as_if<AssignmentExpression>();
+    const auto *lhs = a ? a->left().as_if<NamedValueExpression>() : nullptr;
+    if(lhs && a->isBlocking() && !a->op)
+      return {&lhs->symbol, &a->right()};
+  }
+  return {};
+}
+
+// Slang's flow analysis cannot unroll a loop with a static index. Check
+// whether its first iteration is guaranteed before reasoning about writes.
+static bool enter_loop(const ForLoopStatement &loop, EvalContext &eval)
+{
+  const auto [var, init] = loop_initializer(loop);
+  if(
+    !init || !loop.stopExpr || has_effect(*init, false) ||
+    has_effect(*loop.stopExpr, false))
+    return false;
+  eval.pushEmptyFrame();
+  auto start = init->eval(eval);
+  if(!start)
+    return false;
+  eval.createLocal(var, std::move(start));
+  return loop.stopExpr->eval(eval).isTrue() && eval.getAllDiagnostics().empty();
+}
+
+// Prove coverage for a single unconditional store by evaluating only control
+// and selectors. ValuePath supplies offsets for packed and unpacked objects.
+static const ValueSymbol *filled_target(
   const ForLoopStatement &loop,
-  const SubroutineSymbol &sub,
+  EvalContext &eval,
   const design_indext &design)
 {
-  const auto *body = loop.body.as_if<ExpressionStatement>();
+  const Statement *stmt = &loop.body;
+  while(const auto *block = stmt->as_if<BlockStatement>())
+    stmt = &block->body;
+  const auto *body = stmt->as_if<ExpressionStatement>();
   const auto *store = body ? body->expr.as_if<AssignmentExpression>() : nullptr;
   if(
-    !store || !store->isBlocking() || store->op || loop.loopVars.size() != 1 ||
-    has_effect(*loop.stopExpr, false) || has_effect(*loop.steps.front(), true))
+    !store || !store->isBlocking() || store->op || loop.steps.size() != 1 ||
+    has_effect(*loop.steps.front(), true) || has_effect(*store, true, &design))
     return nullptr;
-  const Expression *index, *base;
-  int64_t stride = 1;
-  if(const auto *part = store->left().as_if<RangeSelectExpression>();
-     part && part->getSelectionKind() == RangeSelectionKind::IndexedUp &&
-     part->value().type->isSimpleBitVector())
-  {
-    base = &part->value();
-    index = &part->left();
-    stride = part->type->getBitWidth();
-  }
-  else if(const auto *item = store->left().as_if<ElementSelectExpression>();
-          item && item->value().type->getCanonicalType().kind ==
-                    SymbolKind::FixedSizeUnpackedArrayType)
-  {
-    base = &item->value();
-    index = &item->selector();
-  }
-  else
+  const auto *target = store->left().getSymbolReference();
+  if(
+    !target || target == loop_initializer(loop).first ||
+    target->kind != SymbolKind::Variable)
     return nullptr;
-  const auto *ref = base->as_if<NamedValueExpression>();
-  const auto *var = loop.loopVars.front();
-  if(!ref || !var->getInitializer() || has_effect(*index, false))
-    return nullptr;
-  if(has_effect(store->right(), false, &design))
-    return nullptr;
-  EvalContext eval(sub);
-  eval.pushEmptyFrame();
-  auto start = var->getInitializer()->eval(eval);
-  if(!start)
-    return nullptr;
-  eval.createLocal(var, std::move(start));
-  const auto range = base->type->getFixedRange();
-  int64_t next = range.lower();
+  std::set<std::pair<uint64_t, uint64_t>> ranges;
   for(unsigned i = 0; i <= loop_limit; ++i)
   {
     const auto test = loop.stopExpr->eval(eval);
-    if(
-      test.isFalse() && next == int64_t(range.upper()) + 1 &&
-      eval.getAllDiagnostics().empty())
-      return &ref->symbol;
-    if(!test.isTrue() || next > range.upper())
+    if(test.isFalse() && eval.getAllDiagnostics().empty())
+    {
+      uint64_t end = 0;
+      for(const auto &[lo, hi] : ranges)
+      {
+        if(lo > end)
+          return nullptr;
+        end = std::max(end, hi + 1);
+      }
+      const auto &symbol = target->as<ValueSymbol>();
+      return end == symbol.getType().getSelectableWidth() ? &symbol : nullptr;
+    }
+    if(!test.isTrue())
       break;
-    const auto lane = index->eval(eval);
-    if(
-      !lane.isInteger() || lane.integer().as<int64_t>() != next ||
-      !loop.steps.front()->eval(eval))
+    ValuePath lane(store->left(), eval);
+    if(!lane.isFullyStatic() || !loop.steps.front()->eval(eval))
       break;
-    next += stride;
+    ranges.insert(lane.lspBounds);
   }
   return nullptr;
 }
@@ -368,10 +385,12 @@ verilog_statementt statement_lowerert::for_loop(const ForLoopStatement &loop)
   procedure.unwritten_locals = entry;
   result.body() = loop_body(loop.body);
   if(procedure.subroutine && !entry.empty())
-    if(
-      const auto *target =
-        filled_local(loop, *procedure.subroutine, ctx.design))
-      procedure.unwritten_locals.erase(target);
+  {
+    EvalContext eval(*procedure.subroutine);
+    if(enter_loop(loop, eval))
+      if(const auto *target = filled_target(loop, eval, ctx.design))
+        procedure.unwritten_locals.erase(target);
+  }
   result.add_source_location() = location(ctx.sources, at);
   current.names.prefix.resize(length);
   return result;
@@ -1611,6 +1630,125 @@ static bool inert_final(const Statement &stmt, const expr_lowerert &exprs)
       return false;
   }
   return true;
+}
+
+void statement_lowerert::latch_targets(
+  const ProceduralBlockSymbol &p,
+  const Statement &body,
+  std::set<const ValueSymbol *> &retained) const
+{
+  const bool legacy = p.procedureKind == ProceduralBlockKind::Always;
+
+  // An initialized block-local index needs no entry value, even if the
+  // loop is guarded. A use outside that loop can still need real storage.
+  const auto private_index = [&](const ValueSymbol &symbol)
+  {
+    bool used = false;
+    body.visit(makeVisitor(
+      [&](auto &v, const ForLoopStatement &loop)
+      {
+        const auto [var, init] = loop_initializer(loop);
+        if(var == &symbol && init)
+          return init->visit(v);
+        v.visitDefault(loop);
+      },
+      [&](auto &, const NamedValueExpression &ref)
+      { used |= &ref.symbol == &symbol; }));
+    return !used;
+  };
+  std::erase_if(
+    retained,
+    [&](const ValueSymbol *s) {
+      return s->getParentScope()->isProceduralContext() && private_index(*s);
+    });
+
+  // Slang tracks the longest static prefix of a variable select. For loop
+  // writes this can mean either the entire object or just the lanes visited.
+  // Keep the default unless an unconditional store proves complete coverage.
+  bool guarded = false, in_loop = false, jumps = false;
+  std::set<const ValueSymbol *> complete;
+  body.visit(makeVisitor(
+    [&](auto &v, const ForLoopStatement &loop)
+    {
+      const bool outer = std::exchange(in_loop, true);
+      const bool saved = guarded;
+      if(legacy && !guarded)
+      {
+        if(const auto [var, init] = loop_initializer(loop); var && init)
+          complete.insert(var);
+        EvalContext eval(p);
+        guarded = !enter_loop(loop, eval);
+        if(!guarded)
+          if(const auto *target = filled_target(loop, eval, ctx.design))
+            complete.insert(target);
+      }
+      loop.body.visit(v);
+      guarded = saved;
+      in_loop = outer;
+    },
+    [&](auto &, const ExpressionStatement &stmt)
+    {
+      const auto *a = stmt.expr.as_if<AssignmentExpression>();
+      if(!a)
+        return;
+      const auto *sym = a->left().getSymbolReference();
+      if(!sym || sym->kind != SymbolKind::Variable)
+      {
+        if(!legacy)
+          ctx.gap(stmt.sourceRange.start(), "always_latch assignment target");
+        return;
+      }
+      if(sym->getParentScope() != p.getParentScope())
+        return;
+      const auto *target = &sym->as<ValueSymbol>();
+      const bool whole = a->left().kind == ExpressionKind::NamedValue;
+      if(!legacy || (in_loop && (!whole || jumps)))
+        retained.insert(target);
+      if(!legacy || guarded || a->op)
+        return;
+      if(whole)
+        complete.insert(target);
+      else if(const auto *item = a->left().as_if<ElementSelectExpression>();
+              item && item->value().kind == ExpressionKind::NamedValue)
+      {
+        const auto *index = item->selector().as_if<NamedValueExpression>();
+        if(
+          index && index->symbol.kind == SymbolKind::Iterator &&
+          index->symbol.as<IteratorSymbol>().arrayType.getFixedRange() ==
+            item->value().type->getFixedRange())
+          complete.insert(target);
+      }
+    },
+    [&](auto &v, const std::derived_from<Statement> auto &stmt)
+    {
+      const bool saved = guarded, outer = in_loop;
+      if(
+        stmt.kind == StatementKind::Disable ||
+        stmt.kind == StatementKind::Break ||
+        stmt.kind == StatementKind::Continue)
+        jumps = true;
+      // A fixed-size foreach visits every index. Other loop forms may
+      // skip the body or visit only part of the destination.
+      if(stmt.kind == StatementKind::ForeachLoop)
+        in_loop = true;
+      else if(
+        stmt.kind != StatementKind::Block && stmt.kind != StatementKind::List)
+      {
+        guarded = true;
+        if(
+          stmt.kind == StatementKind::RepeatLoop ||
+          stmt.kind == StatementKind::WhileLoop ||
+          stmt.kind == StatementKind::DoWhileLoop)
+          in_loop = true;
+      }
+      v.visitDefault(stmt);
+      guarded = saved;
+      in_loop = outer;
+    }));
+  // A jump can bypass a syntactically unconditional store.
+  if(!jumps)
+    for(const auto *target : complete)
+      retained.erase(target);
 }
 
 // At frame t, run the ordered block with each output defaulted to its
