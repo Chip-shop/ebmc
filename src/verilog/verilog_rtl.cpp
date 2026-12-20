@@ -2479,9 +2479,13 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
       state,
       [&](statet &branch)
       { yes = expr.id() == ID_or ? true_exprt{} : substitute(ops[1], branch); },
-      [&](statet &branch) {
-        no =
-          expr.id() == ID_and ? false_exprt{} : substitute(ops.back(), branch);
+      [&](statet &branch)
+      {
+        if(expr.id() == ID_verilog_implies)
+          no = true_exprt{};
+        else
+          no = expr.id() == ID_and ? false_exprt{}
+                                   : substitute(ops.back(), branch);
       });
 
     // A constant condition visits only one branch.
