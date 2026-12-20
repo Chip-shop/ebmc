@@ -7,6 +7,8 @@ stream.sv
 ^\[main\.tail\] .*: PROVED up to bound 2$
 ^\[main\.unpack\] .*: PROVED up to bound 2$
 ^\[main\.record\] .*: PROVED up to bound 2$
+^\[main\.split\] .*: PROVED up to bound 2$
+^\[main\.nested\] .*: PROVED up to bound 2$
 ^\[main\.bad_order\] .*: REFUTED$
 ^\[main\.bad_unpack\] .*: REFUTED$
 ^EXIT=10$
