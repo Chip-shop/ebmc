@@ -1214,7 +1214,7 @@ TEST_CASE(
     << "module main(input wire clk,d);\n"
     << (decoy || package || forward
           ? ""
-          : "logic [1:0] q; always_latch if (d) q[0] <= d;\n")
+          : "logic [1:0] q; always_latch if (d) {q[1],q[0]} <= {d,d};\n")
     << (where == "unused" ? ports
         : child           ? "leaf u();\n"
                           : "")
@@ -1499,7 +1499,7 @@ TEST_CASE(
     source << "property helper; 1'b1; endproperty\n"
            << "property through; helper(); endproperty\n";
   source << "module main(input wire clk,d);\n"
-         << "logic [1:0] q; always_latch if(d) q[0] <= d;\n";
+         << "logic [1:0] q; always_latch if(d) {q[1],q[0]} <= {d,d};\n";
   if(which == "unit")
     source << "p: assert property (@(posedge clk) through);\n"
            << "property helper; d; endproperty\n";
