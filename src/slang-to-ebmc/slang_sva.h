@@ -71,15 +71,18 @@ private:
     const syntax::SyntaxNode *,
     exprt,
     SourceLocation) const;
-  void
+  std::size_t
   check_sequence(const exprt &, SourceLocation, bool trigger = false) const;
-  void expand_sequence(exprt &, SourceLocation) const;
+  std::size_t
+  expand_sequence(exprt &, SourceLocation, bool locals = false) const;
   exprt disabled_property(exprt reset, exprt body, SourceLocation) const;
   exprt triggered(const CallExpression &, AssertionKind) const;
   exprt
   assertion_expr(const AssertionExpr &, AssertionKind, bool sequence) const;
-  exprt
-  property_condition(const ConcurrentAssertionStatement &, bool module_level);
+  exprt property_condition(
+    const ConcurrentAssertionStatement &,
+    bool module_level,
+    bool unlabeled);
   const Symbol *assertion_clock(const TimingControl &timing);
   bool excludes_first_frame(const Expression &) const;
   std::vector<CaseAssertionExpr::ItemGroup>

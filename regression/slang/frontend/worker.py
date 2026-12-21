@@ -81,3 +81,11 @@ assert [p["status"] for p in cold["properties"]] == ["PROVED_WITH_BOUND"] * 2
 assert wrong["properties"][-1]["status"] == "REFUTED"
 assert "nonconstant cold sample" in unavailable["error"]["message"]
 assert warm["properties"][-1]["status"] == "PROVED_WITH_BOUND"
+
+# Injection inherits the frozen default unless a check supplies its own.
+opened, inherited, override = run(
+    strict, design([], "m2-sampling/default.sv"),
+    inject("!rst"), inject("disable iff (1'b0) !rst"))
+assert opened["ok"]
+assert inherited["properties"][-1]["status"] == "PROVED_WITH_BOUND"
+assert override["properties"][-1]["status"] == "REFUTED"

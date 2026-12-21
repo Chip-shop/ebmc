@@ -23,6 +23,7 @@ struct slang_scopet
   std::map<std::string, std::string> declarations;
   std::set<std::string, std::less<>> nonconstant_initializers;
   std::string clock;
+  std::optional<exprt> default_disable;
   bool mixed = false, disabled = false, invalid_default = false;
 };
 using slang_scopest = std::map<irep_idt, slang_scopet>;

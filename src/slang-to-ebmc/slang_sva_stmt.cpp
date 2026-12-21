@@ -1,5 +1,8 @@
 #include <util/arith_tools.h>
+#include <util/expr_util.h>
 #include <util/mathematical_types.h>
+#include <util/namespace.h>
+#include <util/simplify_expr.h>
 
 #include <ebmc/ebmc_error.h>
 #include <slang/analysis/ClockInference.h>
@@ -7,8 +10,11 @@
 #include <slang/syntax/AllSyntax.h>
 #include <slang/util/ScopeGuard.h>
 #include <temporal-logic/sva_sequence_match.h>
+#include <trans-word-level/instantiate_word_level.h>
+#include <trans-word-level/sequence.h>
 #include <verilog/convert_literals.h>
 #include <verilog/sva_expr.h>
+#include <verilog/verilog_lowering.h>
 
 #include "slang_clock.h"
 #include "slang_sva.h"
@@ -528,7 +534,7 @@ exprt sva_lowerert::repeat_sequence(
 // The shared rewriter cannot safely handle empty matches in these
 // contexts. Bound both copied operands and the number of ways the
 // sequence matcher can combine alternatives before handing it the tree.
-void sva_lowerert::check_sequence(
+std::size_t sva_lowerert::check_sequence(
   const exprt &property,
   SourceLocation at,
   bool trigger) const
@@ -681,9 +687,13 @@ void sva_lowerert::check_sequence(
     trigger && (size.stars || size.has_empty || size.span > limit ||
                 size.matches * size.span > 65536))
     ctx.gap(at, "empty, unbounded or excessive sequence expansion");
+  return size.span;
 }
 
-void sva_lowerert::expand_sequence(exprt &sequence, SourceLocation at) const
+std::size_t sva_lowerert::expand_sequence(
+  exprt &sequence,
+  SourceLocation at,
+  bool locals) const
 {
   const auto expand = [&](auto &&self, exprt &e) -> void
   {
@@ -694,13 +704,15 @@ void sva_lowerert::expand_sequence(exprt &sequence, SourceLocation at) const
       e = std::move(body);
       return self(self, e);
     }
-    if(e.id() == ID_sva_sequence_match_items || e.id() == ID_sva_local)
+    if(
+      !locals &&
+      (e.id() == ID_sva_sequence_match_items || e.id() == ID_sva_local))
       ctx.gap(at, "sequence expansion with match actions or locals");
     for(auto &op : e.operands())
       self(self, op);
   };
   expand(expand, sequence);
-  check_sequence(sequence, at, true);
+  return check_sequence(sequence, at, true);
 }
 
 // A reset can cancel an unfinished match, but cannot rescue a path that
@@ -754,10 +766,6 @@ exprt sva_lowerert::disabled_property(
   }
   if(paths.is_nil())
     ctx.gap(at, "empty disabled followed-by sequence");
-  if(
-    paths.id() == ID_sva_or &&
-    ctx.compilation.getDefaultDisable(*current.names.scope))
-    ctx.gap(at, "default disable with multiple followed-by endpoints");
   return paths;
 }
 
@@ -775,40 +783,91 @@ exprt sva_lowerert::triggered(const CallExpression &call, AssertionKind kind)
   if(!seq || !seq->type->isSequenceType() || !assertions.samples.shared)
     ctx.gap(at, "sequence trigger without a shared clock");
   auto sequence = named_call(*seq, kind, true);
-  expand_sequence(sequence, at);
-  const auto past = [&](exprt value, size_t ticks)
+  const auto span = expand_sequence(sequence, at, true);
+
+  // Let the word-level matcher handle per-attempt local initialization,
+  // ordered captures and branching. Keep each local-free expression opaque
+  // until its sample frame is known, before any Verilog RTL conversion.
+  const auto sample = [&](auto &&self, exprt &value) -> void
   {
+    if(value.is_nil() || value.is_constant() || value.id() == ID_sva_local)
+      return;
+    if(has_subexpr(value, ID_sva_local))
+    {
+      for(auto &op : value.operands())
+        self(self, op);
+      return;
+    }
+    symbol_exprt slot{"$sample", value.type()};
+    slot.set(ID_value, value);
+    value = std::move(slot);
+  };
+  sequence.visit_post(
+    [&](exprt &e)
+    {
+      // The matcher addresses fixed local slices by bit offset.
+      if(
+        e.id() != ID_sva_local && is_sva_local_target(e) &&
+        is_signed_or_unsigned_bitvector(e.operands().front().type()))
+      {
+        auto select = e.id() == ID_verilog_bit_select
+                        ? verilog_lower_bit_select_lvalue(e)
+                        : verilog_lowering_node(e);
+        select = simplify_expr(std::move(select), namespacet{ctx.symbols});
+        if(
+          (select.id() == ID_extractbit || select.id() == ID_extractbits) &&
+          select.operands()[1].is_constant())
+          e = std::move(select);
+      }
+      else if(e.id() == ID_sva_boolean)
+        sample(sample, to_sva_boolean_expr(e).op());
+      else if(e.id() == ID_verilog_blocking_assign)
+      {
+        auto &assignment = to_binary_expr(e);
+        if(
+          assignment.lhs().id() != ID_sva_local &&
+          assignment.lhs().id() != ID_extractbit &&
+          assignment.lhs().id() != ID_extractbits)
+          ctx.gap(at, "nonconstant local capture in triggered sequence");
+        sample(sample, assignment.rhs());
+      }
+    });
+  const auto past = [&](exprt value, size_t ticks) -> exprt
+  {
+    if(!ticks)
+      return value;
     verilog_function_callt history;
     history.function() = verilog_identifier_exprt{"$past"};
     history.function().remove(ID_type);
-    history.type() = bool_typet{};
+    history.type() = value.type();
     history.arguments() = {
       std::move(value), from_integer(ticks, integer_typet{})};
     history.add_source_location() = location(ctx.sources, at);
     return history;
   };
+  std::map<irep_idt, std::size_t> frames;
+  for(std::size_t i = 0; i < span; ++i)
+    frames.emplace(timeframe_identifier(i, "$sample"), i);
   exprt::operandst alternatives;
-  try
+  for(const auto &match : instantiate_sequence(std::move(sequence), 0, span))
   {
-    for(const auto &match : LTL_sequence_matches(sequence))
-    {
-      auto ticks = match.cond_vector.size();
-      exprt::operandst terms;
-      if(ticks > 1)
-        terms.push_back(past(true_exprt{}, ticks - 1));
-      for(const auto &term : match.cond_vector)
+    if(match.empty_match() || match.is_pending())
+      continue;
+    const auto end = numeric_cast_v<std::size_t>(match.end_time());
+    auto condition = match.condition();
+    condition.visit_post(
+      [&](exprt &e)
       {
-        --ticks;
-        if(term != true)
-          terms.push_back(ticks ? past(term, ticks) : term);
-      }
-      if(!match.empty_match())
-        alternatives.push_back(conjunction(terms));
-    }
-  }
-  catch(const sva_sequence_match_unsupportedt &)
-  {
-    ctx.gap(at, "unsupported triggered sequence");
+        if(e.id() != ID_symbol)
+          return;
+        const auto frame = frames.find(e.get(ID_identifier));
+        if(frame == frames.end() || frame->second > end)
+          ctx.gap(at, "unsupported triggered sequence sample");
+        e = past(
+          static_cast<const exprt &>(e.find(ID_value)), end - frame->second);
+      });
+    alternatives.push_back(
+      and_exprt{past(true_exprt{}, end), std::move(condition)});
   }
   return disjunction(alternatives);
 }
@@ -988,7 +1047,8 @@ exprt sva_lowerert::assertion_expr(
 
 exprt sva_lowerert::property_condition(
   const ConcurrentAssertionStatement &a,
-  bool module_level)
+  bool module_level,
+  bool unlabeled)
 {
   const auto at = a.sourceRange.start();
   const auto *timing = a.propertySpec.as_if<ClockingAssertionExpr>();
@@ -997,6 +1057,10 @@ exprt sva_lowerert::property_condition(
   const auto *fallback =
     ctx.compilation.getDefaultDisable(*current.names.scope);
   const bool inherited = fallback && !disable && !declared_disable(spec);
+  if(
+    a.assertionKind == AssertionKind::CoverProperty && unlabeled &&
+    current.names.top && !current.names.in_checker() && !disable && !inherited)
+    ctx.gap(at, "unlabeled cover property");
   if(inherited)
   {
     auto rejected = assertions.invalid_defaults.find(fallback);
@@ -1042,9 +1106,11 @@ exprt sva_lowerert::property_condition(
                       !disable && !fallback);
   const bool sequence_cover = kind == AssertionKind::CoverSequence;
   const bool cover = sequence_cover || kind == AssertionKind::CoverProperty;
+  const bool disabled_cover = cover && (disable || inherited);
   const bool shared_cover =
-    cover && module_level && clock && !disable && !fallback &&
-    (!current.names.top || current.names.in_checker()) && shared_clock(clock);
+    cover && module_level && clock &&
+    (disabled_cover || !current.names.top || current.names.in_checker()) &&
+    shared_clock(clock);
   if(cover && !flat && !shared_cover)
     ctx.gap(at, "property " + std::string(toString(kind)));
 
@@ -1580,11 +1646,20 @@ exprt sva_lowerert::property_condition(
     });
   for(const auto *call : triggers)
     assertions.samples.triggered.emplace(call, triggered(*call, kind));
-  auto result = dual ? boolean(exprs.expression(simple->expr))
-                     : assertion_expr(body, kind, sequence_cover);
-  if(
-    disable || (inherited && (result.id() == ID_sva_overlapped_followed_by ||
-                              result.id() == ID_sva_nonoverlapped_followed_by)))
+  auto result =
+    dual ? boolean(exprs.expression(simple->expr))
+         : assertion_expr(body, kind, sequence_cover || disabled_cover);
+  if(disabled_cover)
+  {
+    // A cover requires a complete, enabled match. Sequence disable is
+    // normalized to !reset throughout each candidate, including its end.
+    result = sva_sequence_disable_iff_exprt{
+      disable_condition(disable ? disable->condition : *fallback, bound_input),
+      std::move(result)};
+    if(!sequence_cover)
+      result = sva_sequence_property_exprt{std::move(result)};
+  }
+  else if(disable || inherited)
     result = disabled_property(
       disable_condition(disable ? disable->condition : *fallback, bound_input),
       std::move(result),
@@ -1686,12 +1761,9 @@ verilog_statementt sva_lowerert::assertion(
     }
     else
     {
-      if(
-        kind == AssertionKind::CoverProperty && label.empty() &&
-        current.names.top && !current.names.in_checker())
-        ctx.gap(at, "unlabeled cover property");
-      condition = gated ? std::move(*gated)
-                        : property_condition(*concurrent, module_level);
+      condition =
+        gated ? std::move(*gated)
+              : property_condition(*concurrent, module_level, label.empty());
     }
   }
   catch(const lowering_gapt &e)
