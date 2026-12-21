@@ -389,7 +389,7 @@ std::optional<exprt> clock_passt::gated_assertion(
       "clock gate contract requires an unguarded posedge assert");
   if(ctx.compilation.getDefaultDisable(*sva.current.names.scope))
     ctx.gap(a.sourceRange.start(), "default disable on a gated assertion");
-  if(a.ifFalse)
+  if(!sva.reporting_action(a.ifFalse))
   {
     // A pure fatal message reports exactly the failure of this assertion.
     const auto *action = a.ifFalse->as_if<ExpressionStatement>();
