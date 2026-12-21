@@ -61,6 +61,60 @@ bool display_task(std::string_view name)
   return name == "$display" || name == "$write" || name == "$strobe";
 }
 
+static void check_diagnostic_argument(
+  const lowering_contextt &ctx,
+  const Expression &expr,
+  bool write)
+{
+  const auto at = expr.sourceRange.start();
+  if(has_effect(expr, write))
+    ctx.gap(at, "nested effect in diagnostic argument");
+  expr.visit(makeVisitor(
+    [&](auto &visitor, const CallExpression &nested)
+    {
+      const auto name = nested.getSubroutineName();
+      if(
+        !nested.isSystemCall() ||
+        (name != "$signed" && name != "$unsigned" && name != "$bits" &&
+         name != "$clog2" && name != "$sformatf" && name != "$time" &&
+         name != "$realtime" && name != "$stime"))
+        ctx.gap(at, "unsupported call in diagnostic argument");
+      visitor.visitDefault(nested);
+    },
+    [&](auto &, const NewClassExpression &)
+    { ctx.gap(at, "class construction in diagnostic argument"); },
+    [&](auto &, const NewCovergroupExpression &)
+    { ctx.gap(at, "covergroup construction in diagnostic argument"); }));
+}
+
+// Reporting actions do not add a second property. They may be discarded
+// only if the entire block, including every argument, is inert.
+bool sva_lowerert::reporting_action(const Statement *stmt) const
+{
+  if(!stmt || stmt->kind == StatementKind::Empty)
+    return true;
+  if(const auto *block = stmt->as_if<BlockStatement>())
+    return block->blockKind == StatementBlockKind::Sequential &&
+           reporting_action(&block->body);
+  if(const auto *list = stmt->as_if<StatementList>())
+    return std::all_of(
+      list->list.begin(),
+      list->list.end(),
+      [&](const Statement *item) { return reporting_action(item); });
+  const auto *action = stmt->as_if<ExpressionStatement>();
+  const auto *call = action ? action->expr.as_if<CallExpression>() : nullptr;
+  if(!call || !call->isSystemCall())
+    return false;
+  const auto name = call->getSubroutineName();
+  if(
+    name != "$error" && name != "$warning" && name != "$info" &&
+    name != "$display" && name != "$write")
+    return false;
+  for(const auto *arg : call->arguments())
+    check_diagnostic_argument(ctx, *arg, false);
+  return true;
+}
+
 verilog_statementt statement_lowerert::diagnostic(const CallExpression &call)
 {
   const auto task = call.getSubroutineName();
@@ -85,24 +139,7 @@ verilog_statementt statement_lowerert::diagnostic(const CallExpression &call)
       expr.as_if<AssignmentExpression>() || (op && OpInfo::isLValue(op->op));
     if(display_task(task) && write)
       ctx.gap(at, "side effect in display argument");
-    if(has_effect(expr, write))
-      ctx.gap(at, "nested effect in diagnostic argument");
-    expr.visit(makeVisitor(
-      [&](auto &visitor, const CallExpression &nested)
-      {
-        const auto name = nested.getSubroutineName();
-        if(
-          !nested.isSystemCall() ||
-          (name != "$signed" && name != "$unsigned" && name != "$bits" &&
-           name != "$clog2" && name != "$sformatf" && name != "$time" &&
-           name != "$realtime" && name != "$stime"))
-          ctx.gap(at, "unsupported call in diagnostic argument");
-        visitor.visitDefault(nested);
-      },
-      [&](auto &, const NewClassExpression &)
-      { ctx.gap(at, "class construction in diagnostic argument"); },
-      [&](auto &, const NewCovergroupExpression &)
-      { ctx.gap(at, "covergroup construction in diagnostic argument"); }));
+    check_diagnostic_argument(ctx, expr, write);
     if(write)
     {
       if(!block.operands().empty())

@@ -1921,26 +1921,7 @@ verilog_statementt sva_lowerert::assertion(
   auto gated = concurrent && module_level && ctx.design.clocks
                  ? ctx.design.clocks->gated_assertion(*concurrent, *this)
                  : std::nullopt;
-  // Keep the assertion itself. A failure diagnostic with only literal or
-  // signal arguments adds no transition or second check.
-  if(immediate && fail && kind == AssertionKind::Assert)
-    if(const auto *action = fail->as_if<ExpressionStatement>())
-      if(const auto *call = action->expr.as_if<CallExpression>();
-         call && call->isSystemCall() &&
-         (call->getSubroutineName() == "$error" ||
-          call->getSubroutineName() == "$warning") &&
-         std::all_of(
-           call->arguments().begin(),
-           call->arguments().end(),
-           [](const Expression *arg)
-           {
-             const auto &e = arg->unwrapImplicitConversions();
-             return e.kind == ExpressionKind::StringLiteral ||
-                    e.kind == ExpressionKind::IntegerLiteral ||
-                    e.kind == ExpressionKind::NamedValue;
-           }))
-        fail = nullptr;
-  if((pass && pass->kind != StatementKind::Empty) || (fail && !gated))
+  if(!reporting_action(pass) || (!gated && !reporting_action(fail)))
     ctx.gap(at, "assertion action");
   if(site == assertion_sitet::restricted || kind == AssertionKind::Expect)
     ctx.gap(at, "assertion in an unsupported procedural context");

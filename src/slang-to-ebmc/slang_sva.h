@@ -26,6 +26,7 @@ struct sva_lowerert
   const Scope *flat_scope = nullptr;
   const analysis::AnalysisManager *history_drivers = nullptr;
 
+  bool reporting_action(const Statement *) const;
   bool shared_clock(const Symbol *) const;
   void guard_history(const Statement &);
   verilog_statementt

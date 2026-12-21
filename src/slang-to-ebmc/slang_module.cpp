@@ -498,7 +498,7 @@ void loweringt::declare_reset(
     if(
       !lhs || !a->isNonBlocking() || a->timingControl ||
       lhs->symbol.kind != SymbolKind::Variable ||
-      lhs->symbol.getParentScope() !=
+      lhs->symbol.getParentScope()->getContainingInstanceOrChecker() !=
         p.getParentScope()->getContainingInstance() ||
       ctx.reset_targets.contains(&lhs->symbol) ||
       !ctx.identifiers.contains(&lhs->symbol))
