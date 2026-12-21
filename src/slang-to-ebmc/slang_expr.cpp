@@ -1286,10 +1286,13 @@ exprt expr_lowerert::power(const BinaryExpression &b, const typet &target) const
   const auto at = b.sourceRange.start();
   if(!b.type->isIntegral() || has_effect(b, false, &ctx.design))
     ctx.gap(at, "nonintegral or effectful power");
-  ctx.recovery.widen(at, "binary operator Power");
+  if(!ctx.semantics.four_state)
+    ctx.recovery.widen(at, "binary operator Power");
   const auto width = b.type->getBitWidth();
-  const auto t =
+  auto t =
     target.id() == ID_bool ? typet{unsignedbv_typet{1}} : integral_type(target);
+  if(is_four_valued(t))
+    t.id(t.id() == ID_verilog_signedbv ? ID_signedbv : ID_unsignedbv);
   const auto unknown = [&] {
     return constant_exprt{std::string(width, 'x'), make_four_valued(t)};
   };
@@ -1302,9 +1305,39 @@ exprt expr_lowerert::power(const BinaryExpression &b, const typet &target) const
       types.literal(folded.integer(), t, at), target);
   }
 
-  auto base = integral_operand(expression(b.left()));
-  if(is_four_valued(base))
-    ctx.gap(at, "four-state power base");
+  // Test both complete operands before using binary arithmetic. Even
+  // X**0 and 1**Z must produce X (1800-2017 Table 11-4).
+  exprt::operandst unknowns;
+  const auto numeric = [&](const Expression &operand) -> exprt
+  {
+    auto value = integral_operand(expression(operand));
+    if(!is_four_valued(value))
+      return value;
+    if(!ctx.semantics.four_state)
+      ctx.gap(
+        at,
+        &operand == &b.left() ? "four-state power base"
+                              : "four-state power exponent");
+    verilog_function_callt check;
+    check.function() = verilog_identifier_exprt{"$isunknown"};
+    check.function().remove(ID_type);
+    check.type() = bool_typet{};
+    check.arguments().push_back(value);
+    unknowns.push_back(std::move(check));
+    auto type = value.type();
+    type.id(type.id() == ID_verilog_signedbv ? ID_signedbv : ID_unsignedbv);
+    return typecast_exprt{value, type};
+  };
+  const auto finish = [&](exprt value) -> exprt
+  {
+    if(unknowns.empty())
+      return typecast_exprt::conditional_cast(value, target);
+    return if_exprt{
+      disjunction(unknowns),
+      unknown(),
+      typecast_exprt::conditional_cast(value, make_four_valued(t))};
+  };
+  auto base = numeric(b.left());
   base = typecast_exprt::conditional_cast(base, t);
   const auto one = from_integer(1, t);
   const auto zero = from_integer(0, t);
@@ -1322,12 +1355,8 @@ exprt expr_lowerert::power(const BinaryExpression &b, const typet &target) const
     {
       if(n.getActiveBits() > 8)
         ctx.gap(at, "power exponent above 255");
-      return typecast_exprt::conditional_cast(
-        node(
-          ID_power,
-          t,
-          {base, from_integer(*n.as<unsigned>(), natural_typet{})}),
-        target);
+      return finish(node(
+        ID_power, t, {base, from_integer(*n.as<unsigned>(), natural_typet{})}));
     }
     odd = from_integer(n.isOdd() ? 1 : 0, bool_typet{});
   }
@@ -1337,9 +1366,7 @@ exprt expr_lowerert::power(const BinaryExpression &b, const typet &target) const
       b.right().type->getBitWidth() - b.right().type->isSigned();
     if(bits > 8)
       ctx.gap(at, "power exponent wider than eight magnitude bits");
-    auto exponent = integral_operand(expression(b.right()));
-    if(is_four_valued(exponent))
-      ctx.gap(at, "four-state power exponent");
+    auto exponent = numeric(b.right());
     if(exponent.type().id() == ID_bool)
       exponent = typecast_exprt{exponent, unsignedbv_typet{1}};
 
@@ -1352,7 +1379,7 @@ exprt expr_lowerert::power(const BinaryExpression &b, const typet &target) const
         factor = mult_exprt{factor, factor};
     }
     if(!b.right().type->isSigned())
-      return typecast_exprt::conditional_cast(result, target);
+      return finish(result);
     odd = extractbit_exprt{exponent, 0};
     sign = extractbit_exprt{exponent, bits};
   }
@@ -1373,12 +1400,12 @@ exprt expr_lowerert::power(const BinaryExpression &b, const typet &target) const
     equal_exprt{base, zero},
     unknown(),
     typecast_exprt{std::move(reciprocal), four}};
-  if(fixed.isInteger())
-    return negative;
-  return if_exprt{
-    std::move(sign),
-    std::move(negative),
-    typecast_exprt{std::move(result), four}};
+  if(!fixed.isInteger())
+    negative = if_exprt{
+      std::move(sign),
+      std::move(negative),
+      typecast_exprt{std::move(result), four}};
+  return unknowns.empty() ? negative : finish(negative);
 }
 
 exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
@@ -1914,8 +1941,6 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   if(const auto *b = e.as_if<BinaryExpression>())
   {
     using B = BinaryOperator;
-    if(ctx.semantics.four_state && b->op == B::Power)
-      ctx.gap(at, "four-state binary operator " + std::string(toString(b->op)));
     // Fold string comparisons before lowering either operand. Strings have
     // no runtime storage in the transition system.
     if(OpInfo::isComparison(b->op) && b->left().type->isString())
