@@ -573,7 +573,8 @@ void loweringt::declare_latch(const ProceduralBlockSymbol &p)
       ctx.gap(p.location, "always_latch assignment target");
     const auto &q = ctx.symbols.lookup_ref(ctx.identifiers.at(lhs));
     if(
-      !q.is_lvalue || q.type.id() == ID_struct || q.type.id() == ID_union ||
+      !q.is_lvalue ||
+      (q.type.id() == ID_union && !q.type.get_bool(ID_packed)) ||
       latch_storage.contains(lhs))
       ctx.gap(p.location, "aggregate or multiply driven latch");
     auto saved = current.named_symbol(

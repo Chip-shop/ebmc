@@ -318,13 +318,15 @@ exprt expr_lowerert::aggregate_conversion(
     const auto &dest = to_verilog_array_type(target);
     if(
       src.size_int() != dest.size_int() ||
-      !same_layout(src.element_type(), dest.element_type()))
+      (!same_layout(src.element_type(), dest.element_type()) &&
+       dest.element_type().get(ID_C_verilog_type) != ID_verilog_unpacked_array))
       ctx.gap(at, "array element conversion");
     // Unpacked assignment pairs elements from the left of each range.
     exprt::operandst elements;
     const auto size = src.size_int();
     for(mp_integer i = 0; i < size; ++i)
-      elements.push_back(unpacked_element(value, i));
+      elements.push_back(aggregate_conversion(
+        unpacked_element(value, i), dest.element_type(), at));
     return array_exprt{std::move(elements), dest};
   }
   if(value.type().get(ID_C_verilog_type) == ID_verilog_unpacked_array)
