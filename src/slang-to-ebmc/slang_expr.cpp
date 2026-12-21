@@ -1638,7 +1638,25 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       return typecast_exprt::conditional_cast(parts.front(), t);
     return concatenation_exprt{std::move(parts), t};
   }
-  if(const auto *p = pattern(e))
+  // Slang supplies the exact vector width for constant bit patterns
+  // and explicit casts of unbased fills, including inside replications.
+  const auto *p = pattern(e);
+  const auto *cast = e.as_if<ConversionExpression>();
+  if(
+    !as_lvalue && (t.id() == ID_unsignedbv || t.id() == ID_signedbv) &&
+    ((p && !has_effect(e, false)) ||
+     (cast && cast->conversionKind == ConversionKind::Explicit &&
+      cast->operand().unwrapImplicitConversions().kind ==
+        ExpressionKind::UnbasedUnsizedIntegerLiteral)))
+  {
+    EvalContext eval(current.names.scope->asSymbol());
+    const auto value = e.eval(eval);
+    if(
+      value.isInteger() && !value.hasUnknown() &&
+      eval.getAllDiagnostics().empty())
+      return types.literal(value.integer(), t, at);
+  }
+  if(p)
   {
     const bool record = t.id() == ID_struct;
     if(as_lvalue || (!record && t.id() != ID_array))
@@ -1717,7 +1735,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     result.set("#verilog_value", text);
     return result;
   }
-  if(const auto *c = e.as_if<ConversionExpression>())
+  if(const auto *c = cast)
   {
     // Evaluate the complete conversion so slang applies the time scale,
     // rounding and destination width before any floating operand reaches RTL.

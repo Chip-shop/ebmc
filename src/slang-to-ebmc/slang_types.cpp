@@ -167,9 +167,10 @@ typet type_lowerert::type(
     return c.isFourState() ? make_four_valued(word) : word;
   }
   if(
-    unpacked || (packed && (packed->elementType.isPackedArray() ||
-                            packed->elementType.isStruct() ||
-                            packed->elementType.isUnion())))
+    unpacked ||
+    (packed &&
+     (packed->elementType.isPackedArray() || packed->elementType.isStruct() ||
+      packed->elementType.isEnum() || packed->elementType.isUnion())))
   {
     const auto &element =
       unpacked ? unpacked->elementType : packed->elementType;
@@ -595,13 +596,22 @@ std::optional<typet> type_lowerert::declaration_type(
     if(record->signing.kind == parsing::TokenKind::SignedKeyword)
       result.set(ID_signed, true);
     auto &fields = result.add(ID_declaration_list).get_sub();
+    bool resolved = false;
     for(const auto *group : record->members)
     {
       auto raw = declaration_type(group->type);
-      if(!raw || !group->attributes.empty() || group->randomQualifier)
+      if(!group->attributes.empty() || group->randomQualifier)
         ctx.gap(group->sourceRange().start(), "field declaration");
       verilog_declt field;
-      field.type() = std::move(*raw);
+      // A field range can contain e.g. pkg::Width. Keep the complete
+      // elaborated record on the declarator if the written form cannot
+      // represent a bound. Still validate every remaining member.
+      if(raw)
+        field.type() = std::move(*raw);
+      else if(group->type->as_if<syntax::IntegerTypeSyntax>())
+        resolved = true;
+      else
+        ctx.gap(group->sourceRange().start(), "field declaration");
       for(const auto *name : group->declarators)
       {
         if(name->initializer)
@@ -621,6 +631,8 @@ std::optional<typet> type_lowerert::declaration_type(
       }
       fields.push_back(std::move(field));
     }
+    if(resolved)
+      return {};
     return result;
   }
   if(written->kind == syntax::SyntaxKind::IntType)
