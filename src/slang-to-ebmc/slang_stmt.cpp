@@ -12,6 +12,7 @@
 #include "slang_lowering.h"
 
 #include <algorithm>
+#include <bit>
 
 namespace slang_to_ebmc
 {
@@ -1913,6 +1914,153 @@ void statement_lowerert::latch(
     loc});
 }
 
+// Frame zero samples the first posedge. A wait for N edges resumes in
+// frame N-1, and its NBA becomes visible in frame N. Saturate after the
+// last action so a finite initial process never starts a second time.
+void statement_lowerert::timed_initial(
+  const ProceduralBlockSymbol &p,
+  const TimingControl &event)
+{
+  current.posedge(ctx, event);
+  const auto *clock = ctx.design.canonical(process_edge(event));
+  if(
+    !sva.shared_clock(clock) ||
+    !ctx.design.top_inputs.count(ctx.design.input_origins.at(clock)))
+    ctx.gap(p.location, "unverified initial process clock");
+  current.clock = clock;
+  const auto loc = location(ctx.sources, p.location);
+  const auto temp = [&](const typet &type)
+  {
+    auto symbol = current.named_symbol(
+      ctx,
+      "$initial$" + std::to_string(ctx.symbols.symbols.size()),
+      type,
+      p.location);
+    symbol.is_lvalue = true;
+    const auto value = symbol.symbol_expr();
+    ctx.add(std::move(symbol));
+    return value;
+  };
+  const unsignedbv_typet type{std::bit_width(loop_limit)};
+  const auto step = temp(type);
+  verilog_statementt init{ID_block}, actions{ID_block};
+  unsigned tick = 0, last = 0;
+  const auto after = [&](const Expression &count) -> unsigned
+  {
+    const auto n = exprs.integer_constant(count);
+    if(!n || *n < 0 || *n > loop_limit - tick || has_effect(count, false))
+      ctx.gap(
+        count.sourceRange.start(),
+        "initial delay outside constant range 0..4096");
+    return tick + *n;
+  };
+  const auto emit = [&](unsigned first, unsigned end, verilog_statementt action)
+  {
+    if(!first)
+      return init.add_to_operands(std::move(action));
+    last = std::max(last, end);
+    const auto low = from_integer(first - 1, type);
+    exprt guard = equal_exprt{step, low};
+    if(first != end)
+      guard = and_exprt{
+        binary_relation_exprt{step, ID_ge, low},
+        binary_relation_exprt{step, ID_lt, from_integer(end, type)}};
+    actions.add_to_operands(
+      verilog_statementt{ID_if, {guard, std::move(action)}, loc});
+  };
+  const auto lower = [&](auto &&self, const Statement &s) -> void
+  {
+    if(const auto *block = s.as_if<BlockStatement>();
+       block && block->blockKind == StatementBlockKind::Sequential &&
+       !block->blockSymbol)
+      return self(self, block->body);
+    if(const auto *list = s.as_if<StatementList>())
+    {
+      for(const auto *item : list->list)
+        self(self, *item);
+      return;
+    }
+    if(const auto *t = s.as_if<TimedStatement>())
+    {
+      if(const auto *delay = t->timing.as_if<CycleDelayControl>())
+      {
+        // ##0 synchronizes to the current clocking event (the next
+        // event if this initial process has not reached an edge yet).
+        tick = std::max(1u, after(delay->expr));
+        return self(self, t->stmt);
+      }
+    }
+    if(const auto *loop = s.as_if<RepeatLoopStatement>())
+      if(const auto *t = loop->body.as_if<TimedStatement>();
+         t && t->timing.kind == TimingControlKind::SignalEvent)
+      {
+        const auto end = after(loop->count);
+        if(end > tick && t->stmt.kind != StatementKind::Empty)
+          emit(tick + 1, end, statement(t->stmt));
+        tick = end;
+        return;
+      }
+    if(const auto *e = s.as_if<ExpressionStatement>())
+      if(const auto *a = e->expr.as_if<AssignmentExpression>();
+         a && a->timingControl && a->isNonBlocking() &&
+         a->left().as_if<NamedValueExpression>())
+        if(const auto *wait = a->timingControl->as_if<RepeatedEventControl>())
+        {
+          // An intra-assignment NBA samples now and does not suspend
+          // the caller. Only whole variables have a fixed destination.
+          const auto end = after(wait->expr);
+          auto lhs = exprs.expression(a->left(), true);
+          auto rhs = exprs.assignment_rhs(*a, lhs.type());
+          if(end != tick)
+          {
+            auto saved = temp(lhs.type());
+            if(!tick)
+              actions.add_to_operands(verilog_statementt{
+                ID_verilog_non_blocking_assign, {saved, saved}, loc});
+            emit(
+              tick,
+              tick,
+              verilog_statementt{
+                tick ? ID_verilog_non_blocking_assign
+                     : ID_verilog_blocking_assign,
+                {saved, rhs},
+                loc});
+            rhs = saved;
+          }
+          emit(
+            end,
+            end,
+            verilog_statementt{
+              ID_verilog_non_blocking_assign, {lhs, rhs}, loc});
+          return;
+        }
+    if(s.kind != StatementKind::Empty)
+      emit(tick, tick, statement(s));
+  };
+  lower(lower, p.getBody());
+  auto &items = current.items.module_items();
+  if(last)
+  {
+    init.add_to_operands(verilog_statementt{
+      ID_verilog_blocking_assign, {step, from_integer(0, type)}, loc});
+    actions.add_to_operands(verilog_statementt{
+      ID_if,
+      {binary_relation_exprt{step, ID_lt, from_integer(last, type)},
+       verilog_statementt{
+         ID_verilog_non_blocking_assign,
+         {step, plus_exprt{step, from_integer(1, type)}},
+         loc}},
+      loc});
+    auto &ff = items.emplace_back(ID_verilog_always_ff);
+    ff.add_source_location() = loc;
+    ff.add_to_operands(
+      verilog_statementt{ID_event_guard, {event_term(event), actions}, loc});
+  }
+  auto &initial = items.emplace_back(ID_initial);
+  initial.add_source_location() = loc;
+  initial.add_to_operands(std::move(init));
+}
+
 void statement_lowerert::process(const ProceduralBlockSymbol &p)
 {
   auto at = p.location;
@@ -1938,6 +2086,9 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
     ctx.gap(at, "procedure " + std::string(toString(p.procedureKind)));
   procedure.process = &p;
   const ScopeGuard clear_process([&] { procedure.process = nullptr; });
+  if(auto it = ctx.design.timed_initials.find(&p);
+     it != ctx.design.timed_initials.end())
+    return timed_initial(p, *it->second);
   verilog_module_itemt item{
     initial  ? ID_initial
     : ff     ? ID_verilog_always_ff

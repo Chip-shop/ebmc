@@ -26,6 +26,7 @@ struct sva_lowerert
   const Scope *flat_scope = nullptr;
   const analysis::AnalysisManager *history_drivers = nullptr;
 
+  bool shared_clock(const Symbol *) const;
   void guard_history(const Statement &);
   verilog_statementt
   diagnostic_assertion(SourceLocation, std::string name, exprt condition);
@@ -80,7 +81,6 @@ private:
   exprt
   property_condition(const ConcurrentAssertionStatement &, bool module_level);
   const Symbol *assertion_clock(const TimingControl &timing);
-  bool shared_clock(const Symbol *) const;
   bool excludes_first_frame(const Expression &) const;
   std::vector<CaseAssertionExpr::ItemGroup>
   ordered_case(const CaseAssertionExpr &, SourceLocation) const;
