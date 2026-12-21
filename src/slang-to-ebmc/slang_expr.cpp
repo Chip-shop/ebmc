@@ -325,7 +325,13 @@ exprt expr_lowerert::aggregate_conversion(
     if(
       src.size_int() != dest.size_int() ||
       (!same_layout(src.element_type(), dest.element_type()) &&
-       dest.element_type().get(ID_C_verilog_type) != ID_verilog_unpacked_array))
+       dest.element_type().get(ID_C_verilog_type) !=
+         ID_verilog_unpacked_array &&
+       !(dest.element_type().get(ID_C_verilog_type) ==
+           ID_verilog_packed_array &&
+         is_signed_or_unsigned_bitvector(src.element_type()) &&
+         verilog_bits(src.element_type()) ==
+           verilog_bits(dest.element_type()))))
       ctx.gap(at, "array element conversion");
     // Unpacked assignment pairs elements from the left of each range.
     exprt::operandst elements;
@@ -2229,7 +2235,13 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       ctx.gap(at, "unpacked aggregate conditional");
     }
     if(t.get(ID_C_verilog_type) == ID_verilog_unpacked_array)
+    {
+      const auto &test = *c->conditions.front().expr;
+      if(!has_effect(test, false))
+        if(const auto selected = integer_constant(test, true))
+          return assignment_value(*selected ? c->left() : c->right(), t);
       ctx.gap(at, "unpacked aggregate conditional");
+    }
     t = integral_type(t);
     auto &condition = *c->conditions.front().expr;
     // Preserve a selected X/Z arm as part of the driver expression.
@@ -2294,10 +2306,21 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
         if(has_effect(*operand, false))
           ctx.gap(
             operand->sourceRange.start(), "side effect in a zero replication");
-        ctx.recovery.widen(operand->sourceRange.start(), "type void");
+        if(!ctx.semantics.four_state)
+          ctx.recovery.widen(operand->sourceRange.start(), "type void");
         continue;
       }
-      auto part = integral_operand(expression(*operand, as_lvalue));
+      // Concatenation operands are self-determined. Complement a packed
+      // array at its own width, in the same order as the other operands.
+      const auto *unary = operand->as_if<UnaryExpression>();
+      const bool complement =
+        unary && unary->op == UnaryOperator::BitwiseNot &&
+        !ctx.semantics.four_state && unary->operand().type->isPackedArray() &&
+        unary->operand().type->getArrayElementType()->isPackedArray();
+      auto part = integral_operand(
+        expression(complement ? unary->operand() : *operand, as_lvalue));
+      if(complement)
+        part = bitnot_exprt{part};
       if(
         part.id() == ID_verilog_based_unsized_literal ||
         part.id() == ID_verilog_unbased_unsized_literal)

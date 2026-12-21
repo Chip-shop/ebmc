@@ -140,12 +140,14 @@ statement_lowerert::local_variable(const VariableSymbol &var, bool loop)
   ctx.check_attributes(var);
   const auto *init = var.getInitializer();
   // The RTL builder initializes automatic storage on every call (6.21).
-  // In pure package functions this supplies the untouched bits when a
+  // This supplies the untouched bits of an automatic array when a
   // bounded loop constructs a result one field or lane at a time.
   if(
     !loop && procedure.subroutine &&
     !(var.lifetime == VariableLifetime::Automatic &&
       (ctx.semantics.four_state ||
+       (var.getType().isArray() &&
+        ctx.design.pure_functions.contains(procedure.subroutine)) ||
        procedure.subroutine->getParentScope()->asSymbol().kind ==
          SymbolKind::Package)))
   {
