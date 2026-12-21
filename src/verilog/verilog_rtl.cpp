@@ -1019,6 +1019,10 @@ exprt verilog_rtl_buildert::bind_value(exprt value, const irep_idt &identifier)
   if(!tree_size_exceeds(value, auxiliary_wire_threshold))
     return value;
 
+  // A wire would hide the two-state view from later blocking reads.
+  if(skip_typecast(value).find("#zero_x_value").is_not_nil())
+    return value;
+
   // Keep explicit x/z visible until the value is committed, see
   // sample_committed_unknowns, as far as the sampling reaches them. An
   // auxiliary wire hides them from the sampling. Explicit x/z that the
@@ -2303,6 +2307,9 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
 {
   if(expr.id() == ID_symbol)
   {
+    const bool zero = expr.get_bool("#zero_x_read");
+    if(zero)
+      expr.remove("#zero_x_read");
     auto &symbol_expr = to_symbol_expr(expr);
 
     // Elaboration-time constants, e.g. parameters, are substituted.
@@ -2321,6 +2328,17 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
     if(value_it != state.blocking_values.end())
     {
       auto composed = composed_value(value_it->second, symbol_expr);
+      if(zero)
+      {
+        // Only a direct copy or resize preserves the invalid result. Do
+        // not zero unknowns in indices, divisors or other computations.
+        auto *value = &composed;
+        while(value->id() == ID_typecast)
+          value = &to_typecast_expr(*value).op();
+        const auto &converted = value->find("#zero_x_value");
+        if(converted.is_not_nil())
+          *value = exprt{static_cast<const exprt &>(converted)};
+      }
 
       // Preserve the declared type of the symbol, including its
       // attributes (e.g. the range direction), which are stored
@@ -2507,21 +2525,35 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
     expr.remove("#free_x_read");
     const bool zero = expr.get_bool("#zero_x_read");
     expr.remove("#zero_x_read");
-    auto invalid = [&]() -> exprt
+    // Keep the two-state view with the captured value, after substitution.
+    // Both views use the same operands even if the source changes later.
+    const auto invalid = [&]()
     {
-      if(zero)
-        return from_integer(0, expr.type());
       return nondet_symbol_exprt{
         id2string(module) + "::read_x" + std::to_string(read_unknowns++),
         expr.type()};
+    };
+    const auto guarded = [&](const exprt &valid) -> exprt
+    {
+      const auto select = [&](exprt fallback)
+      { return valid.is_false() ? fallback : if_exprt{valid, expr, fallback}; };
+      // A selected element can itself be a packed array or record.
+      const auto &type = expr.type();
+      const auto width = numeric_cast_v<std::size_t>(verilog_bits(type));
+      auto converted = select(typecast_exprt::conditional_cast(
+        from_integer(0, unsignedbv_typet{width}), type));
+      if(zero)
+        return converted;
+      auto result = select(invalid());
+      result.add("#zero_x_value") = std::move(converted);
+      return result;
     };
     if(expr.id() == ID_div || expr.id() == ID_mod)
     {
       const auto &divisor = to_binary_expr(expr).op1();
       if(divisor.is_constant())
-        return divisor == 0 ? invalid() : expr;
-      return if_exprt{
-        equal_exprt{divisor, from_integer(0, divisor.type())}, invalid(), expr};
+        return divisor == 0 ? guarded(false_exprt{}) : expr;
+      return guarded(notequal_exprt{divisor, from_integer(0, divisor.type())});
     }
     if(expr.id() == ID_verilog_bit_select)
     {
@@ -2533,7 +2565,7 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
         array ? array->offset() : to_verilog_vector_type(type).offset();
       const auto size = array ? array->size_int() : verilog_bits(type);
       if(auto valid = index_in_range(select.index(), low, low + size - 1))
-        return if_exprt{*valid, expr, invalid()};
+        return guarded(*valid);
     }
     else
     {
@@ -2544,7 +2576,10 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
       auto mask = expr;
       auto &src = to_verilog_indexed_part_select_plus_or_minus_expr(mask).src();
       src = from_integer(-1, src.type());
-      return bitor_exprt{expr, bitand_exprt{invalid(), bitnot_exprt{mask}}};
+      exprt result =
+        bitor_exprt{expr, bitand_exprt{invalid(), bitnot_exprt{mask}}};
+      result.add("#zero_x_value") = expr;
+      return result;
     }
   }
 
