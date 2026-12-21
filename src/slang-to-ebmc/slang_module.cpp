@@ -1266,7 +1266,9 @@ void loweringt::instance_item(
   {
     for(const auto *group : connection->attributes)
       for(const auto *spec : group->specs)
-        if(!ctx.semantics.multi_clock || spec->name.valueText() != "async")
+        if(
+          spec->name.valueText() != "async" &&
+          !cdc_attribute(spec->name.valueText()))
           ctx.gap(
             connection->sourceRange().start(), "port connection attributes");
     if(connection->kind == syntax::SyntaxKind::WildcardPortConnection)
