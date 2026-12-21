@@ -109,18 +109,29 @@ static const typet &source_type(const typet &type)
 
 static std::string source_digits(const typet &type, const exprt &rhs)
 {
-  if(type.id() == ID_array && rhs.id() == ID_array)
+  if((type.id() == ID_array || type.id() == ID_struct) && rhs.id() == type.id())
   {
     std::string digits;
+    size_t index = 0;
     for(const auto &element : rhs.operands())
     {
-      auto part = source_digits(to_array_type(type).element_type(), element);
+      const auto &component =
+        type.id() == ID_array
+          ? to_array_type(type).element_type()
+          : to_struct_type(type).components().at(index++).type();
+      auto part = source_digits(component, element);
       if(part == "?")
         return part;
       digits += part;
     }
     return digits;
   }
+  if(type.id() == ID_bool && rhs.is_constant())
+    return rhs.is_true() ? "1" : "0";
+  if(
+    (type.id() == ID_unsignedbv || type.id() == ID_signedbv) &&
+    rhs.is_constant())
+    return bvrep2binary(to_constant_expr(rhs));
   if(is_four_valued(type))
   {
     if(
@@ -517,7 +528,7 @@ static mp_integer vcd_width(
     for(const auto & it : components)
     {
       const typet &subtype=it.type();
-      mp_integer sub_size = *pointer_offset_size(subtype, ns);
+      mp_integer sub_size = vcd_width(subtype, ns);
       if(sub_size==-1) return -1;
       result+=sub_size;
     }

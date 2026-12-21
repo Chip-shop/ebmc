@@ -1090,11 +1090,12 @@ static exprt four_state_select(const exprt &expr)
       delta -= count - 1;
     if(number.type().id() == ID_integer)
     {
-      // Slang has already checked static coordinates.
+      // Check before narrowing, including constant unpacked indices.
       const auto i =
         numeric_cast_v<mp_integer>(to_constant_expr(number)) + delta;
       positions.emplace_back(
-        true_exprt{}, from_integer(reverse ? high - i : i - low, address_type));
+        make_boolean_expr(i >= low && i <= high),
+        from_integer(reverse ? high - i : i - low, address_type));
       continue;
     }
     exprt i = start;
@@ -1307,7 +1308,9 @@ exprt verilog_four_state_lowering(exprt expr)
       if(op.is_boolean())
         op = typecast_exprt{std::move(op), unsignedbv_typet{1}};
 
-  if(id == ID_array_of || id == ID_with || id == ID_index || id == ID_if)
+  if(
+    id == ID_array_of || id == ID_with || id == ID_index || id == ID_if ||
+    id == ID_struct || id == ID_member)
   {
     expr.type() = verilog_lowering(expr.type());
     return expr;

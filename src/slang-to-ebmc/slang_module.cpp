@@ -106,7 +106,9 @@ void lowering_contextt::check_attributes(const Symbol &s) const
   for(const auto *attribute : compilation.getAttributes(s))
     if(native_active(attribute->name))
       gap(s.location, "attributes on " + std::string(s.name));
-    else if(!semantics.multi_clock || !cdc_attribute(attribute->name))
+    else if(
+      (!semantics.multi_clock && !semantics.four_state) ||
+      !cdc_attribute(attribute->name))
       recovery.widen(
         attribute->location, "attribute " + std::string(attribute->name));
 }
@@ -121,7 +123,9 @@ void loweringt::mark_any(
   for(const auto *attribute : ctx.compilation.getAttributes(s))
     if(native_active(attribute->name))
       attributes.push_back(attribute);
-    else if(!ctx.semantics.multi_clock || !cdc_attribute(attribute->name))
+    else if(
+      (!ctx.semantics.multi_clock && !ctx.semantics.four_state) ||
+      !cdc_attribute(attribute->name))
       ctx.recovery.widen(
         attribute->location, "attribute " + std::string(attribute->name));
   if(attributes.empty())
@@ -1271,7 +1275,9 @@ void loweringt::instance_item(
           !cdc_attribute(spec->name.valueText()))
           ctx.gap(
             connection->sourceRange().start(), "port connection attributes");
-    if(connection->kind == syntax::SyntaxKind::WildcardPortConnection)
+    if(
+      !ctx.semantics.four_state &&
+      connection->kind == syntax::SyntaxKind::WildcardPortConnection)
       ctx.recovery.widen(child.location, "wildcard port connection");
     named |= connection->kind == syntax::SyntaxKind::NamedPortConnection ||
              connection->kind == syntax::SyntaxKind::WildcardPortConnection;
@@ -1479,7 +1485,7 @@ void loweringt::declare_type_parameter(
 {
   if(ctx.identifiers.count(&parameter))
     return;
-  if(!ctx.semantics.multi_clock)
+  if(!ctx.semantics.multi_clock && !ctx.semantics.four_state)
     ctx.recovery.widen(parameter.location, "type parameter");
   const auto &target = parameter.targetType;
   if(const auto *enumeration = target.getType().as_if<EnumType>())
@@ -1525,7 +1531,8 @@ void loweringt::declare_typedef(const TypeAliasType &alias)
     alias.getFirstForwardDecl() ||
     (written && written->kind == syntax::SyntaxKind::TypeReference) ||
     (!alias.isStruct() && !alias.isUnion() && !alias.isEnum() &&
-     !(ctx.semantics.multi_clock &&
+     !(ctx.semantics.four_state && target.isUnpackedArray()) &&
+     !((ctx.semantics.multi_clock || ctx.semantics.four_state) &&
        (ctx.design.type_parameters.count(&alias) || target.isIntegral()))))
     ctx.recovery.widen(alias.location, "typedef");
   auto symbol = current.named_symbol(
@@ -1602,7 +1609,8 @@ void loweringt::declare_unit_types(
           member->getType().getCanonicalType().as<EnumType>(), builder);
     for(const auto &alias : unit->membersOfType<TypeAliasType>())
     {
-      ctx.recovery.widen(alias.location, "compilation-unit typedef");
+      if(!ctx.semantics.four_state)
+        ctx.recovery.widen(alias.location, "compilation-unit typedef");
       ctx.check_attributes(alias);
       auto symbol = current.named_symbol(
         ctx,
@@ -1855,7 +1863,7 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     case SymbolKind::ExplicitImport:
     case SymbolKind::WildcardImport:
       // Imports only affect lookup. All uses have been bound by Slang.
-      if(!ctx.semantics.multi_clock)
+      if(!ctx.semantics.multi_clock && !ctx.semantics.four_state)
         ctx.recovery.widen(s.location, "package import");
       break;
     case SymbolKind::Property:
@@ -2026,10 +2034,11 @@ symbol_tablet loweringt::run(
   else if(cmd.isset("clock-aliases") || cmd.isset("clock-gate-contract"))
     builder.clocks = &clocks.emplace(lowering.ctx, analysis, top, cmd, result);
   builder.diagnostics = diagnostic_taskst::parse(cmd);
-  // Multi-clock lowering cannot omit qualifier checks, even with a default
+  // Exact modes cannot omit qualifier checks, even with a default
   // arm: uniqueness still requires checking for overlapping matches.
-  builder.check_qualifiers =
-    cmd.isset("slang-check-qualifiers") || result.semantics.multi_clock;
+  builder.check_qualifiers = cmd.isset("slang-check-qualifiers") ||
+                             result.semantics.multi_clock ||
+                             result.semantics.four_state;
   // No lost native verdict: an unsupported property still sends the
   // injected design to native as a whole, as the AssertionNoClock fallback.
   if(inject)
