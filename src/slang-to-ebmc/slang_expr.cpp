@@ -1693,6 +1693,10 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       std::reverse(entries.begin(), entries.end());
     return node(record ? ID_struct : ID_array, t, std::move(entries));
   }
+  // In an integral context Slang packs the literal's bytes (11.10).
+  // Runtime string variables still have no storage in the transition system.
+  if(const auto *str = e.as_if<StringLiteral>(); str && e.type->isIntegral())
+    return constant(str->getIntValue(), t, at);
   if(
     e.kind == ExpressionKind::IntegerLiteral ||
     e.kind == ExpressionKind::UnbasedUnsizedIntegerLiteral)
@@ -1875,6 +1879,13 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   }
   if(const auto *inside = e.as_if<InsideExpression>())
   {
+    if(inside->left().type->isString())
+    {
+      if(!has_effect(e, false))
+        if(auto match = integer_constant(e))
+          return from_integer(*match, t);
+      ctx.gap(at, "nonconstant string membership");
+    }
     if(!ctx.semantics.four_state)
       ctx.recovery.widen(at, "expression Inside");
     auto match = membership(inside->left(), inside->rangeList());
