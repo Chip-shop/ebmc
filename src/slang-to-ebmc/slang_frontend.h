@@ -13,6 +13,7 @@ inline bool slang_requires_lowering(const cmdlinet &cmd)
 {
   return cmd.isset("clock-aliases") || cmd.isset("clock-gate-contract") ||
          cmd.isset("clock-gate-start-reset") ||
+         cmd.isset("slang-check-qualifiers") ||
          cmd.isset("assert-diagnostic-tasks") ||
          cmd.isset("ignore-diagnostic-tasks");
 }

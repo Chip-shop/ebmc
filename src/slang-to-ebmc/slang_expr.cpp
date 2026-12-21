@@ -534,8 +534,10 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   const auto present = [&](size_t i)
   { return i < args.size() && args[i]->kind != ExpressionKind::EmptyArgument; };
   const bool gated = present(2);
-  if(gated && !explicit_clock)
-    ctx.gap(at, "sampled gate or clock argument");
+  // With no explicit event the gate advances on the verified assertion
+  // clock. Procedural history alone cannot establish this event.
+  if(gated && !samples.active)
+    ctx.gap(at, "sample gate outside a clocked assertion");
 
   const auto depth =
     present(1) ? integer_constant(*args[1]) : std::optional<int64_t>{1};
@@ -583,7 +585,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
         nondet_symbol_exprt{id2string(symbol.name) + "::cold", symbol.type};
   }
   if(
-    explicit_clock && ref && input.type->isFourState() &&
+    (explicit_clock || gated) && ref && input.type->isFourState() &&
     ctx.design.top_inputs.contains(&ref->symbol))
   {
     // A binary input differs from its pre-simulation X on the first tick.

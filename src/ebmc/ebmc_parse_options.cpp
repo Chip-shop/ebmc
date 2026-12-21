@@ -675,6 +675,7 @@ void ebmc_parse_optionst::help()
     " {y--clock-gate-start-reset}\t require initial reset under the gate contract\n"
     " {y--assert-diagnostic-tasks} {ulist}\t assert selected procedural tasks (warning,error)\n"
     " {y--ignore-diagnostic-tasks}\t discard $info and unselected $warning messages, retaining argument effects\n"
+    " {y--slang-check-qualifiers}\t slang: assert unique, unique0 and priority checks on if and case statements\n"
     " {y--slang-default-clock} {uname}\t slang: clock unclocked properties of a single-module design by posedge of its 1-bit input name\n"
 #endif
     " {y--reset} {uexpr}             \t set up module reset\n"
