@@ -387,8 +387,7 @@ verilog_statementt statement_lowerert::for_loop(const ForLoopStatement &loop)
   const auto at = loop.sourceRange.start();
   const auto id = ctx.design.block_ids.find(loop.syntax);
   if(
-    id == ctx.design.block_ids.end() || !loop.stopExpr ||
-    loop.steps.size() != 1 ||
+    id == ctx.design.block_ids.end() || !loop.stopExpr || loop.steps.empty() ||
     (loop.loopVars.empty() && loop.initializers.empty()))
     ctx.gap(at, "for loop header");
   verilog_fort result;
@@ -406,7 +405,15 @@ verilog_statementt statement_lowerert::for_loop(const ForLoopStatement &loop)
   // There may be zero iterations. The step cannot define a local on
   // entry to the first iteration either.
   const auto entry = procedure.unwritten_locals;
-  result.inc_statement() = assignment(*loop.steps.front());
+  if(loop.steps.size() == 1)
+    result.inc_statement() = assignment(*loop.steps.front());
+  else
+  {
+    // Execute comma-separated steps in order, including on continue.
+    result.inc_statement().id(ID_block);
+    for(const auto *step : loop.steps)
+      result.inc_statement().add_to_operands(assignment(*step));
+  }
   procedure.unwritten_locals = entry;
   result.body() = loop_body(loop.body);
   if(procedure.subroutine && !entry.empty())

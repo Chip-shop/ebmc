@@ -576,10 +576,19 @@ bool safe_disable(const AssertionExpr &a, bool abort = false)
     (b->op == B::OverlappedFollowedBy || b->op == B::NonOverlappedFollowedBy))
     return followed_by_sequence(b->left) &&
            (fixed_completion(b->right) || delayed_state(b->right));
-  return b &&
-         (b->op == B::OverlappedImplication ||
-          b->op == B::NonOverlappedImplication) &&
-         (is_state(b->right) || delayed_state(b->right));
+  if(
+    !b ||
+    (b->op != B::OverlappedImplication && b->op != B::NonOverlappedImplication))
+    return false;
+  // A same-tick implication in the consequent adds no new endpoint.
+  const auto *rhs = &b->right;
+  while(auto *inner = rhs->as_if<BinaryAssertionExpr>())
+  {
+    if(inner->op != B::OverlappedImplication || !is_state(inner->left))
+      return false;
+    rhs = &inner->right;
+  }
+  return is_state(*rhs) || (rhs == &b->right && delayed_state(*rhs));
 }
 
 bool is_property(const AssertionExpr &a)
