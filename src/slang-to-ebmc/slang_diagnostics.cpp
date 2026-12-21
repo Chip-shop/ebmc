@@ -88,19 +88,21 @@ static void check_diagnostic_argument(
 }
 
 // Reporting actions do not add a second property. They may be discarded
-// only if the entire block, including every argument, is inert.
-bool sva_lowerert::reporting_action(const Statement *stmt) const
+// only if the entire block, including every argument, is inert. On an
+// assertion failure the property itself records the failure. Simulation
+// termination is never accepted as a pass action or a proof assumption.
+bool sva_lowerert::reporting_action(const Statement *stmt, bool fatal) const
 {
   if(!stmt || stmt->kind == StatementKind::Empty)
     return true;
   if(const auto *block = stmt->as_if<BlockStatement>())
     return block->blockKind == StatementBlockKind::Sequential &&
-           reporting_action(&block->body);
+           reporting_action(&block->body, fatal);
   if(const auto *list = stmt->as_if<StatementList>())
     return std::all_of(
       list->list.begin(),
       list->list.end(),
-      [&](const Statement *item) { return reporting_action(item); });
+      [&](const Statement *item) { return reporting_action(item, fatal); });
   const auto *action = stmt->as_if<ExpressionStatement>();
   const auto *call = action ? action->expr.as_if<CallExpression>() : nullptr;
   if(!call || !call->isSystemCall())
@@ -108,7 +110,9 @@ bool sva_lowerert::reporting_action(const Statement *stmt) const
   const auto name = call->getSubroutineName();
   if(
     name != "$error" && name != "$warning" && name != "$info" &&
-    name != "$display" && name != "$write")
+    name != "$display" && name != "$write" &&
+    !(fatal &&
+      (name == "$fatal" || (name == "$stop" && call->arguments().empty()))))
     return false;
   for(const auto *arg : call->arguments())
     check_diagnostic_argument(ctx, *arg, false);
