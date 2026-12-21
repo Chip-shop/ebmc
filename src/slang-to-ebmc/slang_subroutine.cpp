@@ -163,7 +163,9 @@ static bool automatic_storage(const CallExpression &call)
   return safe;
 }
 
-void design_indext::index_live_calls(const InstanceSymbol &top)
+void design_indext::index_live_calls(
+  const InstanceSymbol &top,
+  const lowering_contextt &ctx)
 {
   top.visit(makeVisitor(
     [](auto &v, const GenerateBlockSymbol &block)
@@ -175,6 +177,15 @@ void design_indext::index_live_calls(const InstanceSymbol &top)
     // call sites, so an unused module wrapper cannot pull in a package.
     [](auto &, const ParameterSymbol &) {},
     [](auto &, const SubroutineSymbol &) {},
+    [&](auto &, const NamedValueExpression &ref)
+    {
+      const auto &s = ref.symbol;
+      if(
+        (s.kind == SymbolKind::Variable || s.kind == SymbolKind::Net) &&
+        s.getParentScope()->asSymbol().kind == SymbolKind::Package)
+        ctx.gap(
+          ref.sourceRange.start(), "package variable " + std::string(s.name));
+    },
     [&](auto &v, const CallExpression &call)
     {
       if(!call.isSystemCall() && !call.thisClass())
@@ -240,7 +251,15 @@ bool design_indext::index_calls(const SubroutineSymbol &sub)
     locals.insert(arg);
   EvalContext eval(sub);
   const auto local = [&](const Expression &lhs)
-  { return locals.contains(ValuePath(lhs, eval).rootSymbol()); };
+  {
+    const auto owned = [&](const Expression &part)
+    { return locals.contains(ValuePath(part, eval).rootSymbol()); };
+    if(const auto *concat = lhs.as_if<ConcatenationExpression>())
+      return std::ranges::all_of(
+        concat->operands(),
+        [&](const Expression *part) { return owned(*part); });
+    return owned(lhs);
+  };
   sub.getBody().visit(makeVisitor(
     [&](auto &visitor, const CallExpression &call)
     {
