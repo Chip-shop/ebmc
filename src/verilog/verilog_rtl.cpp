@@ -5615,7 +5615,39 @@ void verilog_rtl_buildert::check_feedback_and_lower_events()
     {
       auto symbol = ns.lookup(id).symbol_expr();
       if(next == whole_slice(symbol).width())
+      {
+        // Composing an acyclic tree of bit drivers can introduce a
+        // spurious word-level self edge. Resolve exact sibling reads
+        // before checking inter-word feedback and building sample views.
+        // mark_self_dependent_wires already excluded intra-word cycles.
+        std::set<verilog_rtl_slicet> expanded;
+        auto expand = [&](auto &&self, auto part) -> void
+        {
+          if(!expanded.insert(part->first).second)
+            return;
+          part->second.visit_post(
+            [&](exprt &e)
+            {
+              if(
+                e.id() != ID_verilog_bit_select ||
+                to_verilog_bit_select_expr(e).src() != symbol)
+                return;
+              const auto read = decompose(
+                e, [this](const exprt &i) { return constant_index(i); });
+              if(!read)
+                return;
+              const auto driver = parts.find(read->slice);
+              if(driver != parts.end())
+              {
+                self(self, driver);
+                e = typecast_exprt::conditional_cast(driver->second, e.type());
+              }
+            });
+        };
+        for(auto part = parts.begin(); part != parts.end(); ++part)
+          expand(expand, part);
         drive(id, composed_value(parts, symbol));
+      }
     }
   }
 
@@ -5624,6 +5656,33 @@ void verilog_rtl_buildert::check_feedback_and_lower_events()
     inputs.erase(id);
     drive(id, typecast_exprt{value, ns.lookup(id).type});
   }
+
+  // A field read depends on that field alone. Project direct reads of
+  // unique record constructors before the word-level cycle check. The
+  // same reduced drivers must also be used by the event sampler below.
+  if(semantics.multi_clock && !semantics.four_state)
+    for(auto &[name, value] : drivers)
+      value.visit_post(
+        [&](exprt &e)
+        {
+          if(e.id() != ID_member)
+            return;
+          const auto &m = to_member_expr(e);
+          const auto &record = m.struct_op();
+          if(record.id() != ID_symbol)
+            return;
+          const auto &id = to_symbol_expr(record).identifier();
+          const auto it = drivers.find(id);
+          if(
+            id != name && it != drivers.end() && it->second.id() == ID_struct &&
+            it->second.type() == record.type() && !inputs.count(id) &&
+            !rtl.resolved_nets.count(id) && !rtl.binary_conflicts.count(id))
+          {
+            auto index = to_struct_type(record.type())
+                           .component_number(m.get_component_name());
+            e = it->second.operands().at(index);
+          }
+        });
 
   // mark_self_dependent_wires handles intra-word cycles. Also reject
   // feedback through another wire or through hierarchy bindings.
