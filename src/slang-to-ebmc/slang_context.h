@@ -130,7 +130,7 @@ void check_assertion_bindings(
   assertion_checkt mode,
   messaget &message);
 exprt node(irep_idt id, typet type, exprt::operandst operands);
-exprt boolean(exprt value);
+exprt boolean(exprt value, bool four_state = false);
 
 inline bool aggregate(const typet &type)
 {
@@ -150,6 +150,7 @@ bool has_effect(
 struct recovery_statet
 {
   const bool strict;
+  bool four_state = false;
   std::vector<lowering_gapt> property_gaps{};
   // Report each construct once per source site, even across instances.
   // Retry still depends on the first widening in traversal order.

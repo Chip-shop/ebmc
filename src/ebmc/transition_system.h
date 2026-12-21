@@ -13,6 +13,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <util/std_expr.h>
 #include <util/symbol_table.h>
 
+#include <map>
 #include <optional>
 #include <set>
 #include <vector>
@@ -28,6 +29,9 @@ public:
   symbol_tablet symbol_table;
   const symbolt *main_symbol;
   transt trans_expr; // transition system expression
+
+  /// Present only for persistent four-state storage, keyed by elaborated ID.
+  std::optional<std::map<irep_idt, typet>> verilog_source_types;
 
   /// Native Verilog only: the input ports of module instances that a port
   /// connection binds. Empty for other inputs.

@@ -134,6 +134,10 @@ static void expand_command_file(
     token = expand_environment_variables(token);
 
     if(
+      (token == "--four-state" || token == "-four-state") &&
+      cmdline.isset("four-state"))
+      throw ebmc_errort{}.with_exit_code(2) << "duplicate --four-state";
+    if(
       (token == "--slang-multi-clock" || token == "-slang-multi-clock") &&
       cmdline.isset("slang-multi-clock"))
       throw ebmc_errort{}.with_exit_code(2) << "duplicate --slang-multi-clock";

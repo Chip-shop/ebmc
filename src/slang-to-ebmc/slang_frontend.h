@@ -11,8 +11,8 @@
 // A native retry cannot enforce these explicit lowering policies.
 inline bool slang_requires_lowering(const cmdlinet &cmd)
 {
-  return cmd.isset("slang-multi-clock") || cmd.isset("clock-aliases") ||
-         cmd.isset("clock-gate-contract") ||
+  return cmd.isset("four-state") || cmd.isset("slang-multi-clock") ||
+         cmd.isset("clock-aliases") || cmd.isset("clock-gate-contract") ||
          cmd.isset("clock-gate-start-reset") ||
          cmd.isset("slang-check-qualifiers") ||
          cmd.isset("assert-diagnostic-tasks") ||

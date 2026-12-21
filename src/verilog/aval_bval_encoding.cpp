@@ -228,6 +228,20 @@ combine_aval_bval(const exprt &aval, const exprt &bval, const typet &dest)
   return concatenation_exprt{{bval, aval}, dest};
 }
 
+exprt aval_bval_slice(
+  const exprt &src,
+  const mp_integer &offset,
+  const typet &dest)
+{
+  const auto packed = lower_to_aval_bval(dest);
+  const bv_typet plane{aval_bval_width(packed)};
+  const auto index = from_integer(offset, integer_typet{});
+  return combine_aval_bval(
+    extractbits_exprt{aval(src), index, plane},
+    extractbits_exprt{bval(src), index, plane},
+    packed);
+}
+
 exprt aval_bval_conversion(const exprt &src, const typet &dest)
 {
   PRECONDITION(is_aval_bval(dest));

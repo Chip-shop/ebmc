@@ -91,9 +91,11 @@ void show_waveform(const trans_tracet &trace, const namespacet &ns)
       if(lhs.id() == ID_symbol)
       {
         auto identifier = to_symbol_expr(lhs).identifier();
-        if(assignment.rhs.is_not_nil())
+        if(
+          assignment.rhs.is_not_nil() ||
+          !lhs.type().get(ID_C_verilog_aval_bval).empty())
         {
-          auto as_string = from_expr(ns, identifier, assignment.rhs);
+          auto as_string = assignment.value_string(ns);
           value_map[std::make_pair(identifier, timeframe)] = as_string;
           auto &width = column_width[timeframe];
           width = std::max(width, as_string.size());

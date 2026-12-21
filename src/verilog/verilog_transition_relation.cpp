@@ -56,8 +56,10 @@ public:
     const irep_idt &_module,
     bool _ignore_initial,
     bool _initial_zero,
-    message_handlert &_message_handler)
+    message_handlert &_message_handler,
+    verilog_semanticst _semantics = {})
     : verilog_typecheck_baset(_standard, _ns, _message_handler),
+      semantics(_semantics),
       module(_module),
       symbol_table(_symbol_table),
       ignore_initial(_ignore_initial),
@@ -75,14 +77,14 @@ public:
     bool undriven_const,
     const verilog_undriven_reportert &,
     std::set<irep_idt> *bound_input_ports,
-    const verilog_undriven_overridest &,
-    verilog_semanticst);
+    const verilog_undriven_overridest &);
 
   /// Set the values of the given property symbols as convert() does.
   /// Returns false when the conditions need nondeterministic choices.
   bool convert_appended_properties(const std::vector<verilog_rtl_propertyt> &);
 
 protected:
+  const verilog_semanticst semantics;
   const irep_idt module;
   symbol_table_baset &symbol_table;
   bool ignore_initial, initial_zero;
@@ -135,7 +137,7 @@ protected:
     const std::function<exprt(const verilog_rtl_slicet &)> &default_value);
 
   /// the value of the sub-slice of a slice value
-  static exprt extract_range(
+  exprt extract_range(
     const exprt &value,
     const verilog_rtl_slicet &from,
     const verilog_rtl_slicet &sub);
@@ -244,6 +246,11 @@ exprt verilog_transition_relationt::extract_range(
 
   if(sub == from)
     return value;
+  if(semantics.four_state && ::is_four_valued(value))
+    return extractbits_exprt{
+      value,
+      from_integer(sub.lower - from.lower, integer_typet{}),
+      verilog_unsignedbv_typet{numeric_cast_v<std::size_t>(sub.width())}};
 
   // A packed struct/union/array does not have a bit-vector type; its
   // bit-level layout (1800-2017 7.2.1) is only realized by to_bitvector.
@@ -335,6 +342,9 @@ exprt verilog_transition_relationt::compose_values(
 
   // concatenations take the most significant operand first
   std::reverse(fragments.begin(), fragments.end());
+
+  if(semantics.four_state && ::is_four_valued(symbol))
+    return concatenation_exprt{std::move(fragments), symbol.type()};
 
   // The fragments may have aggregate types, e.g., the elements of an
   // unpacked array of packed structs. The concatenation requires their
@@ -619,6 +629,8 @@ exprt verilog_transition_relationt::lower(exprt expr)
 {
   // First lower any Verilog-specific expressions, then rewrite
   // the remaining system function calls, e.g. $past.
+  if(semantics.four_state)
+    return lower_system_functions(verilog_four_state_lowering(std::move(expr)));
   return lower_system_functions(verilog_lowering(std::move(expr)));
 }
 
@@ -1032,6 +1044,17 @@ void verilog_transition_relationt::convert_definitions(
       }
     }
 
+    if(semantics.four_state && !state_holding)
+    {
+      mp_integer driven = 0;
+      for(const auto &entry : slice_map)
+        driven += entry.first.width();
+      if(
+        driven != verilog_bits(symbol.type) ||
+        rtl.initial_values.count(identifier))
+        throw errort{}.with_location(symbol.location)
+          << "partial or initialized combinational driver with --four-state";
+    }
     if(!state_holding && symbol.is_lvalue)
     {
       // only assigned combinationally -- make it a wire
@@ -1055,7 +1078,7 @@ void verilog_transition_relationt::convert_definitions(
       auto value = compose(
         slice_map,
         symbol_expr_raw,
-        [&symbol_expr_raw, &whole](const verilog_rtl_slicet &fragment)
+        [this, &symbol_expr_raw, &whole](const verilog_rtl_slicet &fragment)
         { return extract_range(symbol_expr_raw, whole, fragment); });
 
       auto lowered_value =
@@ -1088,6 +1111,9 @@ void verilog_transition_relationt::convert_definitions(
 
         if(!cyclic_slices.empty())
         {
+          if(semantics.four_state)
+            throw errort{}.with_location(symbol.location)
+              << "cyclic wire with --four-state";
           // the wire, with the bits of the cyclic slices replaced
           // by non-determinism
           std::map<verilog_rtl_slicet, exprt> cyclic_values;
@@ -1099,7 +1125,7 @@ void verilog_transition_relationt::convert_definitions(
           auto replacement = compose_values(
             cyclic_values,
             symbol_expr_raw,
-            [&symbol_expr_raw, &whole](const verilog_rtl_slicet &fragment)
+            [this, &symbol_expr_raw, &whole](const verilog_rtl_slicet &fragment)
             { return extract_range(symbol_expr_raw, whole, fragment); });
 
           // Auxiliary wires stand for their definitions; the reads in
@@ -1119,7 +1145,7 @@ void verilog_transition_relationt::convert_definitions(
       auto value = compose_values(
         slice_values,
         symbol_expr_raw,
-        [&fallback, &whole](const verilog_rtl_slicet &fragment)
+        [this, &fallback, &whole](const verilog_rtl_slicet &fragment)
         { return extract_range(fallback, whole, fragment); });
 
       auto lowered_value =
@@ -1315,6 +1341,33 @@ void verilog_transition_relationt::convert_initial_values(
       equal_exprt{symbol_expr(symbol, true), symbol_expr(symbol, false)});
   }
 
+  if(semantics.four_state)
+  {
+    for(const auto &id : rtl.variables)
+    {
+      const auto &symbol = ns.lookup(id);
+      if(!symbol.is_state_var)
+        continue;
+      auto image = verilog_default_initializer(symbol.type, true);
+      if(!image)
+        throw errort{}.with_location(symbol.location)
+          << "no four-state default for " << symbol.display_name();
+      const auto assigned = rtl.initial_values.find(id);
+      if(assigned != rtl.initial_values.end())
+      {
+        const auto whole = whole_slice(symbol.type);
+        *image = compose_values(
+          assigned->second,
+          symbol.symbol_expr(),
+          [&](const verilog_rtl_slicet &slice)
+          { return extract_range(*image, whole, slice); });
+      }
+      trans.init().add_to_operands(
+        equal_exprt{symbol_expr(symbol, false), lower(std::move(*image))});
+    }
+    return;
+  }
+
   if(ignore_initial)
     return;
 
@@ -1348,7 +1401,7 @@ void verilog_transition_relationt::convert_initial_values(
     auto value = compose_values(
       initial_entry.second,
       symbol_expr_raw,
-      [&nondet, &whole](const verilog_rtl_slicet &fragment)
+      [this, &nondet, &whole](const verilog_rtl_slicet &fragment)
       { return extract_range(nondet, whole, fragment); });
 
     auto lowered_value =
@@ -1554,8 +1607,7 @@ transt verilog_transition_relationt::convert(
   bool undriven_const,
   const verilog_undriven_reportert &report_undriven,
   std::set<irep_idt> *bound_input_ports,
-  const verilog_undriven_overridest &overrides,
-  verilog_semanticst semantics)
+  const verilog_undriven_overridest &overrides)
 {
   symbolt &module_symbol = symbol_table.get_writeable_ref(module);
 
@@ -1623,7 +1675,8 @@ transt verilog_transition_relationt::convert(
     module,
     trans,
     [this](exprt e) { return lower(std::move(e)); });
-  split_mixed_arrays(rtl);
+  if(!semantics.four_state)
+    split_mixed_arrays(rtl);
   convert_definitions(rtl, trans);
   convert_initial_values(rtl, trans);
   convert_constraints(rtl, trans);
@@ -1685,12 +1738,13 @@ transt verilog_transition_relation(
     module_identifier,
     ignore_initial,
     initial_zero,
-    message_handler);
+    message_handler,
+    semantics);
 
   try
   {
     return converter.convert(
-      undriven_const, report_undriven, bound_input_ports, overrides, semantics);
+      undriven_const, report_undriven, bound_input_ports, overrides);
   }
   catch(verilog_transition_relationt::errort error)
   {

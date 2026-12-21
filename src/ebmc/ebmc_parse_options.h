@@ -18,9 +18,9 @@ Author: Daniel Kroening, kroening@kroening.com
 #  define EBMC_FRONTEND_OPTION                                                 \
     "(frontend):(slang-default-clock):(clock-aliases)(slang-check-qualifiers)" \
     "(slang-multi-clock)(clock-gate-contract):(clock-gate-start-reset)"        \
-    "(assert-diagnostic-tasks):(ignore-diagnostic-tasks)"
+    "(assert-diagnostic-tasks):(ignore-diagnostic-tasks)(four-state)"
 #else
-#  define EBMC_FRONTEND_OPTION "(slang-multi-clock)"
+#  define EBMC_FRONTEND_OPTION "(slang-multi-clock)(four-state)"
 #endif
 
 #define EBMC_OPTIONS                                                           \

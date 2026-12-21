@@ -405,6 +405,9 @@ try
     auto cmdline = parse(new_design->arguments);
 #endif
 
+    if(cmdline.isset("four-state"))
+      return bad_request("--four-state is unavailable in resident sessions");
+
     bool all_verilog = true;
     for(auto &file : options.files)
     {
