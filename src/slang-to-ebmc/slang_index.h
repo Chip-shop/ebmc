@@ -20,6 +20,7 @@ using namespace slang;
 using namespace slang::ast;
 
 class clock_passt;
+struct lowering_contextt;
 bool level_sensitive(const TimingControl &);
 
 struct diagnostic_taskst
@@ -61,7 +62,7 @@ struct design_indext
   std::map<const syntax::SyntaxNode *, irep_idt> block_ids;
   std::set<const syntax::SyntaxNode *> redeclarations;
   std::map<const SubroutineSymbol *, bool> reaches_recursion;
-  void index_live_calls(const InstanceSymbol &);
+  void index_live_calls(const InstanceSymbol &, const lowering_contextt &);
   std::map<const CallExpression *, ConstantValue> folded_calls;
   // A non-null guard is false at every runtime call of this function.
   std::map<const SubroutineSymbol *, const ConditionalStatement *> live_calls;

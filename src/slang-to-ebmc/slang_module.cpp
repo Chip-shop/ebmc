@@ -1487,10 +1487,6 @@ void loweringt::declare_package(
   names.prefix = "Verilog::" + names.lexical_prefix;
   names.instance_prefix_length = names.prefix.size();
 
-  for(const auto &s : package.members())
-    if(s.kind == SymbolKind::Variable || s.kind == SymbolKind::Net)
-      ctx.gap(s.location, "package variable " + std::string(s.name));
-
   declaration_passt declarations{builder, {}, {}};
   members(package, &declarations);
   for(const auto &sub : package.membersOfType<SubroutineSymbol>())
@@ -1628,6 +1624,11 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     }
     if(const auto *sub = s.as_if<SubroutineSymbol>();
        sub && !ctx.design.live_calls.contains(sub))
+      continue;
+    // Live references to package storage are rejected by index_live_calls.
+    if(
+      scope.asSymbol().kind == SymbolKind::Package &&
+      (s.kind == SymbolKind::Variable || s.kind == SymbolKind::Net))
       continue;
     // Net and variable attributes are checked when declaring their symbols.
     if(s.kind != SymbolKind::Net && s.kind != SymbolKind::Variable)
@@ -1987,7 +1988,7 @@ std::vector<loweringt::modulet> loweringt::build_index(
   sva.index_assertion_locals(top, builder);
   builder.index_zero_delay(top, ctx.compilation);
   builder.index_top_inputs(top);
-  builder.index_live_calls(top);
+  builder.index_live_calls(top, ctx);
   for(const auto *unit : ctx.compilation.getCompilationUnits())
     for(const auto &package : unit->membersOfType<PackageSymbol>())
       declare_package(package, builder);
