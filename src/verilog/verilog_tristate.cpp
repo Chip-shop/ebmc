@@ -14,6 +14,8 @@ Module: Verilog net resolution and charge storage (IEEE 1800, 6.6 and 28)
 #include <util/simplify_expr.h>
 #include <util/symbol_table_base.h>
 
+#include <ebmc/ebmc_error.h>
+
 #include "aval_bval_encoding.h"
 #include "verilog_bits.h"
 #include "verilog_lowering.h"
@@ -58,12 +60,12 @@ bool is_verilog_drive_operator(const irep_idt &id)
          id == ID_lt || id == ID_le || id == ID_gt || id == ID_ge;
 }
 
-bool is_tristate_net_type(const typet &type)
+bool is_tristate_net_type(const typet &type, bool four_state)
 {
   if(type.id() == ID_struct || type.id() == ID_union || type.id() == ID_array)
     return verilog_bits_opt(type).has_value();
-  return type.id() == ID_bool || type.id() == ID_unsignedbv ||
-         type.id() == ID_signedbv;
+  return (four_state && is_four_valued(type)) || type.id() == ID_bool ||
+         type.id() == ID_unsignedbv || type.id() == ID_signedbv;
 }
 
 namespace
@@ -139,7 +141,11 @@ exprt resolve(
 
 // Each bit of a gate array has its own control. A disabled switch releases
 // the line. With unknown control only a MOS device can pass a definite z.
-exprt switch_drive(const irep_idt &id, const exprt &data, const exprt &control)
+exprt switch_drive(
+  const irep_idt &id,
+  const exprt &data,
+  const exprt &control,
+  bool four_state = false)
 {
   const bool low =
     id == ID_bufif0 || id == ID_notif0 || id == ID_pmos || id == ID_rpmos;
@@ -155,6 +161,8 @@ exprt switch_drive(const irep_idt &id, const exprt &data, const exprt &control)
   auto a = aval(data), b = bval(data);
   if(invert)
     a = bitnot_exprt{bitor_exprt{a, b}};
+  else if(four_state)
+    a = bitand_exprt{a, bitnot_exprt{b}}; // enabled Z data drives X
   exprt out_a = bitor_exprt{off, bitand_exprt{on, a}};
   if(mos)
     out_a = bitor_exprt{out_a, bitand_exprt{unknown, bitand_exprt{a, b}}};
@@ -837,6 +845,120 @@ bool verilog_sample_drive_reaches_unknowns(const exprt &e)
     }
   }
   return false;
+}
+
+namespace
+{
+// Strength belongs to a physical group. A directional read of its value
+// becomes an ordinary driver at the destination.
+struct physical_nett
+{
+  bool supply0 = false, supply1 = false, pull0 = false, pull1 = false;
+  bool wired_and = false, wired_or = false;
+  std::vector<exprt> drives;
+
+  void include(const symbolt &net)
+  {
+    const auto kind = net.type.get("#net_kind");
+    supply0 |= kind == ID_supply0;
+    supply1 |= kind == ID_supply1;
+    pull0 |= kind == ID_tri0;
+    pull1 |= kind == ID_tri1;
+    wired_and |= kind == ID_wand || kind == ID_triand;
+    wired_or |= kind == ID_wor || kind == ID_trior;
+    if(wired_and && wired_or)
+      throw ebmc_errort{}.with_exit_code(2).with_location(net.location)
+        << "incompatible collapsed wired net kinds";
+  }
+
+  exprt value(std::size_t width) const
+  {
+    const auto constant = [width](bool low, bool high)
+    {
+      const auto zero = bv_typet{width}.all_zeros_expr();
+      const auto one = bv_typet{width}.all_ones_expr();
+      return pack(low ? zero : one, low && high ? one : zero);
+    };
+    if(supply0 || supply1)
+      return constant(supply0, supply1);
+    auto drive = resolve(
+      drives,
+      width,
+      wired_and  ? ID_wand
+      : wired_or ? ID_wor
+                 : ID_wire);
+    if(pull0 || pull1)
+      return when_released(drive, constant(pull0, pull1));
+    return drive;
+  }
+};
+} // namespace
+
+void verilog_resolve_nets(verilog_rtlt &rtl, const namespacet &ns)
+{
+  // Lower each driver once, retaining Z outside its destination slice.
+  std::map<irep_idt, physical_nett> words;
+  for(const auto &[id, drivers] : rtl.resolved_nets)
+  {
+    const auto &net = ns.lookup(id);
+    auto &word = words[id];
+    const auto width = width_of(net.symbol_expr());
+    word.include(net);
+    for(const auto &d : drivers)
+    {
+      const auto type =
+        encoded_type(numeric_cast_v<std::size_t>(d.slice.width()));
+      const auto lower = [&](const exprt &e)
+      { return aval_bval_conversion(verilog_four_state_lowering(e), type); };
+      const auto &ops = d.value.operands();
+      auto drive =
+        is_tristate_switch(d.value.id())
+          ? switch_drive(d.value.id(), lower(ops[0]), lower(ops[1]), true)
+          : lower(d.value);
+      word.drives.push_back(place(std::move(drive), d.slice, width));
+    }
+  }
+
+  std::map<irep_idt, std::map<std::size_t, exprt>> shared;
+  for(const auto &group : rtl.inout_groups)
+  {
+    physical_nett physical;
+    for(const auto &[id, index] : group.second)
+    {
+      physical.include(ns.lookup(id));
+      for(const auto &drive : words.at(id).drives)
+        physical.drives.push_back(drive_bit(drive, index));
+    }
+    const auto bit = physical.value(1);
+    for(const auto &[id, index] : group.second)
+      shared[id].emplace(index, bit);
+  }
+
+  for(const auto &[id, word] : words)
+  {
+    const auto &net = ns.lookup(id);
+    const auto width = width_of(net.symbol_expr());
+    const auto type = lower_to_aval_bval(net.type);
+    const auto bits = shared.find(id);
+    exprt value;
+    if(bits == shared.end())
+      value = word.value(width);
+    else
+    {
+      exprt::operandst parts;
+      const auto local =
+        bits->second.size() == width ? nil_exprt{} : word.value(width);
+      for(std::size_t i = width; i-- > 0;)
+      {
+        const auto bit = bits->second.find(i);
+        parts.push_back(
+          bit == bits->second.end() ? drive_bit(local, i) : bit->second);
+      }
+      value = aval_bval_concatenation(parts, type);
+    }
+    value.type() = type;
+    rtl.resolved_values.emplace(id, std::move(value));
+  }
 }
 
 void verilog_resolve_nets(

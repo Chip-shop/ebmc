@@ -222,9 +222,11 @@ void loweringt::declare(
     auto [drive0, drive1] = net->getDriveStrength();
     if(net->getDelay() || net->getChargeStrength() || drive0 || drive1)
       ctx.gap(at, "delayed or strength-qualified net");
-    if(ctx.semantics.four_state && net->netType.netKind != NetType::Wire)
-      ctx.gap(at, "resolved net with --four-state");
-    if(net->netType.netKind != NetType::Wire)
+    if(ctx.semantics.four_state && net->netType.netKind == NetType::TriReg)
+      ctx.gap(at, "trireg with --four-state");
+    if(ctx.semantics.four_state && net->netType.netKind == NetType::Wire)
+      result.type.set("#net_kind", ID_wire);
+    else if(net->netType.netKind != NetType::Wire)
     {
       static const std::map<NetType::NetKind, irep_idt> kinds = {
         {NetType::Supply0, ID_supply0},
@@ -240,7 +242,8 @@ void loweringt::declare(
         {NetType::UWire, ID_uwire}};
       const auto kind = kinds.find(net->netType.netKind);
       if(
-        kind == kinds.end() || !is_tristate_net_type(result.type) ||
+        kind == kinds.end() ||
+        !is_tristate_net_type(result.type, ctx.semantics.four_state) ||
         aggregate(result.type))
         ctx.gap(at, "net " + std::string(s.name));
       const auto id = kind->second;
@@ -248,11 +251,11 @@ void loweringt::declare(
                                     id == ID_wand || id == ID_wor ||
                                     id == ID_triand || id == ID_trior;
       if(
-        port &&
+        port && !ctx.semantics.four_state &&
         !(id == ID_tri && port->direction == ArgumentDirection::InOut) &&
         (!supported_output || port->direction != ArgumentDirection::Out))
         ctx.gap(at, "net port " + std::string(s.name));
-      if(supported_output)
+      if(supported_output && !ctx.semantics.four_state)
         ctx.recovery.widen(at, "wired or supply net");
       result.type.set("#net_kind", kind->second);
     }
@@ -278,8 +281,6 @@ void loweringt::declare(
   if(port)
   {
     const bool inout = port->direction == ArgumentDirection::InOut;
-    if(ctx.semantics.four_state && inout)
-      ctx.gap(at, "inout with --four-state");
     if(
       inout && (!net || !port->isAnsiPort || aggregate(result.type) ||
                 !s.getType().isIntegral() || s.getType().isEnum()))
@@ -637,7 +638,7 @@ void loweringt::declaration_item(const ValueSymbol &s)
     current.items.module_items().push_back(std::move(item));
   }
   const auto *net = s.as_if<NetSymbol>();
-  if(!s.getSyntax() || (net && net->isImplicit))
+  if(!s.getSyntax() || (net && net->isImplicit && !ctx.semantics.four_state))
     return;
 
   const auto *parent = s.getSyntax()->parent.get();
@@ -645,7 +646,12 @@ void loweringt::declaration_item(const ValueSymbol &s)
   const auto kind = symbol.type.get("#net_kind");
   // A supply declaration also creates its constant driver, even on a port.
   if(kind == ID_supply0 || kind == ID_supply1)
-    return declaration(symbol, kind, nullptr, parent, nullptr);
+    return declaration(
+      symbol,
+      kind,
+      ctx.semantics.four_state ? initializer : nullptr,
+      parent,
+      nullptr);
   // Slang merges a non-ANSI port and its redeclaration into one symbol.
   // Emit the redeclaration here, in source order with its local siblings.
   if(
@@ -984,7 +990,14 @@ void loweringt::primitive_item(
   const bool udp = primitive == PrimitiveSymbol::UserDefined;
   const bool logic = udp || primitive == PrimitiveSymbol::NInput ||
                      primitive == PrimitiveSymbol::NOutput;
-  if(!gate.arrayPath.empty() && (gate.arrayPath.size() != 1 || !logic || udp))
+  const bool tristate = kind == ID_bufif0 || kind == ID_bufif1 ||
+                        kind == ID_notif0 || kind == ID_notif1;
+  if(ctx.semantics.four_state && !tristate)
+    ctx.gap(at, "primitive " + id2string(kind) + " with --four-state");
+  if(
+    !gate.arrayPath.empty() &&
+    (gate.arrayPath.size() != 1 ||
+     (!logic && !(ctx.semantics.four_state && tristate)) || udp))
     ctx.gap(at, "unsupported primitive array");
   if(logic)
     ctx.recovery.widen(at, udp ? "user-defined primitive" : "logic gate");
@@ -1136,7 +1149,7 @@ static exprt net_binding(const expr_lowerert &exprs, const Expression &ref)
   const auto *net = name ? name->symbol.as_if<NetSymbol>() : nullptr;
   if(
     !net ||
-    (net->netType.netKind != NetType::Wire &&
+    (!exprs.ctx.semantics.four_state && net->netType.netKind != NetType::Wire &&
      net->netType.netKind != NetType::Tri) ||
     !base->type->isIntegral() || base->type->isEnum())
     exprs.ctx.gap(at, "binding other than a wire or tri net or slice");
@@ -1617,7 +1630,10 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
       continue;
     if(const auto *array = s.as_if<InstanceArraySymbol>())
     {
-      ctx.recovery.widen(s.location, "instance array");
+      if(
+        !ctx.semantics.four_state || array->elements.empty() ||
+        array->elements.front()->kind != SymbolKind::PrimitiveInstance)
+        ctx.recovery.widen(s.location, "instance array");
       // Each dimension is a scope. The leaf instances already have their
       // sliced or broadcast connections, including primitive terminals.
       members(*array, declarations);

@@ -202,7 +202,7 @@ protected:
   void build_module_item(const verilog_module_itemt &);
   void build_always(const verilog_always_baset &);
   void build_reset_values(const verilog_statementt &, statet &);
-  void lower_events();
+  void check_feedback_and_lower_events();
   std::vector<std::pair<verilog_initialt, std::optional<exprt>>>
     initial_processes;
   void build_initial(const verilog_initialt &, statet::value_mapt &);
@@ -253,6 +253,7 @@ protected:
     net_assignment_kindt = net_assignment_kindt::DEFINITION);
   verilog_rtlt::undriven_mapt find_undriven(bool only_reads);
   void collapse_inout_drivers();
+  void substitute_net_slices(const irep_idt &, std::vector<pending_drivert> &);
   void finish_net_drivers();
 
   // module instantiation
@@ -3332,7 +3333,8 @@ void verilog_rtl_buildert::assign_to(
     auto lowered = lower_lhs(lhs, std::move(rhs), state, blocking);
     if(
       continuous && !ns.lookup(lowered.symbol.get_identifier()).is_lvalue &&
-      (lowered.symbol.type().id() == ID_unsignedbv ||
+      ((semantics.four_state && ::is_four_valued(lowered.symbol)) ||
+       lowered.symbol.type().id() == ID_unsignedbv ||
        lowered.symbol.type().id() == ID_signedbv))
     {
       // A net_lvalue requires a constant select (1800-2017, A.8.5).
@@ -5553,13 +5555,17 @@ void verilog_rtl_buildert::build_reset_values(
 
 // At this point every port and pure wire has its final driver, and each
 // process has committed its own slices. No word has been composed yet.
-void verilog_rtl_buildert::lower_events()
+void verilog_rtl_buildert::check_feedback_and_lower_events()
 {
-  const auto &plan = *rtl.events;
   std::set<irep_idt> inputs;
   for(const auto &port : to_module_type(ns.lookup(module).type).ports())
-    if(port.direction() == ID_input)
+    if(
+      port.direction() == ID_input ||
+      (semantics.four_state && port.direction() == ID_inout))
       inputs.insert(port.identifier());
+  for(const auto &symbol : rtl.auxiliary_symbols)
+    if(symbol.is_input)
+      inputs.insert(symbol.name);
 
   // Port bindings are equalities, whereas continuous assignments and
   // combinational processes normally produce wire definitions.
@@ -5581,10 +5587,18 @@ void verilog_rtl_buildert::lower_events()
     {
       if(!def.cyclic_slices.empty())
         throw errort().with_location(def.driver_location)
-          << "combinational feedback in --slang-multi-clock";
+          << (semantics.four_state
+                ? "combinational feedback with --four-state"
+                : "combinational feedback in --slang-multi-clock");
       if(def.is_wire() && slice == whole_slice(ns.lookup(id).symbol_expr()))
         drive(id, def.value);
     }
+
+  for(const auto &[id, value] : rtl.resolved_values)
+  {
+    inputs.erase(id);
+    drive(id, typecast_exprt{value, ns.lookup(id).type});
+  }
 
   // mark_self_dependent_wires handles intra-word cycles. Also reject
   // feedback through another wire or through hierarchy bindings.
@@ -5611,6 +5625,10 @@ void verilog_rtl_buildert::lower_events()
   };
   for(const auto &driver : drivers)
     visit(visit, driver.first);
+
+  if(!rtl.events)
+    return;
+  const auto &plan = *rtl.events;
 
   // S uses the same settled expression as L with each primary input
   // replaced by its unique saved level. M uses D1 and the current inputs.
@@ -5656,6 +5674,11 @@ void verilog_rtl_buildert::lower_events()
     if(e.id() == ID_symbol)
     {
       const auto id = to_symbol_expr(e).get_identifier();
+      // Resolution is already packed. Replace its leaves with the packed
+      // view of the source, keeping the regional cache in source types.
+      if(semantics.four_state && is_aval_bval(e))
+        return verilog_four_state_lowering(
+          self(self, ns.lookup(id).symbol_expr(), region, loc));
       auto &cache = region == PRE      ? previous
                     : region == MIDDLE ? middle
                                        : observed;
@@ -5663,7 +5686,9 @@ void verilog_rtl_buildert::lower_events()
         return it->second;
       const auto driver = drivers.find(id);
       const auto defs = rtl.identifier_map.find(id);
-      if(rtl.resolved_nets.count(id) || rtl.binary_conflicts.count(id))
+      if(
+        !semantics.four_state &&
+        (rtl.resolved_nets.count(id) || rtl.binary_conflicts.count(id)))
         throw errort().with_location(loc)
           << "unresolved event or sample source " << id;
       if(
@@ -6635,38 +6660,136 @@ void verilog_rtl_buildert::collapse_inout_drivers()
   }
 }
 
+// Reading another lane of the same word need not be feedback. Substitute
+// only independent, singly driven lanes before checking the word graph.
+// A second contributor invalidates the substitution even if it drives Z.
+void verilog_rtl_buildert::substitute_net_slices(
+  const irep_idt &id,
+  std::vector<pending_drivert> &drivers)
+{
+  auto reads_self = [&](const pending_drivert &d)
+  {
+    return has_subexpr(
+      d.drive.value,
+      [&](const exprt &e)
+      { return e.id() == ID_symbol && e.get(ID_identifier) == id; });
+  };
+  while(std::any_of(drivers.begin(), drivers.end(), reads_self))
+  {
+    statet known;
+    auto &lanes = known.blocking_values[id];
+    std::set<mp_integer> seen;
+    for(const auto &d : drivers)
+    {
+      const bool ready =
+        !reads_self(d) && !is_tristate_switch(d.drive.value.id());
+      const auto &slice = d.drive.slice;
+      for(auto i = slice.lower; i <= slice.higher; ++i)
+      {
+        const verilog_rtl_slicet bit{i, i};
+        if(!seen.insert(i).second)
+          lanes.erase(bit);
+        else if(ready)
+          lanes.emplace(bit, extract_range(d.drive.value, slice, bit));
+      }
+    }
+    bool progress = false;
+    for(auto &d : drivers)
+      if(!lanes.empty() && reads_self(d))
+      {
+        d.drive.value = substitute(std::move(d.drive.value), known);
+        progress |= !reads_self(d);
+      }
+    if(!progress)
+      break;
+  }
+}
+
 void verilog_rtl_buildert::finish_net_drivers()
 {
   if(semantics.four_state)
   {
-    // A sole driver defines the entire value, including any X/Z lanes.
-    // Resolution and floating internal nets need physical driver semantics.
+    auto implicit_drive = [](const irep_idt &kind)
+    {
+      return kind == ID_tri0 || kind == ID_tri1 || kind == ID_supply0 ||
+             kind == ID_supply1;
+    };
+    std::set<irep_idt> connected;
+    for(std::size_t i = 0; i < inout_bits.size(); ++i)
+    {
+      const auto &bit = inout_bits[i];
+      rtl.inout_groups[inout_bits.find_number(i)].push_back(bit);
+      connected.insert(bit.first);
+    }
+
+    // An open child contributes nothing. Only a primary port has an
+    // external source, distinct from its public value when resolved.
     for(const auto &port : to_module_type(ns.lookup(module).type).ports())
       if(port.input())
       {
-        if(net_drivers.count(port.identifier()))
-          throw errort{}.with_location(ns.lookup(port.identifier()).location)
-            << "multiple drivers on input with --four-state";
-        declared_nets.erase(port.identifier());
+        const auto id = port.identifier();
+        const auto &net = ns.lookup(id);
+        const auto kind = net.type.get("#net_kind");
+        if(
+          !connected.count(id) && !net_drivers.count(id) &&
+          !implicit_drive(kind))
+        {
+          declared_nets.erase(id);
+          continue;
+        }
+        symbolt external{id2string(id) + "::external", net.type, net.mode};
+        external.base_name = id2string(net.base_name) + "::external";
+        external.pretty_name = id2string(net.display_name()) + "::external";
+        external.module = module;
+        external.location = net.location;
+        external.is_input = external.is_auxiliary = true;
+        const symbolt *existing;
+        if(
+          !ns.lookup(external.name, existing) ||
+          auxiliary_symbol_table.add(external))
+          throw errort{}.with_location(net.location)
+            << "external drive symbol already exists for " << id;
+        rtl.auxiliary_symbols.push_back(external);
+        net_drivers[id].push_back(
+          {{whole_slice(net.symbol_expr()), external.symbol_expr()},
+           net.location,
+           {}});
       }
-    for(const auto &[id, drivers] : net_drivers)
+
+    for(const auto &id : declared_nets)
+      net_drivers.try_emplace(id);
+    for(auto &[id, drivers] : net_drivers)
     {
-      const auto &symbol = ns.lookup(id);
+      const auto &net = ns.lookup(id);
+      const auto kind = net.type.get("#net_kind");
+      if(rtl.identifier_map.count(id))
+        throw errort{}.with_location(net.location)
+          << "multiple drivers on " << id;
+      // Keep simple bindings (including variables and two-state ports)
+      // as typed definitions. Only physical four-state nets may resolve.
       if(
-        drivers.size() != 1 || rtl.identifier_map.count(id) ||
-        !(drivers.front().drive.slice == whole_slice(symbol.symbol_expr())))
-        throw errort{}.with_location(symbol.location)
-          << "multiple or partial net drivers with --four-state";
-      const auto &driver = drivers.front();
-      rtl.identifier_map[id].emplace(
-        driver.drive.slice,
-        verilog_rtl_definitiont{
-          kindt::WIRE, driver.drive.value, driver.location});
-      declared_nets.erase(id);
+        !connected.count(id) && drivers.size() == 1 &&
+        drivers.front().drive.slice == whole_slice(net.symbol_expr()) &&
+        !is_tristate_switch(drivers.front().drive.value.id()) &&
+        !implicit_drive(kind))
+      {
+        auto &driver = drivers.front();
+        rtl.identifier_map[id].emplace(
+          driver.drive.slice,
+          verilog_rtl_definitiont{
+            kindt::WIRE, std::move(driver.drive.value), driver.location});
+        continue;
+      }
+      if(kind.empty() || !::is_four_valued(net.type) || kind == ID_uwire)
+        throw errort{}.with_location(net.location)
+          << "unsupported resolution of " << id << " with --four-state";
+      if(!connected.count(id) && !implicit_drive(kind))
+        substitute_net_slices(id, drivers);
+      auto &raw = rtl.resolved_nets[id];
+      for(auto &d : drivers)
+        raw.push_back(std::move(d.drive));
     }
-    if(!declared_nets.empty())
-      throw errort{}.with_location(ns.lookup(*declared_nets.begin()).location)
-        << "undriven net with --four-state";
+    verilog_resolve_nets(rtl, ns);
     return;
   }
   collapse_inout_drivers();
@@ -7123,7 +7246,9 @@ void verilog_rtl_buildert::build_module_item_decl(
   }
 
   // supply0 and supply1 nets are wired to a constant
-  if(decl_class == ID_supply0 || decl_class == ID_supply1)
+  if(
+    !semantics.four_state &&
+    (decl_class == ID_supply0 || decl_class == ID_supply1))
   {
     for(auto &declarator : module_item.declarators())
     {
@@ -7496,7 +7621,9 @@ void verilog_rtl_buildert::build_port_connection(
   }
 
   symbol_exprt port_symbol{port.identifier(), port.type()};
-  if(port.direction() == ID_inout && is_tristate_net_type(port.type()))
+  if(
+    port.direction() == ID_inout &&
+    is_tristate_net_type(port.type(), semantics.four_state))
   {
     std::size_t offset = 0;
     connect_inout(port_symbol, value, offset, source_location);
@@ -8215,7 +8342,9 @@ verilog_rtlt verilog_rtl_buildert::build(
     else if(any == "anyseq")
       rtl.variables.erase(id);
   }
-  if(undriven == verilog_undriven_modet::CONST || !all_overrides.empty())
+  if(
+    !semantics.four_state &&
+    (undriven == verilog_undriven_modet::CONST || !all_overrides.empty()))
   {
     std::set<irep_idt> inout_nets;
     if(!all_overrides.empty())
@@ -8251,8 +8380,8 @@ verilog_rtlt verilog_rtl_buildert::build(
   // now that all drivers are known
   force_interface_port_connections();
   mark_self_dependent_wires();
-  if(rtl.events)
-    lower_events();
+  if(rtl.events || semantics.four_state)
+    check_feedback_and_lower_events();
 
   if(report_undriven)
     report_undriven(describe_undriven(ns, reads));
