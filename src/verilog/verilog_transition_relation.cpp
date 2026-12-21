@@ -1854,7 +1854,7 @@ void verilog_transition_relationt::add_slot_trace(
       return;
     auto handle = wire(id2string(id) + "::$settled", lhs.type());
     settled.insert(symbol_exprt{id, lhs.type()}, handle);
-    trace.settled.emplace(id, handle.get_identifier());
+    trace.settled.emplace(id, handle.identifier());
     definitions.push_back(equal_exprt{handle, to_equal_expr(eq).rhs()});
   };
   for(const auto &eq : trans.trans().operands())
