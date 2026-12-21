@@ -1078,6 +1078,27 @@ exprt verilog_four_state_lowering(exprt expr)
     return value;
   }
 
+  if(id == ID_function_call)
+  {
+    // These observations can also occur in a loop guard, before the
+    // transition converter runs. Count only known ones in a numeric BV
+    // so the constant folder can evaluate popcount.
+    const auto &call = to_function_call_expr(expr);
+    const auto name = to_verilog_identifier_expr(call.function()).base_name();
+    if(name != "$isunknown" && name != "$countones")
+      throw ebmc_errort{}.with_exit_code(2).with_location(
+        expr.source_location())
+        << "unsupported four-state system function " << name;
+    auto value = verilog_four_state_lowering(call.arguments().front());
+    if(name == "$isunknown")
+      return has_xz(value);
+    if(is_aval_bval(value))
+      value = typecast_exprt{
+        bitand_exprt{aval(value), bitnot_exprt{bval(value)}},
+        unsignedbv_typet{aval_bval_width(value.type())}};
+    return popcount_exprt{std::move(value), call.type()};
+  }
+
   for(auto &op : expr.operands())
     op = verilog_four_state_lowering(std::move(op));
 
@@ -1090,6 +1111,30 @@ exprt verilog_four_state_lowering(exprt expr)
     const auto &op = to_typecast_expr(expr).op();
     auto known = bitand_exprt{aval(op), bitnot_exprt{bval(op)}};
     return notequal_exprt{known, to_bv_type(known.type()).all_zeros_expr()};
+  }
+  if(
+    id == ID_verilog_logical_equality || id == ID_verilog_logical_inequality ||
+    id == ID_verilog_wildcard_equality ||
+    id == ID_verilog_wildcard_inequality ||
+    (id == ID_verilog_case_equality && !expr.get(ID_statement).empty()))
+    return four_state_equality(to_binary_expr(expr));
+
+  if(is_four_valued(expr))
+  {
+    if(id == ID_not || id == ID_verilog_implies || id == ID_verilog_iff)
+      return four_state_logical(expr);
+    if(id == ID_if && is_aval_bval(expr.operands().front()))
+      return four_state_conditional(to_if_expr(expr));
+    if(
+      id == ID_bitnot || id == ID_bitand || id == ID_bitor || id == ID_bitxor ||
+      id == ID_bitxnor || id == ID_reduction_and || id == ID_reduction_nand ||
+      id == ID_reduction_or || id == ID_reduction_nor ||
+      id == ID_reduction_xor || id == ID_reduction_xnor ||
+      id == ID_unary_plus || id == ID_unary_minus || id == ID_plus ||
+      id == ID_minus || id == ID_mult || id == ID_shl || id == ID_lshr ||
+      id == ID_ashr || id == ID_replication || id == ID_lt || id == ID_le ||
+      id == ID_gt || id == ID_ge || id == ID_and || id == ID_or)
+      return verilog_lowering_node(std::move(expr));
   }
   if(id == ID_verilog_case_equality || id == ID_verilog_case_inequality)
   {

@@ -1041,3 +1041,87 @@ exprt aval_bval(const if_exprt &expr)
     return result;
   }
 }
+
+/// A four-state logical result has three possible values. In particular
+/// a known one makes the entire operand true even in the presence of X.
+static exprt logical_result(const exprt &yes, const exprt &no)
+{
+  return combine_aval_bval(
+    typecast_exprt{yes, bv_typet{1}},
+    typecast_exprt{not_exprt{or_exprt{yes, no}}, bv_typet{1}},
+    lower_to_aval_bval(verilog_unsignedbv_typet{1}));
+}
+
+static exprt logical_false(const exprt &op)
+{
+  if(is_aval_bval(op))
+    return equal_exprt{op, to_bv_type(op.type()).all_zeros_expr()};
+  return not_exprt{logical_has_one(op)};
+}
+
+exprt four_state_logical(const exprt &expr)
+{
+  const auto &lhs = expr.operands().front();
+  const auto lt = logical_has_one(lhs), lf = logical_false(lhs);
+  if(expr.id() == ID_not)
+    return logical_result(lf, lt);
+
+  const auto &rhs = expr.operands().back();
+  const auto rt = logical_has_one(rhs), rf = logical_false(rhs);
+  if(expr.id() == ID_verilog_implies)
+    return logical_result(or_exprt{lf, rt}, and_exprt{lt, rf});
+  PRECONDITION(expr.id() == ID_verilog_iff);
+  return logical_result(
+    or_exprt{and_exprt{lt, rt}, and_exprt{lf, rf}},
+    or_exprt{and_exprt{lt, rf}, and_exprt{lf, rt}});
+}
+
+exprt four_state_equality(const binary_exprt &expr)
+{
+  const auto a = aval(expr.lhs()), b = bval(expr.lhs());
+  const auto c = aval(expr.rhs()), d = bval(expr.rhs());
+  const auto zero = to_bv_type(a.type()).all_zeros_expr();
+  const auto diff = bitxor_exprt{a, c};
+  const auto unknown = bitor_exprt{b, d};
+  if(expr.id() == ID_verilog_case_equality)
+  {
+    // casez and casex ignore wildcards on either side.
+    exprt ignore = unknown;
+    if(expr.get(ID_statement) == ID_verilog_casez)
+      ignore = bitor_exprt{bitand_exprt{a, b}, bitand_exprt{c, d}};
+    return equal_exprt{
+      bitand_exprt{bitor_exprt{diff, bitxor_exprt{b, d}}, bitnot_exprt{ignore}},
+      zero};
+  }
+
+  // A known mismatch wins over ambiguity elsewhere. RHS wildcards
+  // already drop out of the mismatch mask, so only ambiguity changes.
+  const bool wildcard = expr.id() == ID_verilog_wildcard_equality ||
+                        expr.id() == ID_verilog_wildcard_inequality;
+  const auto mismatch =
+    notequal_exprt{bitand_exprt{diff, bitnot_exprt{unknown}}, zero};
+  exprt ambiguous = unknown;
+  if(wildcard)
+    ambiguous = bitand_exprt{b, bitnot_exprt{d}};
+  const auto match =
+    and_exprt{not_exprt{mismatch}, equal_exprt{ambiguous, zero}};
+  if(
+    expr.id() == ID_verilog_logical_inequality ||
+    expr.id() == ID_verilog_wildcard_inequality)
+    return logical_result(mismatch, match);
+  return logical_result(match, mismatch);
+}
+
+exprt four_state_conditional(const if_exprt &expr)
+{
+  const auto &t = expr.true_case(), &f = expr.false_case();
+  // Table 11-20 retains only identical known lanes. Even Z/Z produces X.
+  const auto different =
+    bitor_exprt{bitor_exprt{bval(t), bval(f)}, bitxor_exprt{aval(t), aval(f)}};
+  auto merged = combine_aval_bval(
+    bitand_exprt{aval(t), bitnot_exprt{different}}, different, t.type());
+  return if_exprt{
+    logical_has_one(expr.cond()),
+    t,
+    if_exprt{logical_false(expr.cond()), f, std::move(merged)}};
+}

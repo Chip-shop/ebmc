@@ -59,6 +59,11 @@ exprt aval_bval_concatenation(const exprt::operandst &, const typet &);
 exprt aval_bval(const verilog_logical_equality_exprt &);
 exprt aval_bval(const verilog_logical_inequality_exprt &);
 
+/// Persistent four-state expressions with already encoded operands.
+exprt four_state_logical(const exprt &);
+exprt four_state_equality(const binary_exprt &);
+exprt four_state_conditional(const if_exprt &);
+
 /// lowering for !
 exprt aval_bval(const not_exprt &);
 /// lowering for && (logical and)

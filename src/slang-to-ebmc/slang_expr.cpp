@@ -460,6 +460,17 @@ exprt expr_lowerert::bit_vector_call(const CallExpression &call) const
   if(!arg.type->isIntegral())
     ctx.gap(at, "nonintegral bit-vector system function argument");
   auto value = integral_operand(expression(arg));
+  if(ctx.semantics.four_state)
+  {
+    verilog_function_callt result_call;
+    result_call.function() = verilog_identifier_exprt{std::string(name)};
+    result_call.function().remove(ID_type);
+    result_call.type() = result;
+    if(value.is_boolean())
+      value = typecast_exprt{std::move(value), unsignedbv_typet{1}};
+    result_call.arguments().push_back(std::move(value));
+    return result_call;
+  }
   if(name == "$isunknown")
   {
     // An integer power is either fully known or all X.
@@ -892,21 +903,25 @@ irep_idt expr_lowerert::binary_id(BinaryOperator op)
 exprt expr_lowerert::membership(
   const Expression &left,
   std::span<const Expression *const> items,
-  bool casez,
+  CaseStatementCondition condition,
   const exprt *captured) const
 {
   const auto at = left.sourceRange.start();
   if(!left.type->isIntegral() || (!captured && has_effect(left, false)))
     ctx.gap(at, "nonintegral or effectful membership operand");
   const auto width = left.type->getBitWidth();
-  const typet type = left.type->isSigned() ? typet{signedbv_typet{width}}
-                                           : typet{unsignedbv_typet{width}};
+  typet type = left.type->isSigned() ? typet{signedbv_typet{width}}
+                                     : typet{unsignedbv_typet{width}};
+  using C = CaseStatementCondition;
+  const bool four = ctx.semantics.four_state;
+  if(four)
+    type = make_four_valued(type);
   const auto operand = [&](const Expression &e)
   {
     if(!e.type->isIntegral() || e.type->getBitWidth() != width)
       ctx.gap(e.sourceRange.start(), "membership operand type");
     auto value = integral_operand(expression(e));
-    if(is_four_valued(value))
+    if(!four && is_four_valued(value))
       ctx.gap(e.sourceRange.start(), "four-state membership operand");
     return typecast_exprt::conditional_cast(value, type);
   };
@@ -920,10 +935,40 @@ exprt expr_lowerert::membership(
     const auto pos = item->sourceRange.start();
     if(has_effect(*item, false))
       ctx.gap(pos, "effectful membership item");
-    if(const auto *range = item->as_if<ValueRangeExpression>())
+    const auto *range = item->as_if<ValueRangeExpression>();
+    if(four && !range)
+    {
+      if(condition == C::Inside)
+        matches.push_back(node(
+          ID_verilog_wildcard_equality,
+          verilog_unsignedbv_typet{1},
+          {lhs, operand(*item)}));
+      else
+      {
+        auto test = verilog_case_equality_exprt{lhs, operand(*item)};
+        if(condition != C::Normal)
+          test.set(
+            ID_statement,
+            condition == C::WildcardJustZ ? ID_verilog_casez
+                                          : ID_verilog_casex);
+        matches.push_back(std::move(test));
+      }
+      continue;
+    }
+    if(range)
     {
       if(range->rangeKind != ValueRangeKind::Simple)
         ctx.gap(pos, "inside tolerance range");
+      if(four)
+      {
+        const verilog_unsignedbv_typet bit{1};
+        matches.push_back(node(
+          ID_and,
+          bit,
+          {node(ID_ge, bit, {lhs, operand(range->left())}),
+           node(ID_le, bit, {lhs, operand(range->right())})}));
+        continue;
+      }
       matches.push_back(and_exprt{
         binary_relation_exprt{lhs, ID_ge, operand(range->left())},
         binary_relation_exprt{lhs, ID_le, operand(range->right())}});
@@ -938,7 +983,7 @@ exprt expr_lowerert::membership(
     {
       auto bits = value.integer();
       // In casez an X must match an X, impossible on a binary selector.
-      if(casez && bits.countXs())
+      if(condition == C::WildcardJustZ && bits.countXs())
       {
         matches.push_back(false_exprt{});
         continue;
@@ -959,6 +1004,13 @@ exprt expr_lowerert::membership(
         ctx.gap(pos, "dynamic four-state wildcard pattern");
       matches.push_back(equal_exprt{lhs, operand(*item)});
     }
+  }
+  if(four && condition == C::Inside)
+  {
+    // Each match is one bit. A set member wins over an ambiguous item.
+    if(matches.size() == 1)
+      return matches.front();
+    return node(ID_bitor, verilog_unsignedbv_typet{1}, std::move(matches));
   }
   return disjunction(matches);
 }
@@ -1237,7 +1289,13 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   if(const auto *invocation = e.as_if<CallExpression>())
   {
     if(ctx.semantics.four_state && invocation->isSystemCall())
-      ctx.gap(at, "system call with --four-state");
+    {
+      const auto name = invocation->getSubroutineName();
+      if(name == "$isunknown" || name == "$countones")
+        return bit_vector_call(*invocation);
+      if(name != "$signed" && name != "$unsigned")
+        ctx.gap(at, "system call with --four-state");
+    }
     const auto function = invocation->isSystemCall()
                             ? system_function(invocation->getSubroutineName())
                             : system_functiont::unknown;
@@ -1259,13 +1317,14 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       if(args.size() != 1 || !args[0]->type->isIntegral())
         ctx.gap(at, "signedness cast operand");
       auto value = expression(*args[0]);
-      if(is_four_valued(value))
+      if(!ctx.semantics.four_state && is_four_valued(value))
         ctx.gap(at, "four-state signedness cast");
       value = integral_operand(value);
       const auto t = integral_type(types.type(*e.type, at));
       if(verilog_bits(t) != verilog_bits(value.type()))
         ctx.gap(at, "signedness cast width");
-      ctx.recovery.widen(at, "system or method call");
+      if(!ctx.semantics.four_state)
+        ctx.recovery.widen(at, "system or method call");
       return typecast_exprt::conditional_cast(value, t);
     }
     // Outside concurrent assertions only individually proven guard calls
@@ -1656,7 +1715,12 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     using U = UnaryOperator;
     auto value = expression(u->operand());
     if(is_four_valued(value))
-      ctx.gap(at, "four-state unary operator");
+    {
+      const auto id = unary_id(u->op);
+      if(!ctx.semantics.four_state || id == ID_nil || OpInfo::isLValue(u->op))
+        ctx.gap(at, "four-state unary operator");
+      return node(id, t, {std::move(value)});
+    }
     if(u->op == U::Plus)
       return integral_operand(value);
     if(u->op == U::LogicalNot)
@@ -1700,17 +1764,18 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   }
   if(const auto *inside = e.as_if<InsideExpression>())
   {
-    ctx.recovery.widen(at, "expression Inside");
-    return membership(inside->left(), inside->rangeList());
+    if(!ctx.semantics.four_state)
+      ctx.recovery.widen(at, "expression Inside");
+    auto match = membership(inside->left(), inside->rangeList());
+    return ctx.semantics.four_state ? typecast_exprt::conditional_cast(match, t)
+                                    : match;
   }
   if(const auto *b = e.as_if<BinaryExpression>())
   {
     using B = BinaryOperator;
     if(
-      ctx.semantics.four_state && b->op != B::CaseEquality &&
-      b->op != B::CaseInequality &&
-      (b->left().type->isFourState() || b->right().type->isFourState() ||
-       e.type->isFourState()))
+      ctx.semantics.four_state &&
+      (b->op == B::Divide || b->op == B::Mod || b->op == B::Power))
       ctx.gap(at, "four-state binary operator " + std::string(toString(b->op)));
     // Fold string comparisons before lowering either operand. Strings have
     // no runtime storage in the transition system.
@@ -1733,8 +1798,17 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     if(b->op == B::WildcardEquality || b->op == B::WildcardInequality)
     {
       const auto *pattern = &b->right();
-      ctx.recovery.widen(at, "binary operator " + std::string(toString(b->op)));
+      if(!ctx.semantics.four_state)
+        ctx.recovery.widen(
+          at, "binary operator " + std::string(toString(b->op)));
       auto match = membership(b->left(), {&pattern, 1});
+      if(ctx.semantics.four_state)
+      {
+        if(b->op == B::WildcardInequality)
+          match.id(ID_verilog_wildcard_inequality);
+        // A binary LHS gives a binary result, even for an X/Z pattern.
+        return typecast_exprt::conditional_cast(match, t);
+      }
       return b->op == B::WildcardEquality ? match : not_exprt{match};
     }
     if(b->op == B::Power)
@@ -1746,8 +1820,32 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     auto rhs = expression(b->right());
     if(is_four_valued(lhs) || is_four_valued(rhs))
     {
-      // Keep the X from zero raised to a negative power observable in
-      // comparisons. Both operands need the same four-state encoding.
+      // A distance and a logical operand are self-determined. In particular
+      // no bit of a wide distance may be discarded before the X/Z test.
+      if(
+        ctx.semantics.four_state &&
+        (id == ID_and || id == ID_or || id == ID_verilog_implies ||
+         id == ID_verilog_iff))
+      {
+        if(has_effect(e, false))
+          ctx.gap(at, "effectful logical operand");
+        return node(
+          id, verilog_unsignedbv_typet{1}, {std::move(lhs), std::move(rhs)});
+      }
+      if(
+        ctx.semantics.four_state &&
+        (id == ID_shl || id == ID_lshr || id == ID_ashr))
+      {
+        if(id == ID_ashr && !b->left().type->isSigned())
+          id = ID_lshr;
+        t = make_four_valued(t);
+        if(rhs.is_boolean())
+          rhs = typecast_exprt{std::move(rhs), unsignedbv_typet{1}};
+        return node(
+          id, t, {typecast_exprt::conditional_cast(lhs, t), std::move(rhs)});
+      }
+      // Slang has already aligned widths and signedness. Promote a
+      // remaining two-state operand with a zero unknown mask.
       const auto four = is_four_valued(lhs) ? lhs.type() : rhs.type();
       if(
         verilog_bits(lhs.type()) != verilog_bits(rhs.type()) ||
@@ -1762,7 +1860,11 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
           verilog_unsignedbv_typet{1},
           {std::move(lhs), std::move(rhs)});
       if(id != ID_verilog_case_equality && id != ID_verilog_case_inequality)
-        ctx.gap(at, "four-state binary operator");
+      {
+        if(!ctx.semantics.four_state)
+          ctx.gap(at, "four-state binary operator");
+        return node(id, t, {std::move(lhs), std::move(rhs)});
+      }
       return node(id, bool_typet{}, {std::move(lhs), std::move(rhs)});
     }
     if(id == ID_ashr && !b->left().type->isSigned())
@@ -1916,8 +2018,13 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     auto &condition = *c->conditions.front().expr;
     // Preserve a selected X/Z arm as part of the driver expression.
     const bool enum_result = t.get(ID_C_verilog_type) == ID_verilog_enum;
-    if(const auto selected = integer_constant(condition, true);
-       selected && !procedure.subroutine && !enum_result)
+    if(ctx.semantics.four_state && has_effect(e, false))
+      ctx.gap(at, "effectful conditional operand");
+    if(
+      const auto selected = ctx.semantics.four_state
+                              ? std::nullopt
+                              : integer_constant(condition, true);
+      selected && !procedure.subroutine && !enum_result)
     {
       auto value =
         integral_operand(expression(*selected ? c->left() : c->right()));
@@ -1929,8 +2036,6 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     auto no = integral_operand(expression(c->right()));
     if(!is_four_valued(test))
       test = boolean(std::move(test));
-    if(ctx.semantics.four_state && is_four_valued(test))
-      ctx.gap(at, "four-state conditional operator");
     if(is_four_valued(test) || is_four_valued(yes) || is_four_valued(no))
     {
       if(enum_result || aggregate(t))
@@ -2016,8 +2121,6 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     if(!count || *count <= 0 || as_lvalue)
       ctx.gap(at, "replication count or target");
     auto value = expression(rep->concat());
-    if(ctx.semantics.four_state && is_four_valued(value))
-      ctx.gap(at, "four-state replication");
     if(value.id() == ID_concatenation && value.operands().size() == 1)
       value = exprt{value.operands().front()};
     t = unsignedbv_typet{e.type->getBitWidth()};
@@ -2119,17 +2222,15 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   if(const auto *s = e.as_if<RangeSelectExpression>())
   {
     const auto kind = s->getSelectionKind();
-    const auto id = kind == RangeSelectionKind::Simple
-                      ? ID_verilog_non_indexed_part_select
-                    : kind == RangeSelectionKind::IndexedUp
-                      ? ID_verilog_indexed_part_select_plus
-                      : ID_verilog_indexed_part_select_minus;
+    auto id = kind == RangeSelectionKind::Simple
+                ? ID_verilog_non_indexed_part_select
+              : kind == RangeSelectionKind::IndexedUp
+                ? ID_verilog_indexed_part_select_plus
+                : ID_verilog_indexed_part_select_minus;
     auto src = expression(s->value(), as_lvalue);
     if(
-      ctx.semantics.four_state &&
-      (kind != RangeSelectionKind::Simple ||
-       (s->value().type->getArrayElementType() &&
-        s->value().type->getArrayElementType()->isPackedArray())))
+      ctx.semantics.four_state && s->value().type->getArrayElementType() &&
+      s->value().type->getArrayElementType()->isPackedArray())
       ctx.gap(at, "indexed part select with --four-state");
     if(!ctx.semantics.four_state && is_four_valued(src))
       ctx.gap(at, "four-state part select");
@@ -2210,12 +2311,27 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
             ? right - 1 > range.upper() - *base
             : right - 1 > *base - range.lower())
           ctx.gap(at, "constant out-of-range indexed part select");
-        left = expression(s->left());
-        if(!left.is_constant())
-          left = from_integer(*base, integer_typet{});
+        if(ctx.semantics.four_state)
+        {
+          // Normalize a fixed indexed range to the same high/low
+          // coordinates as a simple selection, for both reads and writes.
+          const auto low =
+            kind == RangeSelectionKind::IndexedUp ? *base : *base - right + 1;
+          id = ID_verilog_non_indexed_part_select;
+          left = from_integer(low + right - 1, integer_typet{});
+          right = low;
+        }
+        else
+        {
+          left = expression(s->left());
+          if(!left.is_constant())
+            left = from_integer(*base, integer_typet{});
+        }
       }
       else
       {
+        if(ctx.semantics.four_state)
+          ctx.gap(at, "indexed part select with --four-state");
         left = expression(s->left());
         if(!dynamic_select(src.type(), range, left.type()))
           ctx.gap(at, "indexed part-select base or layout");

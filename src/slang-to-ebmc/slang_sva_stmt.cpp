@@ -1133,6 +1133,7 @@ exprt sva_lowerert::property_condition(
     ctx.compilation.getDefaultDisable(*current.names.scope);
   const bool inherited = fallback && !disable && !declared_disable(spec);
   if(
+    !ctx.semantics.four_state &&
     a.assertionKind == AssertionKind::CoverProperty && unlabeled &&
     current.names.top && !current.names.in_checker() && !disable && !inherited)
     ctx.gap(at, "unlabeled cover property");
@@ -1143,10 +1144,28 @@ exprt sva_lowerert::property_condition(
       throw rejected->second;
   }
   const auto &body = disable ? disable->expr : spec;
-  if(
-    ctx.semantics.four_state &&
-    (disable || inherited || !state_predicate(body)))
-    ctx.gap(at, "temporal or disabled assertion with --four-state");
+  if(ctx.semantics.four_state)
+  {
+    // Each operand is observed independently. Only a definite true
+    // antecedent starts an implication attempt.
+    const auto atom = [](const AssertionExpr &a)
+    {
+      const auto *simple = a.as_if<SimpleAssertionExpr>();
+      return simple && !simple->repetition &&
+             !simple->expr.as_if<AssertionInstanceExpression>();
+    };
+    const auto *b = body.as_if<BinaryAssertionExpr>();
+    const bool implication =
+      b &&
+      (b->op == BinaryAssertionOperator::OverlappedImplication ||
+       b->op == BinaryAssertionOperator::NonOverlappedImplication) &&
+      atom(b->left) && atom(b->right);
+    const auto *u = body.as_if<UnaryAssertionExpr>();
+    const bool negation =
+      u && u->op == UnaryAssertionOperator::Not && atom(u->expr);
+    if(disable || inherited || !(atom(body) || implication || negation))
+      ctx.gap(at, "temporal or disabled assertion with --four-state");
+  }
   const auto kind = a.assertionKind;
   const auto *event =
     timing ? timing->clocking.as_if<SignalEventControl>() : nullptr;
@@ -1837,7 +1856,8 @@ verilog_statementt sva_lowerert::assertion(
     if(immediate)
     {
       if(
-        !ctx.semantics.multi_clock && kind == AssertionKind::CoverProperty &&
+        !ctx.semantics.multi_clock && !ctx.semantics.four_state &&
+        kind == AssertionKind::CoverProperty &&
         (!current.names.in_checker() || site != assertion_sitet::unguarded))
         ctx.gap(at, "immediate cover");
       condition =

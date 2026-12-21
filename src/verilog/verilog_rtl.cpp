@@ -4286,7 +4286,9 @@ void verilog_rtl_buildert::build_incdec(
                                   ? typet{unsignedbv_typet{1}}
                                   : op.type();
   const auto operand = typecast_exprt::conditional_cast(op, arithmetic_type);
-  auto one = from_integer(1, arithmetic_type);
+  const auto one = semantics.four_state && is_four_valued(arithmetic_type)
+                     ? exprt{typecast_exprt{true_exprt{}, arithmetic_type}}
+                     : exprt{from_integer(1, arithmetic_type)};
 
   exprt rhs;
 
@@ -4402,6 +4404,23 @@ void verilog_rtl_buildert::build_for(
         ? true_exprt{}
         : fold_and_simplify(substitute(statement.condition(), state));
 
+    if(semantics.four_state && !guard.is_constant())
+    {
+      // Simplify only after truth conversion. Keep the source expression
+      // for symbolic exits so that its symbols are packed exactly once.
+      auto folded = simplify_expr(verilog_four_state_lowering(guard), ns);
+      if(folded.is_constant())
+        guard = std::move(folded);
+      else if(bound)
+      {
+        // A nontrue guard exits like a break before the body. The
+        // continuing path must still terminate within the unroll limit.
+        auto &exit = loop_frame.break_states.emplace_back(state);
+        exit.guard.push_back(not_exprt{guard});
+        state.guard.push_back(guard);
+        guard = true_exprt{};
+      }
+    }
     if(guard.is_false())
       break;
 

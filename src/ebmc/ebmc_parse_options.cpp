@@ -682,7 +682,7 @@ void ebmc_parse_optionst::help()
     " {y--frontend} {uebmc|slang|slang-strict}\t select the Verilog/SV frontend (default: ebmc)\n"
     " {y--slang-multi-clock}\t binary event slots with Slang, one top, word-level --bound N, SAT/SMT, immediate checks and clocked predicates, traces and inspection only\n"
     " \t excludes other engines, exports, resident mode, -p, --reset, --cutpoint, --ignore-initial, --initial-zero, --undriven, --slang-default-clock, --clock-aliases and gate contracts\n"
-    " {y--four-state}\t preserve X/Z in integral storage and ===/!== with Slang, one top and a common input clock or combinational logic\n"
+    " {y--four-state}\t preserve X/Z in integral storage, operators and case matching with Slang, one top and a common input clock or combinational logic\n"
     " \t requires word-level --bound N for SAT/SMT checks. Supports traces and inspection. Same exclusions as --slang-multi-clock. The two modes cannot be combined.\n"
     " {y--clock-aliases}\t prove scalar clock aliases in the slang frontend\n"
     " {y--clock-gate-contract} {ufile}\t check and model a Coral clock gate contract (implies --clock-aliases)\n"

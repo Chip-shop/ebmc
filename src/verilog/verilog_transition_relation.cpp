@@ -21,6 +21,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/symbol_table_base.h>
 
 #include <ebmc/ebmc_error.h>
+#include <temporal-logic/trivial_sva.h>
 
 #include "aval_bval_encoding.h"
 #include "expr2verilog.h"
@@ -1646,7 +1647,12 @@ void verilog_transition_relationt::convert_properties(const verilog_rtlt &rtl)
       symbol.location.set_comment(to_string(cond_for_comment));
     }
 
-    auto cond = lower(property.condition);
+    // Observe each atom before property negation or implication. Keep
+    // the original SVA above for the property description.
+    auto cond = semantics.four_state &&
+                    property.condition.type().id() == ID_verilog_sva_property
+                  ? lower(trivial_sva(property.condition))
+                  : lower(property.condition);
 
     if(property.context != contextt::INITIAL && !property.is_cover())
     {
