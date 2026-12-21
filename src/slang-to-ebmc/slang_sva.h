@@ -79,6 +79,7 @@ private:
   exprt triggered(const CallExpression &, AssertionKind) const;
   exprt
   assertion_expr(const AssertionExpr &, AssertionKind, bool sequence) const;
+  static irep_idt abort_id(const AbortAssertionExpr &);
   exprt clocked_predicate(const ConcurrentAssertionStatement &, bool);
   exprt property_condition(
     const ConcurrentAssertionStatement &,

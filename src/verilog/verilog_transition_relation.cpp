@@ -99,6 +99,7 @@ protected:
   };
   std::vector<history_staget> gated_history;
   exprt hold_sample(const exprt &, const exprt &, exprt);
+  exprt compile_attempt(const verilog_rtl_propertyt &);
   void lower_clocked_predicates(verilog_rtlt &);
 
   using kindt = verilog_rtl_definitiont::kindt;
@@ -1535,6 +1536,115 @@ exprt verilog_transition_relationt::hold_sample(
   return value;
 }
 
+// Visit a linear sequence in endpoint order. All attempts at a given
+// suffix have the same future test and disposition, and carry no data.
+exprt verilog_transition_relationt::compile_attempt(
+  const verilog_rtl_propertyt &property)
+{
+  const auto &condition = property.condition;
+  const auto &ops = condition.operands();
+  exprt start = ops[0]; // Including the site guard and Observed disable.
+  exprt event = nil_exprt{};
+  exprt abort = nil_exprt{};
+  bool entering = false, accept = false;
+  exprt::operandst decisions;
+  const auto cancel = [&](exprt live) -> exprt
+  {
+    if(abort.is_nil())
+      return live;
+    if(property.is_cover() == accept)
+      decisions.push_back(and_exprt{live, abort});
+    return and_exprt{live, not_exprt{abort}};
+  };
+
+  const auto wait = [&](bool inclusive)
+  {
+    const auto name =
+      id2string(module) + "::$wait@" + std::to_string(gated_history.size());
+    symbolt stage{name, bool_typet{}, ID_Verilog};
+    stage.module = module;
+    stage.is_auxiliary = stage.is_state_var = true;
+    stage.location = condition.source_location();
+    if(symbol_table.has_symbol(name))
+      throw errort().with_location(stage.location)
+        << "duplicate wait symbol " << name;
+
+    // Kill older tokens before merging them with a fresh start. A
+    // consequent-local abort does not apply while awaiting its first edge.
+    exprt ready = stage.symbol_expr();
+    if(ops.size() == 3)
+      ready = and_exprt{ready, not_exprt{ops[2]}};
+    if(!entering)
+      ready = cancel(ready);
+    if(inclusive)
+      ready = or_exprt{ready, start};
+    exprt next = and_exprt{ready, not_exprt{event}};
+    if(!inclusive)
+      next = or_exprt{next, start};
+    gated_history.push_back({std::move(stage), lower(next), false_exprt{}});
+    start = and_exprt{event, ready};
+  };
+
+  const auto visit =
+    [&](auto &&self, const exprt &e, unsigned delay, bool antecedent) -> void
+  {
+    if(e.id() == ID_sva_cycle_delay)
+    {
+      const auto &link = to_sva_cycle_delay_expr(e);
+      self(self, link.lhs(), delay, antecedent);
+      self(self, link.rhs(), numeric_cast_v<unsigned>(link.from()), antecedent);
+    }
+    else if(
+      e.id() == ID_sva_overlapped_implication ||
+      e.id() == ID_sva_non_overlapped_implication)
+    {
+      const auto &link = to_sva_implication_base_expr(e);
+      self(self, link.antecedent(), delay, true);
+      self(
+        self,
+        link.consequent(),
+        e.id() == ID_sva_non_overlapped_implication,
+        false);
+    }
+    else if(e.id() == ID_verilog_clocked)
+    {
+      const auto &target = e.operands()[0];
+      const bool switched = event.is_not_nil() && target != event;
+      event = target;
+      if(switched && delay == 0)
+        wait(true);
+      for(unsigned i = 0; i < delay; ++i)
+        wait(false);
+      if(entering)
+      {
+        start = cancel(start);
+        entering = false;
+      }
+      const auto &test = e.operands()[1];
+      if(!antecedent && !property.is_cover())
+        decisions.push_back(and_exprt{start, not_exprt{test}});
+      start = and_exprt{start, test};
+    }
+    else
+    {
+      const auto &scope = to_sva_abort_expr(e);
+      entering = true;
+      accept = e.id() == ID_sva_accept_on || e.id() == ID_sva_sync_accept_on;
+      abort = scope.condition();
+      if(abort.id() == ID_verilog_clocked)
+        abort = conjunction(abort.operands());
+      self(self, scope.property(), delay, antecedent);
+    }
+  };
+  visit(visit, ops[1], 0, false);
+  if(property.is_cover())
+  {
+    decisions.push_back(start);
+    return disjunction(decisions);
+  }
+  return not_exprt{disjunction(decisions)};
+}
+
 void verilog_transition_relationt::lower_clocked_predicates(verilog_rtlt &rtl)
 {
   // Full equality includes layout attributes. Source positions, query
@@ -1546,9 +1656,7 @@ void verilog_transition_relationt::lower_clocked_predicates(verilog_rtlt &rtl)
     auto &condition = property.condition;
     if(condition.id() != ID_verilog_clocked)
       continue;
-    auto &ops = condition.operands();
-    auto body = ops[1];
-    body.visit_post(
+    condition.visit_post(
       [&](exprt &sample)
       {
         if(sample.id() != ID_verilog_sample_history)
@@ -1596,11 +1704,8 @@ void verilog_transition_relationt::lower_clocked_predicates(verilog_rtlt &rtl)
           }
         }
       });
-    const auto fire = ops[0];
-    if(property.is_cover())
-      condition = and_exprt{fire, body};
-    else
-      condition = or_exprt{not_exprt{fire}, body};
+    condition = compile_attempt(property);
+    property.is_sequence = false; // Already a completed Boolean hit.
   }
 }
 

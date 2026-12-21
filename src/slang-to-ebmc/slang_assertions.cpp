@@ -261,15 +261,23 @@ void check_assertion_bindings(
 
 // Check executable effects before any property-local recovery. A call
 // nested in a conversion can write RTL even if its result is discarded.
-bool has_effect(const Expression &expr, bool match, const design_indext *design)
+bool has_effect(
+  const Expression &expr,
+  bool match,
+  const design_indext *design,
+  bool allow_samples)
 {
   bool effect = false;
   expr.visit(makeVisitor(
     [&](auto &v, const CallExpression &call)
     {
+      const bool sample = allow_samples && call.isSystemCall() &&
+                          (call.getSubroutineName() == "$inferred_disable" ||
+                           system_function(call.getSubroutineName()) ==
+                             system_functiont::sampled);
       if(
         call.hasOutputArgs() ||
-        (design ? !design->pure_call(call) : !call.isSystemCall()))
+        (!sample && (design ? !design->pure_call(call) : !call.isSystemCall())))
         effect = true;
       v.visitDefault(call);
     },

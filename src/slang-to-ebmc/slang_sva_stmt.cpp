@@ -329,6 +329,9 @@ void sva_lowerert::guard_history(const Statement &body)
 
 std::optional<exprt> sva_lowerert::default_disable(const Expression &pending)
 {
+  // In slot mode bind the default at each use, with its sampling event.
+  if(ctx.semantics.multi_clock)
+    return {};
   try
   {
     const auto local = ctx.recovery.property_scope();
@@ -1051,71 +1054,186 @@ exprt sva_lowerert::assertion_expr(
   ctx.gap(at, "property " + std::string(toString(kind)));
 }
 
-// Resolve the bound leading event through named bodies before lowering
-// operands. A clock on a sampled function cannot clock the whole assertion.
+// Keep each atom's local event through hierarchy binding. Only the leading
+// event launches an attempt and is qualified by a procedural site guard.
 exprt sva_lowerert::clocked_predicate(
   const ConcurrentAssertionStatement &a,
   bool module_level)
 {
   const auto at = a.sourceRange.start();
   if(
-    (a.assertionKind != AssertionKind::Assert &&
-     a.assertionKind != AssertionKind::Assume &&
-     a.assertionKind != AssertionKind::CoverProperty) ||
-    ctx.compilation.getDefaultDisable(*current.names.scope))
-    ctx.gap(
-      at,
-      "unsupported assertion kind or default disable in --slang-multi-clock");
+    a.assertionKind != AssertionKind::Assert &&
+    a.assertionKind != AssertionKind::Assume &&
+    a.assertionKind != AssertionKind::CoverProperty &&
+    a.assertionKind != AssertionKind::CoverSequence)
+    ctx.gap(at, "unsupported assertion kind in --slang-multi-clock");
   if(!module_level && !current.process_event)
     ctx.gap(at, "concurrent assertion outside an edge-triggered process");
-  exprt edge = module_level ? nil_exprt{} : *current.process_event;
-  const AssertionExpr *body = &a.propertySpec;
-  for(;;)
+
+  const auto predicate =
+    [&](const Expression &e, const exprt &edge, bool control)
   {
-    if(const auto *clock = body->as_if<ClockingAssertionExpr>())
+    if(has_effect(e, false, &ctx.design, true))
+      ctx.gap(e.sourceRange.start(), "effectful assertion operand");
+    auto &samples = assertions.samples;
+    samples.edge = &edge;
+    samples.control = control;
+    const ScopeGuard restore(
+      [&]
+      {
+        samples.edge = nullptr;
+        samples.control = false;
+      });
+    return boolean(exprs.expression(e));
+  };
+
+  exprt first = nil_exprt{}, last = nil_exprt{};
+  const Expression *disable = nullptr;
+  bool implication = false, abort = false;
+  exprt scope_edge = nil_exprt{}, explicit_edge = nil_exprt{};
+  const auto lower = [&](
+                       auto &&self,
+                       const AssertionExpr &item,
+                       exprt edge,
+                       unsigned delay,
+                       bool range) -> exprt
+  {
+    const auto loc = item.syntax ? item.syntax->sourceRange().start() : at;
+    if(const auto *clock = item.as_if<ClockingAssertionExpr>())
     {
       if(!inferred_clock(*clock))
       {
-        auto explicit_edge = exprs.sampling_edge(clock->clocking);
-        if(edge.is_not_nil() && edge != explicit_edge)
-          ctx.gap(at, "conflicting assertion clocks");
-        edge = std::move(explicit_edge);
+        edge = exprs.sampling_edge(clock->clocking);
+        if(explicit_edge.is_not_nil() && explicit_edge != edge)
+          ctx.gap(loc, "conflicting assertion clocks");
+        explicit_edge = edge;
       }
-      body = &clock->expr;
-      continue;
+      return self(self, clock->expr, edge, delay, range);
     }
-    const auto *simple = body->as_if<SimpleAssertionExpr>();
-    if(!simple || simple->repetition)
-      ctx.gap(
-        at, "temporal concurrent or deferred assertion in --slang-multi-clock");
-    if(const auto *call = simple->expr.as_if<AssertionInstanceExpression>())
+    if(const auto *d = item.as_if<DisableIffAssertionExpr>())
     {
-      if(!call->localVars.empty())
-        ctx.gap(at, "assertion locals in --slang-multi-clock");
-      body = &call->body;
-      continue;
+      if(disable || first.is_not_nil() || abort)
+        ctx.gap(loc, "nested disable iff in --slang-multi-clock");
+      disable = &d->condition;
+      return self(self, d->expr, edge, delay, range);
     }
-    if(edge.is_nil())
+    const auto atom = [&]
     {
+      if(edge.is_nil())
+        ctx.gap(loc, "missing sampling event");
+      if(first.is_nil())
+      {
+        if(!module_level && edge != *current.process_event)
+          ctx.gap(loc, "conflicting assertion clocks");
+        first = edge;
+      }
+      else if(edge != last && (delay > 1 || range))
+        ctx.gap(loc, "cross-clock delay requires ##0 or ##1");
+      last = edge;
+      explicit_edge.make_nil();
+      if(abort && scope_edge.is_nil())
+        scope_edge = edge;
+    };
+    if(const auto *s = item.as_if<SimpleAssertionExpr>(); s && !s->repetition)
+    {
+      if(const auto *call = s->expr.as_if<AssertionInstanceExpression>())
+      {
+        if(!call->localVars.empty())
+          ctx.gap(loc, "assertion locals in --slang-multi-clock");
+        return self(self, call->body, edge, delay, range);
+      }
+      atom();
+      return node(
+        ID_verilog_clocked,
+        bool_typet{},
+        {edge, predicate(s->expr, edge, false)});
+    }
+    if(const auto *seq = item.as_if<SequenceConcatExpr>())
+    {
+      exprt lhs = nil_exprt{};
+      for(const auto &part : seq->elements)
+      {
+        const auto start = part.delayRange.start();
+        if(!start)
+        {
+          lhs = self(self, *part.sequence, edge, delay, range);
+          continue;
+        }
+        const auto ticks = part.delay.min;
+        if(part.delay.max != ticks)
+          ctx.gap(start, "variable or unbounded sequence delay");
+        if(ticks > 4096)
+          ctx.gap(start, "sequence delay exceeds 4096 wait stages");
+        if(lhs.is_nil())
+        {
+          // A leading ##k has an implicit true source at the local event.
+          atom();
+          lhs = node(ID_verilog_clocked, bool_typet{}, {edge, true_exprt{}});
+        }
+        auto written = ctx.design.delays.find(start);
+        const bool ranged =
+          written != ctx.design.delays.end() && written->second->range;
+        auto rhs = self(self, *part.sequence, edge, ticks, ranged);
+        lhs = sva_cycle_delay_exprt{
+          std::move(lhs), from_integer(ticks, integer_typet{}), std::move(rhs)};
+      }
+      if(lhs.is_not_nil())
+        return lhs;
+    }
+    using B = BinaryAssertionOperator;
+    if(const auto *b = item.as_if<BinaryAssertionExpr>();
+       b && !implication &&
+       (b->op == B::OverlappedImplication ||
+        b->op == B::NonOverlappedImplication))
+    {
+      implication = true;
+      auto lhs = self(self, b->left, edge, delay, range);
+      auto rhs =
+        self(self, b->right, edge, b->op == B::NonOverlappedImplication, false);
+      if(b->op == B::OverlappedImplication)
+        return sva_overlapped_implication_exprt{std::move(lhs), std::move(rhs)};
+      return sva_non_overlapped_implication_exprt{
+        std::move(lhs), std::move(rhs)};
+    }
+    if(const auto *op = item.as_if<AbortAssertionExpr>(); op && !abort)
+    {
+      abort = true;
+      auto operand = self(self, op->expr, edge, delay, range);
+      if(op->isSync && edge != scope_edge)
+        ctx.gap(loc, "ambiguous synchronous abort clock");
+      auto condition = predicate(op->condition, scope_edge, true);
+      if(op->isSync)
+        condition =
+          node(ID_verilog_clocked, bool_typet{}, {scope_edge, condition});
+      return sva_abort_exprt{
+        abort_id(*op), std::move(condition), std::move(operand)};
+    }
+    ctx.gap(
+      loc,
+      "temporal concurrent or deferred assertion outside the deterministic "
+      "fragment");
+  };
+
+  exprt edge = module_level ? nil_exprt{} : *current.process_event;
+  if(module_level)
+    if(
       const auto *block =
-        ctx.compilation.getDefaultClocking(*current.names.scope);
-      if(!block)
-        ctx.gap(at, "missing sampling event");
+        ctx.compilation.getDefaultClocking(*current.names.scope))
       edge = exprs.sampling_edge(block->as<ClockingBlockSymbol>().getEvent());
-    }
-    assertions.samples.edge = &edge;
-    const ScopeGuard restore([&] { assertions.samples.edge = nullptr; });
-    auto predicate = boolean(exprs.expression(simple->expr));
-    auto result = node(ID_verilog_clocked, bool_typet{}, {edge, predicate});
-    result.add_source_location() = location(ctx.sources, at);
-    if(a.propertySpec.syntax)
-    {
-      auto source = a.propertySpec.syntax->toString();
-      std::replace(source.begin(), source.end(), '\n', ' ');
-      result.set("#source", source);
-    }
-    return result;
+  auto body = lower(lower, a.propertySpec, edge, 0, false);
+  if(!disable)
+    disable = ctx.compilation.getDefaultDisable(*current.names.scope);
+  auto result = node(ID_verilog_clocked, bool_typet{}, {first, body});
+  if(disable)
+    result.add_to_operands(predicate(*disable, first, true));
+  result.add_source_location() = location(ctx.sources, at);
+  if(a.propertySpec.syntax)
+  {
+    auto source = a.propertySpec.syntax->toString();
+    std::replace(source.begin(), source.end(), '\n', ' ');
+    result.set("#source", source);
   }
+  return result;
 }
 
 exprt sva_lowerert::property_condition(
