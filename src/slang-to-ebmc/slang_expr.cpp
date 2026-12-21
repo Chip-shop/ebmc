@@ -1239,7 +1239,9 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
         ctx.gap(at, "unbound assertion local");
       return it->second;
     }
-    if(!as_lvalue && procedure.unwritten_locals.count(&ref->symbol))
+    if(
+      !as_lvalue && procedure.unwritten_locals.count(&ref->symbol) &&
+      !procedure.covered_reads.count(ref))
     {
       if(procedure.subroutine)
         ctx.gap(at, "read before local assignment");

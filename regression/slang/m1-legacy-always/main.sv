@@ -73,8 +73,23 @@ module expression_sensitivity(input wire clk, a, b, output reg q);
   p: assert property (@(posedge clk) q == (a | b));
 endmodule
 
-module incomplete(input bit clk, a, b, c, output bit y, z);
+module incomplete(input bit clk, a, b, c, input bit [3:0] d, e, output bit y, z);
+  bit x;
+  bit [1:0] pair;
+  always @(d[0]) x = d[1];
+  always @(e[1:0]) pair = e[2:1];
   always @(a) y = b;
   always @(a or b) z = a & b & c;
   p: assert property (@(posedge clk) y == b && z == (a & b & c));
+endmodule
+
+module slices(input bit clk, input bit [3:0] a, b, input bit [1:0] i);
+  bit x, y, z;
+  bit [1:0] pair;
+  always @(a[0]) x = a[0];
+  always @(a) y = a[1];
+  always @(a[i] or i) z = a[2] ^ a[i];
+  always @(b[1] or b[2]) pair = b[1 +: 2];
+  p: assert property (@(posedge clk)
+    x == a[0] && y == a[1] && z == (a[2] ^ a[i]) && pair == b[2:1]);
 endmodule
