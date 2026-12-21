@@ -1341,9 +1341,10 @@ exprt sva_lowerert::property_condition(
       (parent && ctx.compilation.getDefaultDisable(*parent) == fallback))
       ctx.gap(at, "inherited generate disable iff");
   }
-  const bool bound_input =
-    !flat_scope && module_level && disable && timing && !fallback &&
-    (current.names.top || state_predicate(body)) && shared_clock(clock);
+  // The clock proof follows direct input bindings through the entire
+  // hierarchy. Check the reset's own input origin in disable_condition.
+  const bool bound_input = !flat_scope && module_level && disable && timing &&
+                           !fallback && shared_clock(clock);
   if(
     !flat_scope && !ctx.design.process_clocks.empty() &&
     (disable || fallback) && !bound_input)
@@ -1378,8 +1379,9 @@ exprt sva_lowerert::property_condition(
       const auto *s = ctx.design.canonical(process_edge(t));
       ok &= s && ctx.design.assertion_clocks.count(s) != 0;
     };
-    const bool monitor =
-      current.names.top && !ctx.design.process_clocks.empty();
+    const bool child_monitor = bound_input && !current.names.top;
+    const bool monitor = (current.names.top || child_monitor) &&
+                         !ctx.design.process_clocks.empty();
     const auto signal = [&](const ValueSymbol &s)
     {
       return monitor &&
@@ -1418,7 +1420,9 @@ exprt sva_lowerert::property_condition(
           (monitor && e.symbol.kind == SymbolKind::EnumValue &&
            folded_int(e)) ||
           (signal(e.symbol) &&
-           ctx.symbols.lookup_ref(ctx.identifiers.at(&e.symbol)).is_output))
+           (ctx.symbols.lookup_ref(ctx.identifiers.at(&e.symbol)).is_output ||
+            (child_monitor &&
+             ctx.symbols.lookup_ref(ctx.identifiers.at(&e.symbol)).is_input))))
           return;
         if(
           (ctx.design.clocks || (monitor && bound_input)) && !checking_wire &&
@@ -1626,6 +1630,8 @@ exprt sva_lowerert::property_condition(
             ok &= folded_int(c).has_value();
           else if(c.arguments().size() != 1)
             ok = false;
+          else if(child_monitor && (name == "$onehot" || name == "$onehot0"))
+            c.arguments()[0]->visit(v);
           else if(c.arguments()[0]->type->isFourState())
             ok &= name == "$clog2" && folded_int(c).has_value();
           else
