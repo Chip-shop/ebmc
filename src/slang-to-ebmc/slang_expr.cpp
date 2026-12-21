@@ -1542,15 +1542,16 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
          it != ctx.reset_targets.end())
       {
         const auto *writer = procedure.process;
+        auto whole = it->second.find(std::nullopt);
         if(
-          !writer || procedure.subroutine ||
-          (writer != it->second.owner &&
+          whole == it->second.end() || !writer || procedure.subroutine ||
+          (writer != whole->second.owner &&
            (writer->procedureKind != ProceduralBlockKind::Initial ||
             ctx.design.timed_initials.contains(writer) ||
             writer->getParentScope()->getContainingInstance() !=
               ref->symbol.getParentScope()->getContainingInstance())))
           ctx.gap(at, "outside write to async-reset variable");
-        return ctx.symbols.lookup_ref(it->second.backing).symbol_expr();
+        return ctx.symbols.lookup_ref(whole->second.backing).symbol_expr();
       }
     return ctx.symbols.lookup_ref(found->second).symbol_expr();
   }
@@ -2263,6 +2264,18 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   }
   if(const auto *s = e.as_if<ElementSelectExpression>())
   {
+    if(as_lvalue && s->value().as_if<NamedValueExpression>())
+      if(auto it = ctx.reset_targets.find(s->value().getSymbolReference());
+         it != ctx.reset_targets.end() && !it->second.contains(std::nullopt))
+      {
+        auto lane = it->second.find(integer_constant(s->selector()));
+        if(
+          lane == it->second.end() || procedure.subroutine ||
+          has_effect(s->selector(), false, &ctx.design) ||
+          lane->second.owner != procedure.process)
+          ctx.gap(at, "outside write to async-reset element");
+        return ctx.symbols.lookup_ref(lane->second.backing).symbol_expr();
+      }
     auto src = expression(s->value(), as_lvalue);
     if(!ctx.semantics.four_state && is_four_valued(src))
       ctx.gap(at, "four-state bit select");
