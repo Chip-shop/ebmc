@@ -248,6 +248,8 @@ struct procedure_statet
   // Definite assignment tracks subroutine locals or, in a legacy always,
   // signals absent from the event list that could still read their entry value.
   std::set<const Symbol *> unwritten_locals;
+  // A listed slice can cover one read of a pending symbol but not another.
+  std::set<const Expression *> covered_reads;
   std::map<const Symbol *, exprt> iterators;
   struct named_blockt
   {

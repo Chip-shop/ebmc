@@ -1413,6 +1413,21 @@ exprt statement_lowerert::event_term(
     {std::move(signal)});
 }
 
+using bit_rangest = std::set<std::pair<uint64_t, uint64_t>>;
+
+static bool covers(const bit_rangest &ranges, uint64_t first, uint64_t last)
+{
+  for(const auto &[lo, hi] : ranges)
+  {
+    if(lo > first)
+      break;
+    if(hi >= last)
+      return true;
+    first = std::max(first, hi + 1);
+  }
+  return false;
+}
+
 verilog_statementt statement_lowerert::timed_body(const TimedStatement &timed)
 {
   if(
@@ -1423,22 +1438,51 @@ verilog_statementt statement_lowerert::timed_body(const TimedStatement &timed)
 
   // Only reads of entry values depend on the event list. Reuse the
   // existing checks for a full blocking assignment on every path.
-  auto &pending = procedure.unwritten_locals;
-  timed.stmt.visit(makeVisitor(
-    [&](auto &, const ValueExpressionBase &ref)
+  EvalContext eval(current.names.scope->asSymbol());
+  std::map<const Symbol *, bit_rangest> listed;
+  // A dynamic select or a whole reference on either side retains the
+  // symbol-level check. ValuePath also visits reads in the selectors.
+  const auto selected = [](const ValuePath &path)
+  { return path.isFullyStatic() && path.fullExpr != path.rootExpr; };
+  const auto visit_paths = [&](const auto &node, auto visit)
+  {
+    auto visitor = makeVisitor([&](auto &, const Expression &e)
+                               { ValuePath::visitPaths(e, eval, visit); });
+    node.visit(visitor);
+  };
+  visit_paths(
+    timed.timing,
+    [&](const ValuePath &path)
     {
-      const auto &s = ref.symbol;
-      if(s.kind != SymbolKind::Net && s.kind != SymbolKind::Variable)
+      if(const auto *s = path.rootSymbol())
+        listed[s].insert(
+          selected(path) ? path.lspBounds
+                         : std::pair<uint64_t, uint64_t>{0, UINT64_MAX});
+    });
+  visit_paths(
+    timed.stmt,
+    [&](const ValuePath &path)
+    {
+      const auto *s = path.rootSymbol();
+      if(!s || (s->kind != SymbolKind::Net && s->kind != SymbolKind::Variable))
         return;
-      const auto scope = s.getParentScope()->asSymbol().kind;
+      const auto scope = s->getParentScope()->asSymbol().kind;
       if(
-        scope == SymbolKind::InstanceBody || scope == SymbolKind::GenerateBlock)
-        pending.insert(&s);
-    }));
-  auto listed = makeVisitor([&](auto &, const ValueExpressionBase &ref)
-                            { pending.erase(&ref.symbol); });
-  timed.timing.visit(listed);
-  const ScopeGuard clear([&] { pending.clear(); });
+        scope != SymbolKind::InstanceBody && scope != SymbolKind::GenerateBlock)
+        return;
+      const auto it = listed.find(s);
+      const auto [lo, hi] = path.lspBounds;
+      if(it != listed.end() && (!selected(path) || covers(it->second, lo, hi)))
+        procedure.covered_reads.insert(path.rootExpr);
+      else
+        procedure.unwritten_locals.insert(s);
+    });
+  const ScopeGuard clear(
+    [&]
+    {
+      procedure.unwritten_locals.clear();
+      procedure.covered_reads.clear();
+    });
   return statement(timed.stmt, true);
 }
 
