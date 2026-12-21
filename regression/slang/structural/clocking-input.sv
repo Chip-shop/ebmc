@@ -4,8 +4,10 @@ module main(input bit clk, a, b);
     input a, b;
 `ifdef DRIVE
     output q;
-`else
+`elsif ZERO
     input #0 saved = q;
+`else
+    input #1step saved = q;
 `endif
   endclocking
 `ifdef DRIVE

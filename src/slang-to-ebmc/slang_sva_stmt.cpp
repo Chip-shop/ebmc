@@ -1,6 +1,7 @@
 #include <util/arith_tools.h>
 #include <util/mathematical_types.h>
 
+#include <ebmc/ebmc_error.h>
 #include <slang/analysis/ClockInference.h>
 #include <slang/ast/EvalContext.h>
 #include <slang/syntax/AllSyntax.h>
@@ -118,10 +119,14 @@ void sva_lowerert::clocking_item(const ClockingBlockSymbol &block)
     {
       const auto *delay =
         skew.delay ? skew.delay->as_if<DelayControl>() : nullptr;
+      if(delay && exprs.integer_constant(delay->expr) == 0)
+        throw ebmc_errort{}.with_exit_code(2).with_location(
+          location(ctx.sources, delay->sourceRange.start()))
+          << "slang frontend: Observed-region #0 clocking input sampling "
+             "is not supported in the pre-edge cycle model";
       return skew.edge == EdgeKind::None &&
              (!skew.delay ||
-              skew.delay->kind == TimingControlKind::OneStepDelay ||
-              (delay && exprs.integer_constant(delay->expr) == 0));
+              skew.delay->kind == TimingControlKind::OneStepDelay);
     };
     if(
       !supported(block.getDefaultInputSkew()) ||
