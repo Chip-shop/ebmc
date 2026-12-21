@@ -193,7 +193,9 @@ struct lowering_contextt
     std::vector<std::pair<const Expression *, const Expression *>> branches;
     irep_idt backing;
   };
-  std::map<const Symbol *, reset_targett> reset_targets{};
+  // A null index denotes one owner for the entire variable.
+  using reset_elementst = std::map<std::optional<int64_t>, reset_targett>;
+  std::map<const Symbol *, reset_elementst> reset_targets{};
 
   [[noreturn]] void gap(SourceLocation at, std::string what) const;
   void add(symbolt symbol);

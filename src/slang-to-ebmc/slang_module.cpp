@@ -1,4 +1,5 @@
 #include <util/arith_tools.h>
+#include <util/bitvector_expr.h>
 #include <util/mathematical_types.h>
 
 #include <ebmc/ebmc_error.h>
@@ -479,9 +480,9 @@ void loweringt::declare_reset(
       ctx.gap(p.location, "non-single-clock posedge");
   }
 
-  // Every asynchronous arm must assign the same set of whole variables
-  // once. Collect all arms before changing ownership of any symbol.
-  std::map<const ValueSymbol *, lowering_contextt::reset_targett> targets;
+  // Every asynchronous arm must assign the same set of targets once.
+  using keyt = std::pair<const ValueSymbol *, std::optional<int64_t>>;
+  std::map<keyt, lowering_contextt::reset_targett> targets;
   std::size_t arm = 0;
   auto collect = [&](auto &&self, const Statement &stmt) -> void
   {
@@ -501,22 +502,41 @@ void loweringt::declare_reset(
     }
     const auto *e = stmt.as_if<ExpressionStatement>();
     const auto *a = e ? e->expr.as_if<AssignmentExpression>() : nullptr;
-    const auto *lhs = a ? a->left().as_if<NamedValueExpression>() : nullptr;
+    const auto *select =
+      a ? a->left().as_if<ElementSelectExpression>() : nullptr;
+    const auto *lhs =
+      a ? (select ? select->value() : a->left()).as_if<NamedValueExpression>()
+        : nullptr;
     if(
       !lhs || !a->isNonBlocking() || a->timingControl ||
       lhs->symbol.kind != SymbolKind::Variable ||
       lhs->symbol.getParentScope()->getContainingInstanceOrChecker() !=
         p.getParentScope()->getContainingInstance() ||
-      ctx.reset_targets.contains(&lhs->symbol) ||
       !ctx.identifiers.contains(&lhs->symbol))
       reject();
     EvalContext eval(p);
     const auto constant = a->right().eval(eval);
     if(
-      !constant.isInteger() || constant.integer().hasUnknown() ||
-      !eval.getAllDiagnostics().empty())
+      (!constant.isInteger() && !constant.isUnpacked()) ||
+      constant.hasUnknown() || !eval.getAllDiagnostics().empty())
       reject();
-    auto &branches = targets[&lhs->symbol].branches;
+    std::optional<int64_t> index;
+    if(select)
+    {
+      const auto &type = lhs->type->getCanonicalType();
+      if(
+        !type.as_if<PackedArrayType>() &&
+        !type.as_if<FixedSizeUnpackedArrayType>())
+        reject();
+      const auto range = type.getFixedRange();
+      index = exprs.integer_constant(select->selector());
+      if(
+        !index || *index < range.lower() || *index > range.upper() ||
+        has_effect(select->selector(), false, &design) ||
+        lhs->symbol.getInitializer())
+        reject();
+    }
+    auto &branches = targets[{&lhs->symbol, index}].branches;
     if(branches.size() != arm)
       reject();
     branches.emplace_back(reset->tests[arm]->conditions[0].expr, &a->right());
@@ -526,20 +546,33 @@ void loweringt::declare_reset(
     collect(collect, test->ifTrue);
     ++arm;
   }
-  for(auto &[symbol, target] : targets)
+  for(auto &[key, target] : targets)
   {
-    if(target.branches.size() != arm)
-      reject();
+    const auto &[symbol, index] = key;
+    auto &elements = ctx.reset_targets[symbol];
     auto &q = ctx.symbols.get_writeable_ref(ctx.identifiers.at(symbol));
-    if(!q.is_lvalue || design.declaration_attributes.contains(q.name))
+    if(
+      target.branches.size() != arm ||
+      design.declaration_attributes.contains(q.name) ||
+      (elements.empty() ? !q.is_lvalue
+                        : !index || elements.contains(std::nullopt) ||
+                            elements.contains(index)))
       reject();
     q.is_lvalue = false;
-    auto reg = current.named_symbol(
-      ctx, "$async_reg$" + id2string(q.base_name), q.type, p.location);
+    auto name = "$async_reg$" + id2string(q.base_name);
+    auto type = q.type;
+    if(index)
+    {
+      name += "$" + std::to_string(*index);
+      type = q.type.id() == ID_array
+               ? to_verilog_array_type(q.type).element_type()
+               : typet{bool_typet{}};
+    }
+    auto reg = current.named_symbol(ctx, name, type, p.location);
     reg.is_lvalue = true;
     target.owner = &p;
     target.backing = reg.name;
-    ctx.reset_targets.emplace(symbol, std::move(target));
+    elements.emplace(index, std::move(target));
     ctx.add(std::move(reg));
   }
 }
@@ -618,18 +651,46 @@ void loweringt::declaration_item(const ValueSymbol &s)
   if(auto it = ctx.reset_targets.find(&s); it != ctx.reset_targets.end())
   {
     // The public symbol remains the read path for ports, SVA and injection.
-    const auto &target = it->second;
-    const auto &reg = ctx.symbols.lookup_ref(target.backing);
-    declaration(reg, ID_reg, initializer, nullptr, nullptr);
+    const auto &elements = it->second;
+    const auto mux = [&](const lowering_contextt::reset_targett &target)
+    {
+      const auto &reg = ctx.symbols.lookup_ref(target.backing);
+      declaration(reg, ID_reg, initializer, nullptr, nullptr);
+      exprt value = reg.symbol_expr();
+      for(auto b = target.branches.rbegin(); b != target.branches.rend(); ++b)
+        value = if_exprt{
+          boolean(exprs.expression(*b->first)),
+          exprs.assignment_value(*b->second, reg.type),
+          std::move(value)};
+      return value;
+    };
+    exprt visible;
+    if(elements.contains(std::nullopt))
+      visible = mux(elements.at(std::nullopt));
+    else
+    {
+      // All generated processes are indexed now. Never manufacture values
+      // for unowned lanes. Unpacked arrays and concatenations start at the
+      // left bound, packed arrays at the right.
+      const auto range = s.getType().getFixedRange();
+      if(elements.size() != range.width())
+        ctx.gap(s.location, "async-reset always_ff body not canonical");
+      exprt::operandst parts;
+      for(const auto &[index, target] : elements)
+        parts.push_back(mux(target));
+      if(
+        range.isDescending() !=
+        (symbol.type.get(ID_C_verilog_type) == ID_verilog_packed_array))
+        std::reverse(parts.begin(), parts.end());
+      if(symbol.type.id() == ID_array)
+        visible =
+          array_exprt{std::move(parts), to_verilog_array_type(symbol.type)};
+      else
+        visible = concatenation_exprt{std::move(parts), symbol.type};
+    }
     initializer = nullptr;
     verilog_module_itemt item{ID_continuous_assign};
     item.add_source_location() = symbol.location;
-    exprt visible = reg.symbol_expr();
-    for(auto it = target.branches.rbegin(); it != target.branches.rend(); ++it)
-      visible = if_exprt{
-        boolean(exprs.expression(*it->first)),
-        exprs.assignment_value(*it->second, symbol.type),
-        std::move(visible)};
     item.operands().push_back(
       equal_exprt{symbol.symbol_expr(), std::move(visible)});
     current.items.module_items().push_back(std::move(item));
