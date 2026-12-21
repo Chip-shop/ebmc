@@ -1426,6 +1426,13 @@ irep_idt sva_lowerert::binary_property_id(B op)
                                : ID_nil;
 }
 
+irep_idt sva_lowerert::abort_id(const AbortAssertionExpr &op)
+{
+  const bool accept = op.action == AbortAssertionExpr::Accept;
+  return op.isSync ? (accept ? ID_sva_sync_accept_on : ID_sva_sync_reject_on)
+                   : (accept ? ID_sva_accept_on : ID_sva_reject_on);
+}
+
 std::optional<exprt> sva_lowerert::temporal_property(
   const AssertionExpr &a,
   AssertionKind kind,
@@ -1528,12 +1535,10 @@ std::optional<exprt> sva_lowerert::temporal_property(
   }
   if(auto *abort = a.as_if<AbortAssertionExpr>())
   {
-    const bool accept = abort->action == AbortAssertionExpr::Accept;
-    const auto id = abort->isSync
-                      ? (accept ? ID_sva_sync_accept_on : ID_sva_sync_reject_on)
-                      : (accept ? ID_sva_accept_on : ID_sva_reject_on);
     return node(
-      id, t, {disable_condition(abort->condition), property(abort->expr)});
+      abort_id(*abort),
+      t,
+      {disable_condition(abort->condition), property(abort->expr)});
   }
   return {};
 }

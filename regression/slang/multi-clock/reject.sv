@@ -8,7 +8,7 @@ module main(input clk, a, b);
 `elsif FEEDBACK
   always @(posedge (clk & q)) q <= !q;
 `elsif ABORT
-  p: assert property (@(posedge clk) accept_on (a) b);
+  p: assert property (@(posedge clk) accept_on (a) reject_on (b) b);
 `elsif FINAL
   always @(posedge clk) assert final (a);
 `elsif ZERO
@@ -19,7 +19,7 @@ module main(input clk, a, b);
 `elsif WAIT
   initial repeat (2) @(posedge clk) q = 1;
 `elsif SVA
-  p: assert property (@(posedge clk) a |=> @(posedge b) q);
+  p: assert property (@(posedge clk) a |=> @(posedge b) q |-> a);
 `else
   always @(a) q = b;
 `endif

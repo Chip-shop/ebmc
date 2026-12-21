@@ -144,7 +144,8 @@ inline bool aggregate(const typet &type)
 bool has_effect(
   const Expression &,
   bool match,
-  const design_indext *design = nullptr);
+  const design_indext *design = nullptr,
+  bool allow_samples = false);
 
 // Recovery spans the whole design, including module changes.
 struct recovery_statet
@@ -280,6 +281,7 @@ struct sampling_statet
 {
   const Symbol *active = nullptr;
   const exprt *edge = nullptr;
+  bool control = false; // Abort or disable condition.
   bool shared = false;
   bool monitor = false;
   // Earliest frame after an attempt's start for each sampled call.

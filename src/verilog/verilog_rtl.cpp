@@ -5594,7 +5594,15 @@ void verilog_rtl_buildert::lower_events()
 
   // S uses the same settled expression as L with each primary input
   // replaced by its unique saved level. M uses D1 and the current inputs.
-  std::map<irep_idt, exprt> previous, middle;
+  // O differs from M only for storage updated by the second wave.
+  enum regiont
+  {
+    PRE,
+    ACTIVE,
+    MIDDLE,
+    OBSERVED
+  };
+  std::map<irep_idt, exprt> previous, middle, observed;
   std::set<irep_idt> saved_inputs;
   std::map<irep_idt, verilog_rtlt::slice_value_mapt> first_writes;
   auto saved = [&](const symbolt &input)
@@ -5620,12 +5628,15 @@ void verilog_rtl_buildert::lower_events()
     return p.symbol_expr();
   };
   auto view =
-    [&](auto &&self, exprt e, bool mid, const source_locationt &loc) -> exprt
+    [&](auto &&self, exprt e, regiont region, const source_locationt &loc)
+    -> exprt
   {
     if(e.id() == ID_symbol)
     {
       const auto id = to_symbol_expr(e).get_identifier();
-      auto &cache = mid ? middle : previous;
+      auto &cache = region == PRE      ? previous
+                    : region == MIDDLE ? middle
+                                       : observed;
       if(auto it = cache.find(id); it != cache.end())
         return it->second;
       const auto driver = drivers.find(id);
@@ -5636,12 +5647,12 @@ void verilog_rtl_buildert::lower_events()
       if(
         driver != drivers.end() && driver->second.is_not_nil() &&
         !inputs.count(id))
-        e = self(self, driver->second, mid, loc);
+        e = self(self, driver->second, region, loc);
       else if(
         driver == drivers.end() && inputs.count(id) &&
         defs == rtl.identifier_map.end())
       {
-        if(!mid)
+        if(region == PRE)
           e = saved(ns.lookup(id));
       }
       else if(
@@ -5650,8 +5661,15 @@ void verilog_rtl_buildert::lower_events()
            ? defs->second.begin()->second.is_state_holding()
            : rtl.variables.count(id) && ns.lookup(id).is_lvalue))
       {
-        if(mid && first_writes.count(id))
+        if(region == MIDDLE && first_writes.count(id))
           e = composed_value(first_writes.at(id), to_symbol_expr(e));
+        if(region == OBSERVED && first_writes.count(id))
+        {
+          verilog_rtlt::slice_value_mapt writes;
+          for(const auto &[slice, def] : defs->second)
+            writes.emplace(slice, def.value);
+          e = composed_value(writes, to_symbol_expr(e));
+        }
       }
       else
         throw errort().with_location(loc)
@@ -5661,7 +5679,7 @@ void verilog_rtl_buildert::lower_events()
     if(e.id() == ID_nondet_symbol || e.id() == ID_side_effect)
       throw errort().with_location(loc) << "unstable event or sample source";
     for(auto &op : e.operands())
-      op = self(self, op, mid, loc);
+      op = self(self, op, region, loc);
     return e;
   };
 
@@ -5695,7 +5713,7 @@ void verilog_rtl_buildert::lower_events()
       return it->second;
     const auto &level = event.operands().front();
     const auto &loc = event.source_location();
-    auto old = view(view, level, false, loc);
+    auto old = view(view, level, PRE, loc);
     bool generated = false;
     std::set<irep_idt> sources;
     for(auto it = old.depth_begin(); it != old.depth_end(); ++it)
@@ -5721,7 +5739,7 @@ void verilog_rtl_buildert::lower_events()
       if(writer != plan.writers.end())
       {
         const auto &root = plan.processes[writer->second].clock_edge;
-        const auto source = view(view, root.operands().front(), false, loc);
+        const auto source = view(view, root.operands().front(), PRE, loc);
         if(
           source.id() == ID_symbol &&
           saved_inputs.count(source.get(ID_identifier)))
@@ -5749,14 +5767,12 @@ void verilog_rtl_buildert::lower_events()
     {
       const auto &reset = *process.reset_edge;
       const auto &level = reset.operands().front();
-      auto old = view(view, level, false, process.location);
+      auto old = view(view, level, PRE, process.location);
       if(
         old.id() != ID_symbol || !saved_inputs.count(old.get(ID_identifier)) ||
-        old == view(
-                 view,
-                 process.clock_edge.operands().front(),
-                 false,
-                 process.location))
+        old ==
+          view(
+            view, process.clock_edge.operands().front(), PRE, process.location))
         throw errort().with_location(process.location)
           << "asynchronous reset must be a distinct primary input";
       fire = or_exprt{fire, edge(reset).first};
@@ -5814,7 +5830,7 @@ void verilog_rtl_buildert::lower_events()
     {
       const auto &level = event.operands().front();
       pair.second = transition(
-        event, level, view(view, level, true, event.source_location()));
+        event, level, view(view, level, MIDDLE, event.source_location()));
     }
   for(const auto &[target, owner] : plan.writers)
   {
@@ -5825,7 +5841,7 @@ void verilog_rtl_buildert::lower_events()
     const auto &pair = edges.at(process.clock_edge);
     value =
       pair.generated
-        ? if_exprt{pair.second, view(view, value, true, process.location), first}
+        ? if_exprt{pair.second, view(view, value, MIDDLE, process.location), first}
         : first;
   }
 
@@ -5840,35 +5856,52 @@ void verilog_rtl_buildert::lower_events()
       const auto active = [&](exprt e)
       {
         return pair.generated
-                 ? if_exprt{pair.second, view(view, e, true, loc), e}
+                 ? if_exprt{pair.second, view(view, e, MIDDLE, loc), e}
                  : e;
       };
-      auto sample = [&](auto &&self, exprt e) -> exprt
+      auto sample = [&](auto &&self, exprt e, regiont region) -> exprt
       {
         if(e.get_bool("#active_capture"))
         {
+          if(region != PRE || ops[1].id() != ID_verilog_clocked)
+            throw errort().with_location(loc)
+              << "automatic capture in temporal assertion or disable iff";
           e.remove("#active_capture");
           return active(e);
         }
-        if(e.id() == ID_verilog_sample_history)
+        if(e.id() == ID_verilog_sample_history || e.id() == ID_verilog_clocked)
         {
           auto &args = e.operands();
+          args[1] = self(self, args[1], PRE);
+          if(e.get(ID_function) == "$sampled")
+            return args[1];
           args[0] = edges.at(args[0]).fired();
-          args[1] = self(self, args[1]);
-          args[3] = self(self, args[3]);
+          if(e.id() == ID_verilog_sample_history)
+            args[3] = self(self, args[3], PRE);
         }
         else if(e.id() == ID_symbol || e.id() == ID_nondet_symbol)
-          return view(view, e, false, loc);
+          return region == ACTIVE ? e : view(view, e, region, loc);
         else
           for(auto &op : e.operands())
-            op = self(self, op);
+            op = self(self, op, region);
         return e;
       };
       ops[0] = pair.fired();
       if(auto guard = plan.active_guards.find(property.identifier);
          guard != plan.active_guards.end())
         ops[0] = and_exprt{ops[0], active(guard->second)};
-      ops[1] = sample(sample, ops[1]);
+      ops[1] = sample(sample, ops[1], PRE);
+      if(ops.size() == 3)
+      {
+        // A launch begins in Observed. Only older attempts were live
+        // during changes in Active and the intermediate NBA image.
+        auto post = sample(sample, ops[2], OBSERVED);
+        ops[0] = and_exprt{ops[0], not_exprt{post}};
+        ops[2] = disjunction(
+          {sample(sample, ops[2], ACTIVE),
+           sample(sample, ops[2], MIDDLE),
+           post});
+      }
     }
     else if(auto owner = plan.checks.find(property.identifier);
             owner != plan.checks.end())
@@ -5885,7 +5918,7 @@ void verilog_rtl_buildert::lower_events()
       if(pair.generated)
       {
         auto second =
-          check(pair.second, view(view, condition, true, process.location));
+          check(pair.second, view(view, condition, MIDDLE, process.location));
         condition = property.is_cover() ? exprt{or_exprt{first, second}}
                                         : exprt{and_exprt{first, second}};
       }

@@ -550,7 +550,16 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   {
     if((!samples.active && !samples.edge) || call.arguments().size() != 1)
       ctx.gap(at, "unclocked or malformed $sampled");
-    return expression(*call.arguments().front());
+    auto value = expression(*call.arguments().front());
+    if(samples.control)
+    {
+      // Preserve an explicit sample inside an otherwise unsampled disable.
+      auto sample =
+        node(ID_verilog_sample_history, value.type(), {*samples.edge, value});
+      sample.set(ID_function, "$sampled");
+      return sample;
+    }
+    return value;
   }
   if(name == "triggered")
   {
@@ -567,6 +576,8 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   // In explicit slots, a legal argument event belongs only to this call.
   const bool explicit_clock =
     args.back()->kind == ExpressionKind::ClockingEvent;
+  if(samples.control && !explicit_clock)
+    ctx.gap(at, "unclocked history in assertion control");
   if(explicit_clock)
   {
     if(!samples.active && !samples.edge)
