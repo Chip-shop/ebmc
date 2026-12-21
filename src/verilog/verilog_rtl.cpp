@@ -32,6 +32,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "verilog_expr.h"
 #include "verilog_initializer.h"
 #include "verilog_lowering.h"
+#include "verilog_simplifier.h"
 #include "verilog_tristate.h"
 #include "verilog_typecheck_base.h"
 #include "verilog_typecheck_expr.h"
@@ -5536,12 +5537,17 @@ void verilog_rtl_buildert::build_reset_values(
     {
       const auto &assign = to_verilog_assign(statement);
       auto lhs = decompose_lhs(assign.lhs(), reset);
-      auto value = fold_and_simplify(assign.rhs());
+      auto rhs = assign.rhs();
+      ns.follow_macros(rhs);
+      // Packed arrays can fold to an aggregate of constants.
+      auto value = semantics.four_state
+                     ? rhs
+                     : verilog_constant_folding(fold_system_functions(rhs), ns);
       if(
         lhs &&
         (semantics.four_state
            ? simplify_expr(verilog_four_state_lowering(value), ns).is_constant()
-           : value.is_constant() && !has_unknown_literal(assign.rhs())))
+           : verilog_is_constant(value) && !has_unknown_literal(rhs)))
       {
         assign_to(assign.lhs(), std::move(value), reset, false);
         return;
@@ -5583,6 +5589,11 @@ void verilog_rtl_buildert::check_feedback_and_lower_events()
         to_symbol_expr(to_equal_expr(constraint).lhs()).get_identifier(),
         to_equal_expr(constraint).rhs());
   for(const auto &[id, slices] : rtl.identifier_map)
+  {
+    // A generated bank of continuous assignments can drive a sampled
+    // vector one bit at a time. Only compose a complete, disjoint driver.
+    verilog_rtlt::slice_value_mapt parts;
+    mp_integer next = 0;
     for(const auto &[slice, def] : slices)
     {
       if(!def.cyclic_slices.empty())
@@ -5590,9 +5601,23 @@ void verilog_rtl_buildert::check_feedback_and_lower_events()
           << (semantics.four_state
                 ? "combinational feedback with --four-state"
                 : "combinational feedback in --slang-multi-clock");
-      if(def.is_wire() && slice == whole_slice(ns.lookup(id).symbol_expr()))
+      if(!def.is_wire())
+        continue;
+      if(slice == whole_slice(ns.lookup(id).symbol_expr()))
         drive(id, def.value);
+      else if(semantics.multi_clock && slice.lower == next)
+      {
+        parts.emplace(slice, def.value);
+        next = slice.higher + 1;
+      }
     }
+    if(!parts.empty() && parts.size() == slices.size())
+    {
+      auto symbol = ns.lookup(id).symbol_expr();
+      if(next == whole_slice(symbol).width())
+        drive(id, composed_value(parts, symbol));
+    }
+  }
 
   for(const auto &[id, value] : rtl.resolved_values)
   {
