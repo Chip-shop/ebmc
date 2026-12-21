@@ -78,7 +78,8 @@ void bmc_with_assumptions(
         solver,
         bound + 1,
         ns,
-        transition_system.main_symbol->name);
+        transition_system.main_symbol->name,
+        transition_system.slot_trace);
       break;
 
     case decision_proceduret::resultt::D_UNSATISFIABLE:
@@ -179,7 +180,8 @@ void bmc_with_iterative_constraint_strengthening(
             solver,
             bound + 1,
             ns,
-            transition_system.main_symbol->name);
+            transition_system.main_symbol->name,
+            transition_system.slot_trace);
         }
       }
       break; // next iteration of while loop

@@ -21,6 +21,7 @@ Author: Daniel Kroening, kroening@kroening.com
 class message_handlert;
 class symbol_table_baset;
 class transt;
+struct slot_trace_handlest;
 
 /// Creates the transition relation for the given module from its
 /// register-transfer level (RTL) representation. The module symbol's
@@ -38,7 +39,8 @@ transt verilog_transition_relation(
   const verilog_undriven_reportert & = {},
   std::set<irep_idt> *bound_input_ports = nullptr,
   const verilog_undriven_overridest & = {},
-  verilog_semanticst = {});
+  verilog_semanticst = {},
+  slot_trace_handlest * = nullptr);
 
 class verilog_rtl_propertyt;
 

@@ -23,7 +23,7 @@ lhs_symbols(const trans_tracet &trace, const namespacet &ns)
 {
   std::unordered_set<irep_idt, irep_id_hash> identifier_set;
 
-  for(auto &state : trace.states)
+  for(auto &state : trace.display_states())
     for(auto &assignment : state.assignments)
     {
       auto &lhs = assignment.lhs;
@@ -66,6 +66,9 @@ std::vector<std::string> values(const trans_tracet &trace)
 void show_waveform(const trans_tracet &trace, const namespacet &ns)
 {
   auto y_identifiers = lhs_symbols(trace, ns);
+  if(!trace.slots.empty())
+    consolet::out() << "Settled values (O), decision slot "
+                    << trace.last_timeframe_to_show() << '\n';
 
   // sort by display_name
   std::sort(
@@ -82,9 +85,10 @@ void show_waveform(const trans_tracet &trace, const namespacet &ns)
   std::map<std::pair<irep_idt, std::size_t>, std::string> value_map;
   std::map<std::size_t, std::size_t> column_width;
 
-  for(std::size_t timeframe = 0; timeframe < trace.states.size(); timeframe++)
+  for(std::size_t timeframe = 0; timeframe < trace.display_states().size();
+      timeframe++)
   {
-    auto &state = trace.states[timeframe];
+    auto &state = trace.display_states()[timeframe];
     for(auto &assignment : state.assignments)
     {
       auto &lhs = assignment.lhs;
@@ -112,13 +116,13 @@ void show_waveform(const trans_tracet &trace, const namespacet &ns)
     consolet::out().width(y_label_width);
     consolet::out() << "";
 
-    for(std::size_t x = 0; x < trace.states.size(); x++)
+    for(std::size_t x = 0; x < trace.display_states().size(); x++)
     {
       consolet::out() << ' ';
       if(consolet::is_terminal() && consolet::use_SGR())
         consolet::out() << ((x % 2) ? "\x1b[47m" : "");
       consolet::out().width(column_width[x]);
-      consolet::out() << x % 100;
+      consolet::out() << (trace.slots.empty() ? x % 100 : x);
       if(consolet::is_terminal() && consolet::use_SGR())
         consolet::out() << "\x1b[49m";
     }
@@ -137,7 +141,7 @@ void show_waveform(const trans_tracet &trace, const namespacet &ns)
     consolet::out() << symbol.display_name();
     consolet::out() << consolet::reset;
 
-    for(std::size_t x = 0; x < trace.states.size(); x++)
+    for(std::size_t x = 0; x < trace.display_states().size(); x++)
     {
       consolet::out() << ' ';
       if(consolet::is_terminal() && consolet::use_SGR())

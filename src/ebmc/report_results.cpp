@@ -184,7 +184,9 @@ void report_results(
           message.result() << term();
           auto failing_opt =
             property.witness_trace->get_min_failing_timeframe();
-          if(property.witness_trace->loop_start)
+          if(
+            property.witness_trace->slots.empty() &&
+            property.witness_trace->loop_start)
             failing_opt = property.witness_trace->states.size() - 1;
           if(failing_opt.has_value())
           {
@@ -213,7 +215,9 @@ void report_results(
     {
       if(property.has_witness_trace())
       {
-        if(cmdline.isset("four-state") && cmdline.get_value("vcd") == "-")
+        if(
+          (cmdline.isset("four-state") || cmdline.isset("slang-multi-clock")) &&
+          cmdline.get_value("vcd") == "-")
         {
           messaget message(message_handler);
           show_trans_trace_vcd(

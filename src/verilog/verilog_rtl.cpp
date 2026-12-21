@@ -5733,18 +5733,8 @@ void verilog_rtl_buildert::lower_events()
   // clock. Thus no second-wave write can reach any event, including
   // property-only events. S,L,M are three binary levels, so at most one
   // of S->L and L->M can be a given directed edge.
-  struct edgest
-  {
-    exprt first;
-    bool generated;
-    exprt second = false_exprt{};
-
-    exprt fired() const
-    {
-      return generated ? or_exprt{first, second} : first;
-    }
-  };
-  std::map<exprt, edgest> edges;
+  using edgest = verilog_rtlt::event_plant::edgest;
+  auto &edges = rtl.events->edges;
   auto edge = [&](const exprt &event) -> edgest &
   {
     if(auto it = edges.find(event); it != edges.end())
