@@ -103,7 +103,9 @@ void check_verilog_semantics_options(const cmdlinet &cmdline)
           << "--" << mode << " requires a single solver";
       selected = true;
     }
-    else if(!allowed.count(option))
+    else if(
+      !allowed.count(option) &&
+      !(four_state && option == "slang-check-qualifiers"))
       throw ebmc_errort{}.with_exit_code(2)
         << "--" << mode << " does not support --" << option;
   }

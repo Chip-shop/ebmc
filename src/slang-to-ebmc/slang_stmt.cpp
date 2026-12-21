@@ -274,13 +274,15 @@ verilog_statementt statement_lowerert::while_loop(
   const Statement &body)
 {
   const auto at = s.sourceRange.start();
-  ctx.recovery.widen(at, "statement " + std::string(toString(s.kind)));
+  if(!ctx.semantics.four_state)
+    ctx.recovery.widen(at, "statement " + std::string(toString(s.kind)));
   if(has_effect(cond, false))
     ctx.gap(at, "effectful while condition");
   verilog_fort result;
   result.set(ID_C_bound, loop_limit);
   result.set(ID_dowhile, s.kind == StatementKind::DoWhileLoop);
-  result.condition() = boolean(exprs.expression(cond));
+  result.condition() =
+    boolean(exprs.expression(cond), ctx.semantics.four_state);
   result.condition().add_source_location() =
     location(ctx.sources, cond.sourceRange.start());
   result.inc_statement().id(ID_skip);
@@ -390,7 +392,8 @@ verilog_statementt statement_lowerert::for_loop(const ForLoopStatement &loop)
     result.initialization().push_back(local_variable(*var, true));
   for(const auto *init : loop.initializers)
     result.initialization().push_back(assignment(*init));
-  result.condition() = boolean(exprs.expression(*loop.stopExpr));
+  result.condition() =
+    boolean(exprs.expression(*loop.stopExpr), ctx.semantics.four_state);
   // There may be zero iterations. The step cannot define a local on
   // entry to the first iteration either.
   const auto entry = procedure.unwritten_locals;
@@ -725,7 +728,7 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
   }
   else if(const auto *cond = s.as_if<ConditionalStatement>())
   {
-    if(cond->check != UniquePriorityCheck::None)
+    if(cond->check != UniquePriorityCheck::None && !ctx.semantics.four_state)
       ctx.recovery.widen(at, "qualified if statement");
     const bool matching = std::any_of(
       cond->conditions.begin(),
@@ -738,8 +741,9 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
     if(cond->ifFalse && open_assertion(cond->ifTrue))
       ctx.gap(at, "ambiguous assertion else");
     const auto &test = *cond->conditions.front().expr;
-    const auto constant =
-      matching ? std::nullopt : exprs.integer_constant(test);
+    const auto constant = matching || ctx.semantics.four_state
+                            ? std::nullopt
+                            : exprs.integer_constant(test);
     if(
       constant == 0 && !cond->ifFalse && procedure.process &&
       procedure.process->procedureKind == ProceduralBlockKind::Initial &&
@@ -816,23 +820,26 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
   }
   else if(const auto *cases = s.as_if<CaseStatement>())
   {
-    if(cases->check != UniquePriorityCheck::None)
+    if(cases->check != UniquePriorityCheck::None && !ctx.semantics.four_state)
       ctx.recovery.widen(at, "qualified case statement");
-    const bool wildcard = cases->condition != CaseStatementCondition::Normal;
-    if(wildcard)
+    const bool predicate_labels =
+      ctx.semantics.four_state ||
+      cases->condition != CaseStatementCondition::Normal;
+    if(predicate_labels && !ctx.semantics.four_state)
       ctx.recovery.widen(at, "wildcard case statement");
     auto selector = exprs.expression(cases->expr);
-    if(is_four_valued(selector))
+    if(!ctx.semantics.four_state && is_four_valued(selector))
       ctx.gap(at, "four-state case selector");
     if(const auto kind = exprs.aggregate_kind(cases->expr, selector))
       ctx.gap(at, id2string(*kind) + " case selector");
 
-    // Match wildcard groups against true, but evaluate the selector once.
+    // Compare predicates against true, evaluating the selector once.
     // Repeating a dynamic invalid read would give each label its own X.
-    if(wildcard)
+    if(predicate_labels)
       capture_once(selector);
     result.id(ID_verilog_case);
-    result.operands().push_back(wildcard ? true_exprt{} : std::move(selector));
+    result.operands().push_back(
+      predicate_labels ? true_exprt{} : std::move(selector));
 
     // Slang keeps the default separately. Keep its source position in the
     // typed module items, including when it precedes a matching group.
@@ -870,13 +877,13 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
             throw ebmc_errort{}.with_exit_code(2).with_location(
               location(ctx.sources, label->sourceRange.start()))
               << "slang frontend: effectful case label not supported";
-          if(wildcard)
+          if(predicate_labels)
           {
-            values.operands().push_back(exprs.membership(
-              cases->expr,
-              {&label, 1},
-              cases->condition == CaseStatementCondition::WildcardJustZ,
-              &selector));
+            auto match = exprs.membership(
+              cases->expr, {&label, 1}, cases->condition, &selector);
+            if(ctx.semantics.four_state)
+              match = boolean(std::move(match), true);
+            values.operands().push_back(std::move(match));
             continue;
           }
           auto value = exprs.expression(*label);

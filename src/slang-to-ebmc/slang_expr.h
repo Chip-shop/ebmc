@@ -96,7 +96,7 @@ struct expr_lowerert
   exprt membership(
     const Expression &left,
     std::span<const Expression *const> items,
-    bool casez = false,
+    CaseStatementCondition condition = CaseStatementCondition::Inside,
     const exprt *captured = nullptr) const;
 
 private:
