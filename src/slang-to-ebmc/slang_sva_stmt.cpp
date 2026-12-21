@@ -1910,8 +1910,6 @@ verilog_statementt sva_lowerert::assertion(
   const auto *immediate = s.as_if<ImmediateAssertionStatement>();
   const auto *concurrent = s.as_if<ConcurrentAssertionStatement>();
   const auto at = s.sourceRange.start();
-  if(ctx.semantics.multi_clock && immediate && immediate->isDeferred)
-    ctx.gap(at, "deferred assertion in --slang-multi-clock");
   if(!immediate && !concurrent)
     ctx.gap(at, "assertion statement");
   const auto kind =
@@ -1948,7 +1946,9 @@ verilog_statementt sva_lowerert::assertion(
     ctx.gap(at, "assertion in an unsupported procedural context");
   if(ctx.semantics.four_state && immediate && immediate->isDeferred)
     ctx.gap(at, "deferred assertion with --four-state");
-  if(immediate && immediate->isDeferred && !immediate->isFinal)
+  if(
+    !ctx.semantics.multi_clock && immediate && immediate->isDeferred &&
+    !immediate->isFinal)
     ctx.gap(at, "deferred #0 assertion");
   if(immediate)
     immediate->cond.visit(makeVisitor(
@@ -2022,8 +2022,11 @@ verilog_statementt sva_lowerert::assertion(
     : kind == AssertionKind::Assume
       ? (immediate ? ID_verilog_immediate_assume : ID_verilog_assume_property)
       : (immediate ? ID_verilog_immediate_assert : ID_verilog_assert_property);
-  auto item =
-    property_statement(std::move(symbol), id, label, std::move(condition));
+  irep_idt report;
+  if(ctx.semantics.multi_clock && immediate && immediate->isDeferred)
+    report = immediate->isFinal ? "final" : "observed";
+  auto item = property_statement(
+    std::move(symbol), id, label, std::move(condition), report);
   if(module_level || label.empty())
     return item;
   verilog_label_statementt wrapper;
@@ -2037,9 +2040,12 @@ verilog_statementt sva_lowerert::property_statement(
   symbolt symbol,
   irep_idt id,
   const std::string &label,
-  exprt condition)
+  exprt condition,
+  irep_idt report)
 {
   verilog_assert_assume_cover_statementt item{id};
+  if(!report.empty())
+    item.set("#deferred", report);
   item.condition() = std::move(condition);
   if(id != ID_verilog_restrict_property)
     item.operands()[1] =

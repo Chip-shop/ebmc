@@ -1773,7 +1773,13 @@ void verilog_transition_relationt::convert_properties(const verilog_rtlt &rtl)
       else if(property.is_cover())
         cond_for_comment = sva_cover_exprt{cond_for_comment};
 
-      symbol.location.set_comment(to_string(cond_for_comment));
+      auto description = to_string(cond_for_comment);
+      using reportt = verilog_rtl_propertyt::reportt;
+      if(property.report == reportt::OBSERVED)
+        description = "#0 " + description;
+      else if(property.report == reportt::FINAL)
+        description = "final " + description;
+      symbol.location.set_comment(description);
     }
 
     // Observe each atom before property negation or implication. Keep
