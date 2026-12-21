@@ -141,7 +141,7 @@ dead_diagnostic(const SubroutineSymbol &sub, const CallExpression &call)
 
 // Constant evaluation gives static locals fresh storage. That cannot stand
 // in for a runtime call, including calls nested in the actual arguments.
-static bool automatic_storage(const CallExpression &call)
+static bool automatic_storage(const CallExpression &call, bool check_qualifiers)
 {
   bool safe = true;
   std::set<const SubroutineSymbol *> seen;
@@ -159,7 +159,13 @@ static bool automatic_storage(const CallExpression &call)
       v.visitDefault(nested);
     },
     [&](auto &, const VariableDeclStatement &decl)
-    { safe &= decl.symbol.lifetime == VariableLifetime::Automatic; }));
+    { safe &= decl.symbol.lifetime == VariableLifetime::Automatic; },
+    [&](auto &v, const auto &stmt) requires requires
+    { stmt.check == UniquePriorityCheck::None; } {
+      // A folded call cannot emit its run-time qualifier checks.
+      safe &= !check_qualifiers || stmt.check == UniquePriorityCheck::None;
+      v.visitDefault(stmt);
+    }));
   return safe;
 }
 
@@ -199,7 +205,7 @@ void design_indext::index_live_calls(
           auto value = call.eval(eval);
           if(
             value.isInteger() && eval.getAllDiagnostics().empty() &&
-            automatic_storage(call))
+            automatic_storage(call, check_qualifiers))
           {
             folded_calls.emplace(&call, std::move(value));
             return;

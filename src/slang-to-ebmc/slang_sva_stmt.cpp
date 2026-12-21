@@ -1946,7 +1946,11 @@ verilog_statementt sva_lowerert::assertion(
   auto gated = concurrent && module_level && ctx.design.clocks
                  ? ctx.design.clocks->gated_assertion(*concurrent, *this)
                  : std::nullopt;
-  if(!reporting_action(pass) || (!gated && !reporting_action(fail)))
+  if(
+    !reporting_action(pass) ||
+    (!gated &&
+     !reporting_action(
+       fail, ctx.semantics.four_state && kind == AssertionKind::Assert)))
     ctx.gap(at, "assertion action");
   if(site == assertion_sitet::restricted || kind == AssertionKind::Expect)
     ctx.gap(at, "assertion in an unsupported procedural context");

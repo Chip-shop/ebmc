@@ -2049,7 +2049,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
         (id == ID_and || id == ID_or || id == ID_verilog_implies ||
          id == ID_verilog_iff))
       {
-        if(has_effect(e, false))
+        if(has_effect(e, false, &ctx.design, true))
           ctx.gap(at, "effectful logical operand");
         return node(
           id, verilog_unsignedbv_typet{1}, {std::move(lhs), std::move(rhs)});
@@ -2246,7 +2246,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     auto &condition = *c->conditions.front().expr;
     // Preserve a selected X/Z arm as part of the driver expression.
     const bool enum_result = t.get(ID_C_verilog_type) == ID_verilog_enum;
-    if(ctx.semantics.four_state && has_effect(e, false))
+    if(ctx.semantics.four_state && has_effect(e, false, &ctx.design, true))
       ctx.gap(at, "effectful conditional operand");
     if(
       const auto selected = ctx.semantics.four_state

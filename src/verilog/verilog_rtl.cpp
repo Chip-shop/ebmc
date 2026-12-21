@@ -129,6 +129,9 @@ protected:
   /// given identifier if the value is large, and the value otherwise.
   exprt bind_value(exprt value, const irep_idt &identifier);
 
+  // Each expansion needs its own property, guard and event owner.
+  std::map<irep_idt, unsigned> check_instances;
+
   /// the context in which properties are recorded
   verilog_rtl_propertyt::contextt property_context =
     verilog_rtl_propertyt::contextt::MODULE_LEVEL;
@@ -2567,6 +2570,31 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
     }
   }
 
+  // A four-state condition evaluates both arms when ambiguous. Slang
+  // requires pure calls here, but their qualifier checks are observable.
+  if(
+    semantics.four_state && ::is_four_valued(expr) &&
+    (expr.id() == ID_if || expr.id() == ID_and || expr.id() == ID_or ||
+     expr.id() == ID_verilog_implies) &&
+    expr.operands().size() == (expr.id() == ID_if ? 3u : 2u) &&
+    (expr.id() != ID_if || !expr.operands().front().is_boolean()) &&
+    has_subexpr(expr, ID_function_call))
+  {
+    auto &ops = expr.operands();
+    ops[0] = substitute(ops[0], state);
+    auto is_false = unary_exprt{ID_not, ops[0], verilog_unsignedbv_typet{1}};
+    state.guard.push_back(not_exprt{
+      typecast_exprt{expr.id() == ID_or ? ops[0] : is_false, bool_typet{}}});
+    ops[1] = substitute(ops[1], state);
+    if(expr.id() == ID_if)
+    {
+      state.guard.back() = not_exprt{typecast_exprt{ops[0], bool_typet{}}};
+      ops[2] = substitute(ops[2], state);
+    }
+    state.guard.pop_back();
+    return expr;
+  }
+
   // A call can write through output arguments. Evaluate it only on the
   // path selecting its operand (1800-2017 11.4.7, 11.4.11). Keep ordinary
   // expressions on the cheap recursive path.
@@ -4641,6 +4669,23 @@ void verilog_rtl_buildert::build_check(
   auto kind_opt = property_kind(statement.id());
   CHECK_RETURN(kind_opt.has_value());
 
+  auto identifier = statement.identifier();
+  if(statement.id() == ID_verilog_immediate_assert)
+  {
+    auto &instance = check_instances[identifier];
+    if(++instance > 1)
+    {
+      auto copy = ns.lookup(identifier);
+      const auto suffix = "::" + std::to_string(instance);
+      identifier = copy.name = id2string(identifier) + suffix;
+      copy.base_name = id2string(copy.base_name) + suffix;
+      copy.pretty_name = id2string(copy.pretty_name) + suffix;
+      if(auxiliary_symbol_table.add(copy))
+        throw errort{}.with_location(copy.location)
+          << "duplicate check " << identifier;
+      rtl.auxiliary_symbols.push_back(std::move(copy));
+    }
+  }
   auto condition = statement.condition();
 
   // A 'default disable iff (expr)' (1800-2017 16.15) applies to all
@@ -4694,8 +4739,7 @@ void verilog_rtl_buildert::build_check(
     (is_concurrent_assertion || rtl.events->current ||
      report != reportt::IMMEDIATE) &&
     !state.guard.empty())
-    rtl.events->active_guards.emplace(
-      statement.identifier(), conjunction(state.guard));
+    rtl.events->active_guards.emplace(identifier, conjunction(state.guard));
   else if(!state.guard.empty())
   {
     // A cover needs an enabled attempt. A false guard is only a
@@ -4723,14 +4767,14 @@ void verilog_rtl_buildert::build_check(
   rtl.properties.emplace_back(
     *kind_opt,
     property_context,
-    statement.identifier(),
+    identifier,
     property_label,
     std::move(condition),
     statement.condition());
 
   rtl.properties.back().report = report;
   if(rtl.events && rtl.events->current)
-    rtl.events->checks.emplace(statement.identifier(), *rtl.events->current);
+    rtl.events->checks.emplace(identifier, *rtl.events->current);
 
   rtl.properties.back().is_sequence =
     statement.id() == ID_verilog_cover_sequence;

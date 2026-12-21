@@ -674,8 +674,10 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
         at, name + " " + kind + " violation checks omitted");
       return;
     }
-    if(procedure.assertion_site() == assertion_sitet::restricted)
-      ctx.gap(at, "qualifier assertion in a function or loop");
+    if(
+      procedure.subroutine &&
+      !ctx.design.pure_functions.contains(procedure.subroutine))
+      ctx.gap(at, "qualifier assertion in an impure subroutine");
 
     exprt::operandst matches;
     bool fallback = false;
