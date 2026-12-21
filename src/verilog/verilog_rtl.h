@@ -19,9 +19,17 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <iosfwd>
 #include <map>
+#include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
+
+struct verilog_semanticst
+{
+  bool multi_clock = false;
+  bool four_state = false;
+};
 
 class message_handlert;
 class namespacet;
@@ -206,6 +214,24 @@ public:
 
   identifier_mapt identifier_map;
 
+  // Only explicit slots retain ownership across process construction.
+  struct event_plant
+  {
+    struct processt
+    {
+      exprt clock_edge;
+      std::optional<exprt> reset_edge;
+      source_locationt location;
+      std::map<irep_idt, slice_value_mapt> reset_values;
+    };
+    std::vector<processt> processes;
+    std::map<std::pair<irep_idt, verilog_rtl_slicet>, std::size_t> writers;
+    // Path guards and check kinds are already stored on the RTL property.
+    std::map<irep_idt, std::size_t> checks;
+    std::optional<std::size_t> current;
+  };
+  std::unique_ptr<event_plant> events;
+
   /// Wires whose definitions include a disjoint module output connection.
   std::set<irep_idt> composed_output_ports;
 
@@ -282,7 +308,8 @@ verilog_rtlt verilog_rtl(
   message_handlert &,
   verilog_undriven_modet = verilog_undriven_modet::SEQ,
   const verilog_undriven_reportert & = {},
-  const verilog_undriven_overridest & = {});
+  const verilog_undriven_overridest & = {},
+  verilog_semanticst = {});
 
 /// A property that can't be added to an existing RTL representation
 /// without changing the rest of it.

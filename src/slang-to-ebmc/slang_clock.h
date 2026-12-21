@@ -120,6 +120,7 @@ public:
     const InstanceSymbol &,
     const cmdlinet &,
     verilog_elaborationt &);
+  const ValueSymbol *event_source(const Expression &) const;
   const Symbol *canonical(const Symbol *) const;
   const Symbol *process_clock(const TimedStatement &) const;
   void check_domains() const;

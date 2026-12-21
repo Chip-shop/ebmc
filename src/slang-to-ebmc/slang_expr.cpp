@@ -503,6 +503,8 @@ exprt expr_lowerert::bit_vector_call(const CallExpression &call) const
 exprt expr_lowerert::sampled_call(const CallExpression &call) const
 {
   const auto at = call.sourceRange.start();
+  if(ctx.semantics.multi_clock)
+    ctx.gap(at, "sampled history in --slang-multi-clock");
   const auto name = call.getSubroutineName();
   // Concurrent assertion operands already denote the current sampled
   // frame. There is no history register for $sampled (16.9.3).
@@ -1254,6 +1256,11 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       if(!procedure.unevaluated_branch)
       {
         const auto site = procedure.process->location;
+        if(ctx.semantics.multi_clock)
+          ctx.gap(
+            site,
+            "incomplete sensitivity list in legacy always, missing signal '" +
+              std::string(ref->symbol.name) + "'");
         ctx.recovery.widen(site, "legacy always treated as combinational");
         ctx.recovery.omissions.emplace(
           site,

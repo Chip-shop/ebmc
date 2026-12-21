@@ -570,6 +570,8 @@ void loweringt::declare_latch(const ProceduralBlockSymbol &p)
       ctx.gap(p.location, "always_latch without assignments");
     return;
   }
+  if(ctx.semantics.multi_clock)
+    ctx.gap(p.location, "latch feedback in --slang-multi-clock");
   ctx.recovery.widen(p.location, legacy ? "inferred latch" : "always_latch");
   auto &targets = latches[&p];
   for(const auto *lhs : retained)
@@ -1726,7 +1728,7 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
            !p->isFromAssertion))
           declare_latch(*p);
         if(
-          !p->isFromAssertion &&
+          !ctx.semantics.multi_clock && !p->isFromAssertion &&
           p->procedureKind == ProceduralBlockKind::AlwaysFF)
           declare_reset(*p, declarations->builder);
       }
@@ -1917,8 +1919,12 @@ symbol_tablet loweringt::run(
 {
   design_indext builder;
   loweringt lowering{driver, compilation, handler, strict, builder};
+  lowering.ctx.semantics = result.semantics;
   std::optional<clock_passt> clocks;
-  if(cmd.isset("clock-aliases") || cmd.isset("clock-gate-contract"))
+  if(result.semantics.multi_clock)
+    builder.event_clocks =
+      &clocks.emplace(lowering.ctx, analysis, top, cmd, result);
+  else if(cmd.isset("clock-aliases") || cmd.isset("clock-gate-contract"))
     builder.clocks = &clocks.emplace(lowering.ctx, analysis, top, cmd, result);
   builder.diagnostics = diagnostic_taskst::parse(cmd);
   builder.check_qualifiers = cmd.isset("slang-check-qualifiers");
@@ -1964,6 +1970,18 @@ symbol_tablet loweringt::lower_modules(std::vector<modulet> &modules)
   for(auto &[instance, type] : modules)
     lower_module(*instance, std::move(type));
   const auto &recovery = ctx.recovery;
+  if(ctx.semantics.multi_clock)
+  {
+    if(!recovery.omissions.empty())
+      ctx.gap(
+        recovery.omissions.begin()->first, recovery.omissions.begin()->second);
+    if(recovery.first_widening)
+      ctx.gap(
+        recovery.first_widening->first,
+        recovery.first_widening->second + " in --slang-multi-clock");
+    if(!recovery.property_gaps.empty())
+      throw recovery.property_gaps.front();
+  }
   for(const auto &[at, what] : recovery.widenings)
   {
     auto &status = message.status();

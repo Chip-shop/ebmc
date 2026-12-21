@@ -17,10 +17,10 @@ Author: Daniel Kroening, kroening@kroening.com
 #ifdef HAVE_SLANG
 #  define EBMC_FRONTEND_OPTION                                                 \
     "(frontend):(slang-default-clock):(clock-aliases)(slang-check-qualifiers)" \
-    "(clock-gate-contract):(clock-gate-start-reset)"                           \
+    "(slang-multi-clock)(clock-gate-contract):(clock-gate-start-reset)"        \
     "(assert-diagnostic-tasks):(ignore-diagnostic-tasks)"
 #else
-#  define EBMC_FRONTEND_OPTION ""
+#  define EBMC_FRONTEND_OPTION "(slang-multi-clock)"
 #endif
 
 #define EBMC_OPTIONS                                                           \

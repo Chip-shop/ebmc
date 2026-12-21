@@ -252,6 +252,10 @@ const ValueSymbol *clock_passt::clock_source(
            scalar_clock_signal(&init->unwrapImplicitConversions());
          source && !primary && found == clock_links.end())
       {
+        if(
+          ctx.semantics.multi_clock &&
+          value->getType().isFourState() != source->getType().isFourState())
+          ctx.gap(value->location, "clock alias changes value domain");
         value = source;
         continue;
       }
@@ -275,10 +279,12 @@ const ValueSymbol *clock_passt::clock_source(
       return reject(
         *value, "unsupported clock source (check --clock-gate-contract)");
     }
-    if(
-      value->getInitializer() ||
-      (!primary && value->getType().isFourState() !=
-                     found->second.source->getType().isFourState()))
+    const bool changes_domain =
+      !primary && value->getType().isFourState() !=
+                    found->second.source->getType().isFourState();
+    if(ctx.semantics.multi_clock && changes_domain)
+      ctx.gap(value->location, "clock alias changes value domain");
+    if(value->getInitializer() || changes_domain)
       return reject(*value, "unsupported clock source");
 
     // Connections belong to the actual instance. Slang may analyze its
@@ -336,6 +342,19 @@ bool clock_passt::data_use(const Expression &expr) const
   const auto *source =
     binding == connections.end() ? nullptr : clock_source(*binding->second);
   return !source || clock_gate_enable(name(*source)) != enable;
+}
+
+// Only collapse a proven pass-through. Keep gates and inversions intact
+// for the input-cone check after all RTL drivers have been collected.
+const ValueSymbol *clock_passt::event_source(const Expression &level) const
+{
+  const auto *signal = scalar_clock_signal(&level);
+  if(!signal)
+    return nullptr;
+  const auto *source = clock_source(*signal);
+  if(source && !ctx.design.top_inputs.count(source))
+    ctx.gap(level.sourceRange.start(), "driven clock input");
+  return source;
 }
 
 const Symbol *clock_passt::canonical(const Symbol *symbol) const

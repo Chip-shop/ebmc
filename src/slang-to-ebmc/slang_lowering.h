@@ -40,6 +40,7 @@ private:
   statement(const Statement &s, bool interface_scope = false);
   exprt
   event_term(const TimingControl &timing, const Symbol *reset = nullptr) const;
+  exprt explicit_event(const TimedStatement &) const;
   void timed_initial(const ProceduralBlockSymbol &, const TimingControl &);
   verilog_statementt timed_body(const TimedStatement &);
   exprt legacy_event(const TimingControl &timing, const Symbol *reset = nullptr)

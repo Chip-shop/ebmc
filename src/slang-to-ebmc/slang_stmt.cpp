@@ -97,6 +97,15 @@ verilog_statementt statement_lowerert::assignment(const Expression &e)
   const auto *a = e.as_if<AssignmentExpression>();
   if(!a || a->timingControl)
     ctx.gap(at, "procedural assignment");
+  if(ctx.semantics.multi_clock && a->isNonBlocking() && procedure.process)
+  {
+    const auto &p = *procedure.process;
+    const auto *timed = p.getBody().as_if<TimedStatement>();
+    if(
+      p.procedureKind == ProceduralBlockKind::AlwaysComb ||
+      (timed && level_sensitive(timed->timing)))
+      ctx.gap(at, "nonblocking assignment in combinational process");
+  }
   auto lhs = exprs.expression(a->left(), true);
   // Slang already sized the binary operation in a compound step. Its
   // LValueReference reads the old value of the loop variable.
@@ -1488,7 +1497,18 @@ exprt statement_lowerert::event_term(
   }
   auto signal = exprs.expression(event->expr);
   if(event->edge == EdgeKind::None)
+  {
+    // A change to an operand need not change a compound expression.
+    // The read-set proof below requires a direct signal or static slice.
+    if(ctx.semantics.multi_clock)
+    {
+      EvalContext eval(current.names.scope->asSymbol());
+      ValuePath path(event->expr, eval);
+      if(!path.rootSymbol() || !path.isFullyStatic())
+        ctx.gap(timing.sourceRange.start(), "compound level sensitivity");
+    }
     return signal;
+  }
   return node(
     event->edge == EdgeKind::PosEdge ? ID_posedge : ID_negedge,
     bool_typet{},
@@ -1632,6 +1652,64 @@ const Symbol *reset_test(const Expression &e, bool active_high)
            : nullptr;
 }
 } // namespace
+
+// Preserve polarity and the complete level expression. The RTL builder
+// follows the actual port bindings and validates the settled input cone.
+exprt statement_lowerert::explicit_event(const TimedStatement &timed) const
+{
+  const auto at = timed.timing.sourceRange.start();
+  const auto edge = [&](const TimingControl &control)
+  {
+    const auto *event = control.as_if<SignalEventControl>();
+    if(
+      !event || event->edge == EdgeKind::None || event->iffCondition ||
+      event->expr.type->getBitWidth() != 1 || has_effect(event->expr, false))
+      ctx.gap(at, "expected a scalar unqualified edge");
+    auto term = event_term(control);
+    if(const auto *source = ctx.design.event_clocks->event_source(event->expr))
+      term.operands().front() =
+        ctx.symbols.lookup_ref(ctx.identifiers.at(source)).symbol_expr();
+    term.add_source_location() =
+      location(ctx.sources, control.sourceRange.start());
+    return term;
+  };
+  const auto *list = timed.timing.as_if<EventListControl>();
+  if(!list)
+    return node(ID_verilog_event, bool_typet{}, {edge(timed.timing)});
+  if(list->events.size() != 2)
+    ctx.gap(at, "multiple asynchronous controls in --slang-multi-clock");
+
+  // Match the outer test, independently of list order. Pass the clock
+  // first and the assertion edge second, keeping the original body.
+  const Statement *body = &timed.stmt;
+  while(const auto *block = body->as_if<BlockStatement>())
+  {
+    body = &block->body;
+    if(const auto *items = body->as_if<StatementList>();
+       items && !items->list.empty())
+      body = items->list.front();
+  }
+  const auto *test = body->as_if<ConditionalStatement>();
+  if(
+    !test || !test->ifFalse || test->conditions.size() != 1 ||
+    test->conditions[0].pattern)
+    ctx.gap(at, "noncanonical asynchronous reset");
+  for(unsigned i : {0u, 1u})
+  {
+    const auto &reset = *list->events[i];
+    const auto *signal = edge_signal(reset);
+    if(
+      signal &&
+      signal == reset_test(
+                  *test->conditions[0].expr,
+                  reset.as<SignalEventControl>().edge == EdgeKind::PosEdge))
+      return node(
+        ID_verilog_event,
+        bool_typet{},
+        {edge(*list->events[1 - i]), edge(reset)});
+  }
+  ctx.gap(at, "asynchronous reset test does not match its assertion edge");
+}
 
 // A signal declared by an input port of its module, without an expression.
 bool direct_input(const Symbol &signal)
@@ -2127,7 +2205,11 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
   const ScopeGuard clear_process([&] { procedure.process = nullptr; });
   if(auto it = ctx.design.timed_initials.find(&p);
      it != ctx.design.timed_initials.end())
+  {
+    if(ctx.semantics.multi_clock)
+      ctx.gap(at, "initial cycle wait in --slang-multi-clock");
     return timed_initial(p, *it->second);
+  }
   verilog_module_itemt item{
     initial  ? ID_initial
     : ff     ? ID_verilog_always_ff
@@ -2152,11 +2234,19 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
         return;
       }
     exprt guard;
-    const auto reset =
-      ff || ctx.design.clocks ? async_reset(*timed) : std::nullopt;
+    const auto reset = !ctx.semantics.multi_clock && (ff || ctx.design.clocks)
+                         ? async_reset(*timed)
+                         : std::nullopt;
     const auto *reset_clock =
       ff && reset ? ctx.design.canonical(reset->clock) : nullptr;
-    if(reset_clock && current.reset_domain(ctx.design, reset_clock))
+    if(ctx.semantics.multi_clock)
+    {
+      if(!ff && level_sensitive(timed->timing))
+        guard = legacy_event(timed->timing);
+      else
+        guard = explicit_event(*timed);
+    }
+    else if(reset_clock && current.reset_domain(ctx.design, reset_clock))
     {
       if(current.clock && current.clock != reset_clock)
         ctx.gap(timed->timing.sourceRange.start(), "non-single-clock posedge");

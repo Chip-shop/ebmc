@@ -13,7 +13,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <set>
 
-#include "verilog_standard.h"
+#include "verilog_rtl.h"
 #include "verilog_undriven_report.h"
 
 #include <vector>
@@ -37,7 +37,8 @@ transt verilog_transition_relation(
   bool undriven_const = false,
   const verilog_undriven_reportert & = {},
   std::set<irep_idt> *bound_input_ports = nullptr,
-  const verilog_undriven_overridest & = {});
+  const verilog_undriven_overridest & = {},
+  verilog_semanticst = {});
 
 class verilog_rtl_propertyt;
 

@@ -183,9 +183,18 @@ static void show_typed_rtl(
   const symbol_tablet &symbol_table,
   const irep_idt &module,
   verilog_standardt standard,
-  message_handlert &message_handler)
+  message_handlert &message_handler,
+  verilog_semanticst semantics = {})
 {
-  auto rtl = verilog_rtl(symbol_table, module, standard, message_handler);
+  auto rtl = verilog_rtl(
+    symbol_table,
+    module,
+    standard,
+    message_handler,
+    verilog_undriven_modet::SEQ,
+    {},
+    {},
+    semantics);
   symbol_tablet auxiliary_symbol_table;
   for(auto &symbol : rtl.auxiliary_symbols)
     auxiliary_symbol_table.add(symbol);
@@ -337,6 +346,69 @@ void verilog_ebmc_languaget::create_root_module(
   CHECK_RETURN(!add_result_root);
 }
 
+// Only the explicit modes pay for the final handoff checks. This also
+// catches properties whose procedural site disappeared during folding.
+static void validate_semantics(const transition_systemt &system)
+{
+  const auto &symbols = system.symbol_table;
+  const auto &trans = system.trans_expr;
+  std::set<irep_idt> initialized, updated;
+  auto check = [&](const exprt &root, const source_locationt &where)
+  {
+    if(root.type().id() != ID_bool)
+      throw ebmc_errort{}.with_exit_code(2).with_location(where)
+        << "expected a Boolean property or constraint";
+    for(auto it = root.unique_depth_begin(); it != root.unique_depth_end();
+        ++it)
+    {
+      if(it->id() == ID_symbol || it->id() == ID_next_symbol)
+      {
+        const auto *symbol = symbols.lookup(it->get(ID_identifier));
+        if(!symbol || symbol->type != it->type())
+          throw ebmc_errort{}.with_exit_code(2).with_location(where)
+            << "inconsistent transition type for " << it->get(ID_identifier);
+      }
+      if(
+        it->id() == ID_posedge || it->id() == ID_negedge ||
+        it->id() == ID_verilog_event || it->id() == ID_event_guard ||
+        (it->id() == ID_if && to_if_expr(*it).cond().type().id() != ID_bool))
+        throw ebmc_errort{}.with_exit_code(2).with_location(where)
+          << "unlowered event or non-Boolean guard";
+    }
+  };
+  for(const auto &part : trans.operands())
+    check(part, system.main_symbol->location);
+  for(auto it = trans.init().depth_begin(); it != trans.init().depth_end();
+      ++it)
+    if(it->id() == ID_equal && to_equal_expr(*it).lhs().id() == ID_symbol)
+      initialized.insert(to_equal_expr(*it).lhs().get(ID_identifier));
+  for(auto it = trans.trans().depth_begin(); it != trans.trans().depth_end();
+      ++it)
+    if(
+      it->id() == ID_next_symbol &&
+      !updated.insert(it->get(ID_identifier)).second)
+      throw ebmc_errort{}.with_exit_code(2)
+        << "duplicate next-state equation for " << it->get(ID_identifier);
+  for(const auto &[id, symbol] : symbols.symbols)
+  {
+    if(symbol.is_property)
+    {
+      // Directive wrappers have SVA property type. Their predicates must
+      // be Boolean after event lowering.
+      const exprt *predicate = &symbol.value;
+      while(predicate->id() == ID_sva_always ||
+            predicate->id() == ID_sva_assume || predicate->id() == ID_sva_cover)
+        predicate = &predicate->operands().front();
+      check(*predicate, symbol.location);
+    }
+    if(
+      symbol.is_state_var &&
+      (!updated.count(id) || (symbol.is_auxiliary && !initialized.count(id))))
+      throw ebmc_errort{}.with_exit_code(2).with_location(symbol.location)
+        << "missing state equation for " << id;
+  }
+}
+
 /// Create the transition system from the $root module instance.
 /// Returns the transition system.
 transition_systemt verilog_ebmc_languaget::create_transition_system(
@@ -344,7 +416,8 @@ transition_systemt verilog_ebmc_languaget::create_transition_system(
   symbol_tablet &&symbol_table,
   bool undriven_const,
   const verilog_undriven_reportert &report_undriven,
-  const verilog_undriven_overridest &overrides)
+  const verilog_undriven_overridest &overrides,
+  verilog_semanticst semantics)
 {
   auto root_identifier = verilog_module_symbol(verilog_root_module_name());
 
@@ -371,7 +444,8 @@ transition_systemt verilog_ebmc_languaget::create_transition_system(
       undriven_const,
       report_undriven,
       &transition_system.verilog_bound_input_ports,
-      overrides);
+      overrides,
+      semantics);
     transition_system.native_verilog = true;
   }
   catch(ebmc_errort &)
@@ -385,6 +459,8 @@ transition_systemt verilog_ebmc_languaget::create_transition_system(
   // of the symbols, and lower them as needed. The back-ends use the types
   // of the symbols in the symbol table, and need the lowered types.
   verilog_lower_symbol_types(transition_system.symbol_table);
+  if(semantics.multi_clock || semantics.four_state)
+    validate_semantics(transition_system);
 
   return transition_system;
 }
@@ -746,6 +822,10 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
                  ? std::optional<verilog_elaborationt>{}
                  : typed_frontend(cmdline, message_handler);
 
+  if(!typed && cmdline.isset("slang-multi-clock"))
+    throw ebmc_errort{}.with_exit_code(2)
+      << "--slang-multi-clock requires typed Slang elaboration";
+
   //
   // preprocessing
   //
@@ -821,7 +901,8 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
         symbol_table,
         verilog_module_symbol(typed->top_module),
         typed->transition_standard,
-        message_handler);
+        message_handler,
+        typed->semantics);
   }
   else
     elaborate_module_hierarchy(parse_trees, top_level_modules, symbol_table);
@@ -859,6 +940,7 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
     return {};
   }
 
+  const auto semantics = typed ? typed->semantics : verilog_semanticst{};
   if(elaboration != nullptr && top_level_modules.size() == 1)
   {
     auto result = typed ? std::move(*typed) : verilog_elaborationt{};
@@ -886,7 +968,8 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
     std::move(symbol_table),
     cmdline.get_value("undriven") == "const",
     report_undriven,
-    overrides);
+    overrides,
+    semantics);
 
   if(typed && typed->clock_gate)
     typed->clock_gate->apply(transition_system);

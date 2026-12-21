@@ -41,6 +41,91 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <chrono>
 #include <iostream>
 #include <limits>
+#include <set>
+
+void check_multi_clock_options(const cmdlinet &cmdline)
+{
+  if(!cmdline.isset("slang-multi-clock"))
+    return;
+#ifndef HAVE_SLANG
+  throw ebmc_errort{}.with_exit_code(2)
+    << "--slang-multi-clock requires a build with Slang";
+#else
+  // Fail closed before engine dispatch or output creation.
+  static const std::set<std::string> allowed{
+    "slang-multi-clock",
+    "frontend",
+    "bound",
+    "module",
+    "top",
+    "systemverilog",
+    "define",
+    "incdir",
+    "verbosity",
+    "property",
+    "trace",
+    "numbered-trace",
+    "waveform",
+    "vcd",
+    "json-result",
+    "xml-ui",
+    "show-rtl",
+    "show-trans",
+    "show-properties",
+    "show-symbol-table",
+    "show-module-hierarchy",
+    "json-properties",
+    "show-formula"};
+  static const std::set<std::string> solvers{
+    "minisat",
+    "cadical",
+    "ipasir",
+    "yices",
+    "bitwuzla",
+    "boolector",
+    "cvc5",
+    "mathsat",
+    "z3"};
+  bool selected = false;
+  for(const auto &option : cmdline.option_names())
+  {
+    if(solvers.count(option))
+    {
+      if(selected)
+        throw ebmc_errort{}.with_exit_code(2)
+          << "--slang-multi-clock requires a single solver";
+      selected = true;
+    }
+    else if(!allowed.count(option))
+      throw ebmc_errort{}.with_exit_code(2)
+        << "--slang-multi-clock does not support --" << option;
+  }
+  if(!cmdline.get_values("slang-multi-clock").empty())
+    throw ebmc_errort{}.with_exit_code(2)
+      << "--slang-multi-clock takes no argument";
+  if(cmdline.isset('p') || cmdline.isset('l') || cmdline.isset('y'))
+    throw ebmc_errort{}.with_exit_code(2)
+      << "--slang-multi-clock does not support -p, -l or -y";
+  if(cmdline.isset("bound"))
+  {
+    const auto arg = cmdline.get_value("bound");
+    unsigned depth;
+    const auto parsed =
+      std::from_chars(arg.data(), arg.data() + arg.size(), depth);
+    if(
+      cmdline.get_values("bound").size() != 1 || parsed.ec != std::errc{} ||
+      parsed.ptr != arg.data() + arg.size())
+      throw ebmc_errort{}.with_exit_code(2) << "expected one valid --bound N";
+  }
+  else if(
+    !cmdline.isset("show-rtl") && !cmdline.isset("show-trans") &&
+    !cmdline.isset("show-properties") && !cmdline.isset("show-symbol-table") &&
+    !cmdline.isset("show-module-hierarchy") &&
+    !cmdline.isset("json-properties"))
+    throw ebmc_errort{}.with_exit_code(2)
+      << "--slang-multi-clock requires an explicit --bound N";
+#endif
+}
 
 /// A formula written for an external solver must not silently drop a
 /// property or an assumption whose abort cannot be encoded exactly.
@@ -664,6 +749,7 @@ property_checker_resultt property_checker(
   message_handlert &message_handler,
   const witness_lasso_observert &observe_lasso)
 {
+  check_multi_clock_options(cmdline);
   check_coi_seed_options(cmdline, &transition_system);
 
   const bool strict = !cmdline.isset("finite-prefix");
