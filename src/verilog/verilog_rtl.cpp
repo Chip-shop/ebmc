@@ -120,6 +120,7 @@ protected:
   /// Bind large procedural values in always constructs and in functions
   /// called from module-level properties.
   bool bind_values = false;
+  bool combinational = false;
 
   /// the auxiliary wires, per value, to share a wire between the
   /// identical values that are merged in the maps of a state
@@ -127,7 +128,8 @@ protected:
 
   /// Returns a symbol of an auxiliary wire for the given value of the
   /// given identifier if the value is large, and the value otherwise.
-  exprt bind_value(exprt value, const irep_idt &identifier);
+  exprt
+  bind_value(exprt value, const irep_idt &identifier, bool sample = false);
 
   // Each expansion needs its own property, guard and event owner.
   std::map<irep_idt, unsigned> check_instances;
@@ -1030,14 +1032,20 @@ static bool has_unknown_literal(const exprt &expr)
   return false;
 }
 
-exprt verilog_rtl_buildert::bind_value(exprt value, const irep_idt &identifier)
+exprt verilog_rtl_buildert::bind_value(
+  exprt value,
+  const irep_idt &identifier,
+  bool sample)
 {
   if(
-    !bind_values || value.id() == ID_symbol || value.is_constant() ||
-    (semantics.four_state && !::is_four_valued(value)))
+    (!bind_values && !sample) || value.id() == ID_symbol ||
+    value.is_constant() ||
+    (semantics.four_state && !sample && !::is_four_valued(value) &&
+     !(value.type().id() == ID_array &&
+       ::is_four_valued(to_array_type(value.type()).element_type()))))
     return value;
 
-  if(!tree_size_exceeds(value, auxiliary_wire_threshold))
+  if(!sample && !tree_size_exceeds(value, auxiliary_wire_threshold))
     return value;
 
   // A wire would hide the two-state view from later blocking reads.
@@ -1129,9 +1137,16 @@ verilog_rtl_buildert::constant_index(const exprt &expr, statet &state)
     // A binary loop counter can become constant after unrolling. A
     // run-time or X/Z index must still go through the guarded store.
     if(
-      expr.id() == ID_symbol &&
-      automatic_variables.count(expr.get(ID_identifier)) &&
-      (expr.type().id() == ID_signedbv || expr.type().id() == ID_unsignedbv))
+      (expr.type().id() == ID_signedbv || expr.type().id() == ID_unsignedbv) &&
+      !has_subexpr(expr, ID_function_call) &&
+      !has_subexpr(
+        expr,
+        [&](const exprt &e)
+        {
+          return e.id() == ID_symbol &&
+                 !automatic_variables.count(e.get(ID_identifier)) &&
+                 !ns.lookup(e.get(ID_identifier)).is_macro;
+        }))
       return numeric_cast<mp_integer>(simplify_expr(
         verilog_four_state_lowering(substitute(expr, state)), ns));
     return {};
@@ -1210,13 +1225,18 @@ Function: verilog_rtl_buildert::decompose_lhs
 std::optional<verilog_rtl_buildert::lhst>
 verilog_rtl_buildert::decompose_lhs(const exprt &lhs, statet &state)
 {
-  // Keep unpacked writes as typed stores, never flatten encoded fields.
+  // Retain typed array stores for state updates. A combinational bank
+  // of four-state words can keep its static lanes separate until commit.
   if(semantics.four_state)
   {
     const exprt *base = &lhs;
     while(!base->operands().empty())
     {
       base = &base->operands().front();
+      if(
+        base->type().id() == ID_array && combinational &&
+        ::is_four_valued(to_array_type(base->type()).element_type()))
+        continue;
       if(base->type().id() == ID_array || base->type().id() == ID_struct)
         return {};
     }
@@ -1285,6 +1305,17 @@ verilog_rtl_buildert::decompose(const exprt &lhs, const index_functiont &index)
     auto &symbol_expr = to_symbol_expr(lhs);
     return lhst{symbol_expr, whole_slice(symbol_expr)};
   }
+  else if(
+    lhs.id() == ID_extractbits && semantics.four_state &&
+    lhs.operands().front().id() == ID_symbol)
+  {
+    const auto low = index(lhs.operands().back());
+    if(!low)
+      return {};
+    return lhst{
+      to_symbol_expr(lhs.operands().front()),
+      {*low, *low + verilog_bits(lhs) - 1}};
+  }
   else if(lhs.id() == ID_verilog_bit_select)
   {
     auto &bit_select = to_verilog_bit_select_expr(lhs);
@@ -1308,6 +1339,11 @@ verilog_rtl_buildert::decompose(const exprt &lhs, const index_functiont &index)
       auto size = array_type.size_int();
       auto offset = array_type.offset();
 
+      // A nested out-of-range select cannot spill into a sibling.
+      if(
+        semantics.four_state && src.id() != ID_symbol &&
+        (*index_opt < offset || *index_opt >= offset + size))
+        return {};
       // The bit-level layout must match the read side, i.e., the
       // to_bitvector/from_bitvector functions in verilog_lowering.cpp.
       mp_integer lower;
@@ -1363,6 +1399,10 @@ verilog_rtl_buildert::decompose(const exprt &lhs, const index_functiont &index)
       if(src.type().get_bool(ID_C_increasing))
         internal = (verilog_bits(src.type()) - 1) - internal;
 
+      if(
+        semantics.four_state && src.id() != ID_symbol &&
+        (internal < 0 || internal >= verilog_bits(src.type())))
+        return {};
       auto bit = sub_opt->slice.lower + internal;
 
       return lhst{sub_opt->symbol, verilog_rtl_slicet{bit, bit}};
@@ -1403,6 +1443,11 @@ verilog_rtl_buildert::decompose(const exprt &lhs, const index_functiont &index)
 
     auto offset = mp_integer{src.type().get_int(ID_C_offset)};
     auto lower = sub_opt->slice.lower;
+    if(
+      semantics.four_state && src.id() != ID_symbol &&
+      src.type().id() != ID_array &&
+      (from < offset || to >= offset + get_width(src.type())))
+      return {};
 
     // A non-indexed part-select on a packed array selects a range of
     // ELEMENTS, not bits (1800-2017 7.4.5/7.4.6, 11.5.1). Map the selected
@@ -1480,6 +1525,11 @@ verilog_rtl_buildert::decompose(const exprt &lhs, const index_functiont &index)
 
     auto offset = mp_integer{src.type().get_int(ID_C_offset)};
     auto lower = sub_opt->slice.lower;
+    if(
+      semantics.four_state && src.id() != ID_symbol &&
+      src.type().id() != ID_array &&
+      (lo < offset || hi >= offset + get_width(src.type())))
+      return {};
 
     // An indexed part-select on a packed array selects a range of
     // ELEMENTS (1800-2017 7.4.6, 11.5.1), as for the non-indexed case.
@@ -1628,7 +1678,7 @@ static const with_exprt *single_array_update(const exprt &value)
 {
   if(
     value.id() != ID_with || value.operands().size() != 3 ||
-    value.type().id() != ID_array)
+    !value.get(ID_statement).empty() || value.type().id() != ID_array)
     return nullptr;
   return &to_with_expr(value);
 }
@@ -2494,15 +2544,18 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
     {
     }
 
-    if(
-      read_opt.has_value() &&
-      !(semantics.four_state && (read_opt->symbol.type().id() == ID_array ||
-                                 read_opt->symbol.type().id() == ID_struct)))
+    if(read_opt.has_value())
     {
       auto &symbol = read_opt->symbol;
       auto value_it = state.blocking_values.find(symbol.get_identifier());
 
-      if(value_it != state.blocking_values.end())
+      if(
+        value_it != state.blocking_values.end() &&
+        !(semantics.four_state &&
+          (symbol.type().id() == ID_struct ||
+           (symbol.type().id() == ID_array &&
+            (value_it->second.empty() ||
+             value_it->second.begin()->second.type().id() == ID_array)))))
       {
         auto whole = whole_slice(symbol);
         auto &slice = read_opt->slice;
@@ -2946,6 +2999,23 @@ exprt verilog_rtl_buildert::composed_value(
 {
   auto whole = whole_slice(symbol);
 
+  // Rebuild static element writes in declaration order, retaining the
+  // original array for unwritten lanes and subsequent dynamic updates.
+  if(
+    semantics.four_state && symbol.type().id() == ID_array &&
+    !slice_values.empty() &&
+    slice_values.begin()->second.type().id() != ID_array)
+  {
+    const auto &array = to_array_type(symbol.type());
+    const auto width = verilog_bits(array.element_type());
+    exprt::operandst elements;
+    for(mp_integer low = 0; low < whole.width(); low += width)
+      elements.push_back(typecast_exprt::conditional_cast(
+        sub_slice_value(slice_values, {low, low + width - 1}, symbol),
+        array.element_type()));
+    return array_exprt{std::move(elements), array};
+  }
+
   // the fragment boundaries
   std::set<mp_integer> cut_points;
 
@@ -3044,7 +3114,11 @@ exprt verilog_rtl_buildert::sub_slice_value(
   typet result_type =
     width == 1 ? typet{bool_typet{}} : typet{unsignedbv_typet{width}};
 
-  if(semantics.four_state && ::is_four_valued(symbol))
+  if(
+    semantics.four_state &&
+    (::is_four_valued(symbol) ||
+     (symbol.type().id() == ID_array &&
+      ::is_four_valued(to_array_type(symbol.type()).element_type()))))
   {
     result_type = verilog_unsignedbv_typet{width};
     if(fragments.size() > 1)
@@ -3088,6 +3162,28 @@ exprt verilog_rtl_buildert::extract_range(
 
   if(sub == from)
     return value;
+  if(
+    semantics.four_state && value.type().id() == ID_array &&
+    ::is_four_valued(to_array_type(value.type()).element_type()))
+  {
+    const auto &array = to_verilog_array_type(value.type());
+    const auto width = verilog_bits(array.element_type());
+    // Only materialize the requested words of an unpacked bank.
+    const auto first = (sub.lower - from.lower) / width;
+    const auto end = (sub.higher - from.lower) / width + 1;
+    exprt::operandst parts;
+    for(auto i = end; i > first; --i)
+      parts.emplace_back(
+        index_exprt{value, from_integer(i - 1, array.index_type())});
+    const auto size = numeric_cast_v<size_t>((end - first) * width);
+    const auto start = from.lower + first * width;
+    return extract_range(
+      parts.size() == 1
+        ? parts.front()
+        : concatenation_exprt{std::move(parts), verilog_unsignedbv_typet{size}},
+      {start, start + size - 1},
+      sub);
+  }
   if(semantics.four_state && ::is_four_valued(value))
     return extractbits_exprt{
       value,
@@ -3350,7 +3446,13 @@ void verilog_rtl_buildert::assign_to(
     return;
   }
 
-  if(auto lhs_opt = decompose_lhs(lhs, state))
+  if(
+    auto lhs_opt =
+      semantics.four_state && continuous
+        ? decompose(
+            lhs,
+            [this, &state](const exprt &i) { return constant_index(i, state); })
+        : decompose_lhs(lhs, state))
   {
     auto whole = whole_slice(lhs_opt->symbol);
     auto slice = lhs_opt->slice;
@@ -3830,6 +3932,10 @@ void verilog_rtl_buildert::build_branches(
   // of break, continue and return statements in the branch
   // that is taken becomes the path condition of the if statement.
   auto cond_simplified = fold_and_simplify(cond);
+  if(
+    semantics.four_state && !cond_simplified.is_constant() &&
+    !has_subexpr(cond, ID_symbol) && !has_subexpr(cond, ID_nondet_symbol))
+    cond_simplified = simplify_expr(verilog_four_state_lowering(cond), ns);
 
   if(cond_simplified.is_true())
   {
@@ -5193,6 +5299,18 @@ void verilog_rtl_buildert::commit(
       continue;
     }
 
+    if(
+      semantics.four_state && kind == kindt::WIRE &&
+      !value_entry.second.empty() &&
+      ns.lookup(identifier).type.id() == ID_array &&
+      value_entry.second.begin()->second.type().id() != ID_array)
+    {
+      for(const auto &[slice, element] : value_entry.second)
+        net_drivers[identifier].push_back(
+          {{slice, element}, source_location, {}});
+      continue;
+    }
+
     // Variables declared with the Verilog 'integer' type are idiomatically
     // used as loop counters and combinational scratch. They are effectively
     // a fresh temporary in each always/initial block, so the same counter
@@ -5747,6 +5865,92 @@ void verilog_rtl_buildert::check_feedback_and_lower_events()
           }
         });
 
+  // Packed records and generated trees use concatenations in four-state
+  // mode. Project a static field through simple port aliases, so a sibling
+  // field on a return path cannot create a word-level dependency.
+  if(semantics.four_state)
+  {
+    // Project from the original definitions. Reusing expanded expressions
+    // here would grow a tree of sibling reads exponentially.
+    const auto sources = drivers;
+    for(auto &driver : drivers)
+      driver.second.visit_post(
+        [&](exprt &read)
+        {
+          exprt *current = &read;
+          std::set<irep_idt> seen;
+          while(true)
+          {
+            auto &e = *current;
+            if(
+              (e.id() != ID_verilog_bit_select &&
+               e.id() != ID_verilog_non_indexed_part_select &&
+               e.id() != ID_verilog_indexed_part_select_plus &&
+               e.id() != ID_verilog_indexed_part_select_minus &&
+               e.id() != ID_extractbits) ||
+              !::is_four_valued(e) || e.operands().front().id() != ID_symbol)
+              return;
+            const exprt *src = &e.operands().front();
+            if(!::is_four_valued(*src))
+              return;
+            auto field = decompose(
+              e, [this](const exprt &i) { return constant_index(i); });
+            if(!field)
+              return;
+            const auto &slice = field->slice;
+            unsigned inversions = 0;
+            while(src->id() == ID_symbol)
+            {
+              const auto id = src->get(ID_identifier);
+              auto it = sources.find(id);
+              if(
+                it == sources.end() || inputs.count(id) ||
+                rtl.resolved_nets.count(id) || !seen.insert(id).second ||
+                !::is_four_valued(it->second) ||
+                verilog_bits(it->second) != verilog_bits(*src))
+                return;
+              src = &it->second;
+              while(src->id() == ID_bitnot)
+              {
+                ++inversions;
+                src = &src->operands().front();
+                if(
+                  !::is_four_valued(*src) ||
+                  verilog_bits(*src) != verilog_bits(it->second))
+                  return;
+              }
+            }
+            if(src->id() != ID_concatenation)
+              return;
+            auto high = verilog_bits(*src);
+            for(const auto &part : src->operands())
+            {
+              const auto low = high - verilog_bits(part);
+              if(low <= slice.lower && slice.higher < high)
+              {
+                if(!::is_four_valued(part))
+                  return;
+                exprt projected = typecast_exprt::conditional_cast(
+                  extract_range(part, {low, high - 1}, slice), e.type());
+                // Even a double inversion changes Z to X.
+                for(unsigned i = 0; i < inversions; ++i)
+                  projected = bitnot_exprt{projected};
+                e = std::move(projected);
+                // A field can itself be a cast of another packed read.
+                while(current->id() == ID_typecast ||
+                      current->id() == ID_verilog_explicit_type_cast ||
+                      current->id() == ID_bitnot)
+                  current = &current->operands().front();
+                break;
+              }
+              high = low;
+            }
+            if(high == 0)
+              return;
+          }
+        });
+  }
+
   // mark_self_dependent_wires handles intra-word cycles. Also reject
   // feedback through another wire or through hierarchy bindings.
   std::map<irep_idt, bool> settled;
@@ -5814,6 +6018,7 @@ void verilog_rtl_buildert::check_feedback_and_lower_events()
     rtl.auxiliary_symbols.push_back(p);
     return p.symbol_expr();
   };
+  bool bind_samples = false;
   auto view =
     [&](auto &&self, exprt e, regiont region, const source_locationt &loc)
     -> exprt
@@ -5868,7 +6073,10 @@ void verilog_rtl_buildert::check_feedback_and_lower_events()
       else
         throw errort().with_location(loc)
           << "untracked event or sample source " << id;
-      return cache.emplace(id, std::move(e)).first->second;
+      // Preserve sharing in sampled cones. Event validation needs
+      // transparent expressions until every clock source is known.
+      return cache.emplace(id, bind_value(std::move(e), id, bind_samples))
+        .first->second;
     }
     if(e.id() == ID_nondet_symbol || e.id() == ID_side_effect)
       throw errort().with_location(loc) << "unstable event or sample source";
@@ -6039,6 +6247,7 @@ void verilog_rtl_buildert::check_feedback_and_lower_events()
           it->id() == ID_verilog_clocked ||
           it->id() == ID_verilog_sample_history)
           edge(it->operands().front());
+  bind_samples = semantics.four_state;
   for(auto &[event, pair] : edges)
     if(pair.generated)
     {
@@ -6341,7 +6550,9 @@ void verilog_rtl_buildert::build_always(const verilog_always_baset &always)
   bind_values = true;
 
   const auto first = rtl.properties.size();
+  combinational = !clocked;
   build_process(*body, state);
+  combinational = false;
 
   if(
     rtl.events &&
@@ -6402,23 +6613,7 @@ void verilog_rtl_buildert::net_assignment(
     return;
   }
 
-  // A continuous drive of a whole unpacked element has no old value.
-  // Retain the element as a typed slice until its siblings are collected.
-  if(
-    semantics.four_state && lhs.id() == ID_verilog_bit_select &&
-    lhs.operands().front().id() == ID_symbol &&
-    lhs.operands().front().type().id() == ID_array &&
-    lhs.operands().back().type().id() == ID_integer)
-  {
-    const auto part =
-      decompose(lhs, [this](const exprt &i) { return constant_index(i); });
-    if(!part)
-      throw errort{}.with_location(location) << "nonconstant array driver";
-    state.values[part->symbol.identifier()].emplace(
-      part->slice, std::move(rhs));
-  }
-  else
-    assign_to(lhs, std::move(rhs), state, false, true);
+  assign_to(lhs, std::move(rhs), state, false, true);
   for(auto &entry : state.values)
   {
     const auto &symbol = ns.lookup(entry.first);
@@ -6839,14 +7034,16 @@ void verilog_rtl_buildert::substitute_net_slices(
   };
   while(std::any_of(drivers.begin(), drivers.end(), reads_self))
   {
-    statet known;
-    auto &lanes = known.blocking_values[id];
+    statet::slice_valuest lanes;
+    statet::slice_valuest words;
     std::set<mp_integer> seen;
     for(const auto &d : drivers)
     {
       const bool ready =
         !reads_self(d) && !is_tristate_switch(d.drive.value.id());
       const auto &slice = d.drive.slice;
+      if(ready)
+        words.emplace(slice, d.drive.value);
       for(auto i = slice.lower; i <= slice.higher; ++i)
       {
         const verilog_rtl_slicet bit{i, i};
@@ -6860,7 +7057,32 @@ void verilog_rtl_buildert::substitute_net_slices(
     for(auto &d : drivers)
       if(!lanes.empty() && reads_self(d))
       {
-        d.drive.value = substitute(std::move(d.drive.value), known);
+        // Only substitute reads whose entire slice is ready. A partial
+        // substitution would turn the remaining reads into extracts of the
+        // whole word and introduce a spurious cycle on the next pass.
+        d.drive.value.visit_post(
+          [&](exprt &e)
+          {
+            if(
+              e.id() != ID_verilog_bit_select &&
+              e.id() != ID_verilog_non_indexed_part_select &&
+              e.id() != ID_verilog_indexed_part_select_plus &&
+              e.id() != ID_verilog_indexed_part_select_minus)
+              return;
+            const auto read = decompose(
+              e, [this](const exprt &i) { return constant_index(i); });
+            if(!read || read->symbol.identifier() != id)
+              return;
+            const auto &slice = read->slice;
+            for(auto i = slice.lower; i <= slice.higher; ++i)
+              if(!lanes.count({i, i}))
+                return;
+            const auto exact = words.find(slice);
+            e = typecast_exprt::conditional_cast(
+              exact == words.end() ? sub_slice_value(lanes, slice, read->symbol)
+                                   : exact->second,
+              e.type());
+          });
         progress |= !reads_self(d);
       }
     if(!progress)
@@ -6925,9 +7147,21 @@ void verilog_rtl_buildert::finish_net_drivers()
     {
       const auto &net = ns.lookup(id);
       const auto kind = net.type.get("#net_kind");
-      if(rtl.identifier_map.count(id))
-        throw errort{}.with_location(net.location)
-          << "multiple drivers on " << id;
+      if(auto found = rtl.identifier_map.find(id);
+         found != rtl.identifier_map.end())
+      {
+        // Continuous and combinational assignments may own disjoint
+        // fields of a variable. Check every slice together below.
+        for(auto &[slice, def] : found->second)
+        {
+          if(!kind.empty() || !def.is_wire() || !::is_four_valued(net.type))
+            throw errort{}.with_location(net.location)
+              << "multiple drivers on " << id;
+          drivers.push_back(
+            {{slice, std::move(def.value)}, def.driver_location, {}});
+        }
+        rtl.identifier_map.erase(found);
+      }
       // Keep simple bindings (including variables and two-state ports)
       // as typed definitions. Only physical four-state nets may resolve.
       if(
@@ -6949,8 +7183,8 @@ void verilog_rtl_buildert::finish_net_drivers()
         !connected.count(id) && !implicit_drive(kind) &&
         ::is_four_valued(net.type))
         substitute_net_slices(id, drivers);
-      // Generated assignments and child outputs can each own a disjoint
-      // slice of a variable. Assemble only complete, single-driver words.
+      // Generated assignments and child outputs may own disjoint
+      // fields. Reject overlaps and preserve the element layout.
       if(
         ((kind.empty() && ::is_four_valued(net.type)) ||
          ((kind.empty() || kind == ID_wire) && net.type.id() == ID_array)) &&
@@ -6966,31 +7200,69 @@ void verilog_rtl_buildert::finish_net_drivers()
           [](const auto &a, const auto &b)
           { return a.drive.slice < b.drive.slice; });
         const auto whole = whole_slice(net.symbol_expr());
-        exprt::operandst values;
+        auto it = drivers.begin();
         mp_integer next = 0;
-        for(const auto &driver : drivers)
+        // Unpacked arrays start at the left bound. Packed fields start
+        // at the least significant bit. Consume each driver exactly once.
+        auto assemble = [&](auto &&self, const typet &type) -> exprt
         {
-          const auto &slice = driver.drive.slice;
-          const auto &value = driver.drive.value;
+          const auto end = next + verilog_bits(type);
           if(
-            slice.lower != next ||
-            slice.width() != verilog_bits(value.type()) ||
-            (net.type.id() == ID_array &&
-             value.type() != to_array_type(net.type).element_type()))
-            break;
-          values.push_back(value);
-          next = slice.higher + 1;
-        }
-        if(values.size() == drivers.size() && next == whole.width())
-        {
-          exprt value;
-          if(net.type.id() == ID_array)
-            value = array_exprt{std::move(values), to_array_type(net.type)};
-          else
+            it != drivers.end() &&
+            it->drive.slice == verilog_rtl_slicet{next, end - 1} &&
+            it->drive.value.type() == type)
           {
-            std::reverse(values.begin(), values.end());
-            value = concatenation_exprt{std::move(values), net.type};
+            next = end;
+            return (it++)->drive.value;
           }
+          exprt::operandst parts;
+          if(type.id() == ID_array)
+          {
+            const auto &array = to_array_type(type);
+            while(next < end)
+            {
+              auto part = self(self, array.element_type());
+              if(part.is_nil())
+                return nil_exprt{};
+              parts.push_back(std::move(part));
+            }
+            return array_exprt{std::move(parts), array};
+          }
+          if(!::is_four_valued(type))
+            return nil_exprt{};
+          while(next < end)
+          {
+            if(it == drivers.end() || it->drive.slice.lower > next)
+            {
+              // Undriven variable lanes default to X. Never invent a
+              // contributor to a physical net or replace an initializer.
+              if(!kind.empty() || rtl.initial_values.count(id))
+                return nil_exprt{};
+              const auto stop = it == drivers.end()
+                                  ? end
+                                  : std::min(it->drive.slice.lower, end);
+              const auto n = numeric_cast_v<size_t>(stop - next);
+              parts.emplace_back(constant_exprt{
+                std::string(n, 'x'), verilog_unsignedbv_typet{n}});
+              next = stop;
+              continue;
+            }
+            const auto &slice = it->drive.slice;
+            const auto &value = it->drive.value;
+            if(
+              slice.lower != next || slice.higher >= end ||
+              slice.width() != verilog_bits(value.type()))
+              return nil_exprt{};
+            parts.push_back(value);
+            next = slice.higher + 1;
+            ++it;
+          }
+          std::reverse(parts.begin(), parts.end());
+          return concatenation_exprt{std::move(parts), type};
+        };
+        auto value = assemble(assemble, net.type);
+        if(it == drivers.end() && value.is_not_nil())
+        {
           rtl.identifier_map[id].emplace(
             whole,
             verilog_rtl_definitiont{
