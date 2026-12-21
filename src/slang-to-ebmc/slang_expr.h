@@ -91,6 +91,11 @@ struct expr_lowerert
   exprt assignment_value(const Expression &source, const typet &target) const;
   verilog_function_callt
   call(const CallExpression &expr, bool as_statement) const;
+  exprt constant(
+    const ConstantValue &,
+    const typet &,
+    SourceLocation,
+    const Expression *init = nullptr) const;
   void constant_call_spelling(const CallExpression &call, exprt &value) const;
 
   exprt membership(
