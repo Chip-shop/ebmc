@@ -1,4 +1,5 @@
 #include <util/arith_tools.h>
+#include <util/bitvector_expr.h>
 
 #include <ebmc/ebmc_error.h>
 #include <slang/ast/EvalContext.h>
@@ -616,17 +617,93 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
     result.operands().push_back(statement(body));
     return result;
   };
-  // Keep first-match behavior without assuming exclusivity or coverage.
-  auto qualifier = [&](UniquePriorityCheck check, const char *kind)
+  // Capture each nontrivial predicate once for both the assertion and
+  // the first-match statement. A default arm satisfies coverage only.
+  verilog_statementt prefix{ID_block};
+  const auto capture_once = [&](exprt &value)
   {
-    using Q = UniquePriorityCheck;
+    if(value.id() != ID_symbol && !value.is_constant())
+      prefix.operands().push_back(capture(value, at));
+  };
+  using Q = UniquePriorityCheck;
+  const auto checking = [&](Q check)
+  { return check != Q::None && ctx.design.check_qualifiers; };
+  const auto qualifier = [&](Q check, const char *kind)
+  {
     if(check == Q::None)
       return;
     const std::string name = check == Q::Unique    ? "unique"
                              : check == Q::Unique0 ? "unique0"
                                                    : "priority";
-    ctx.recovery.omissions.emplace(
-      at, name + " " + kind + " violation checks omitted");
+    if(!checking(check))
+    {
+      ctx.recovery.omissions.emplace(
+        at, name + " " + kind + " violation checks omitted");
+      return;
+    }
+    if(procedure.assertion_site() == assertion_sitet::restricted)
+      ctx.gap(at, "qualifier assertion in a function or loop");
+
+    exprt::operandst matches;
+    bool fallback = false;
+    if(result.id() == ID_if)
+    {
+      exprt *arm = &result;
+      const auto *source = &s.as<ConditionalStatement>();
+      for(;;)
+      {
+        for(const auto &test : source->conditions)
+          if(has_effect(*test.expr, false, &ctx.design))
+            ctx.gap(at, "effectful qualified if condition");
+        auto &test = arm->operands().front();
+        capture_once(test);
+        matches.push_back(test);
+        if(arm->operands().size() != 3)
+          break;
+        arm = &arm->operands().back();
+        source = source->ifFalse->as_if<ConditionalStatement>();
+        if(!source || arm->id() != ID_if)
+        {
+          fallback = true;
+          break;
+        }
+      }
+    }
+    else
+    {
+      auto &items = result.operands();
+      auto &selector = items.front();
+      capture_once(selector);
+      for(size_t i = 1; i < items.size(); ++i)
+      {
+        auto &labels = items[i].operands().front();
+        if(labels.id() == ID_default)
+        {
+          fallback = true;
+          continue;
+        }
+        // Comma-separated labels are one branch. Wildcard and pattern
+        // cases have already been reduced to predicates against true.
+        exprt::operandst tests;
+        for(auto &label : labels.operands())
+        {
+          capture_once(label);
+          tests.push_back(equal_exprt{
+            typecast_exprt::conditional_cast(selector, label.type()), label});
+        }
+        matches.push_back(disjunction(tests));
+      }
+    }
+    const auto label = name + (result.id() == ID_if ? "_if_" : "_case_");
+    if(check != Q::Priority && matches.size() > 1)
+      prefix.operands().push_back(sva.diagnostic_assertion(
+        at,
+        label + "no_overlap",
+        onehot0_exprt{
+          concatenation_exprt{matches, unsignedbv_typet{matches.size()}}}));
+    if(check != Q::Unique0 && !fallback)
+      prefix.operands().push_back(
+        sva.diagnostic_assertion(at, label + "match", disjunction(matches)));
   };
   if(const auto *stmts = s.as_if<StatementList>())
   {
@@ -636,7 +713,6 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
   }
   else if(const auto *cond = s.as_if<ConditionalStatement>())
   {
-    qualifier(cond->check, "if");
     if(cond->check != UniquePriorityCheck::None)
       ctx.recovery.widen(at, "qualified if statement");
     const bool matching = std::any_of(
@@ -655,8 +731,11 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
     if(
       constant == 0 && !cond->ifFalse && procedure.process &&
       procedure.process->procedureKind == ProceduralBlockKind::Initial &&
-      !has_effect(test, false))
+      !has_effect(test, false) && !ctx.design.check_qualifiers)
+    {
+      qualifier(cond->check, "if");
       return verilog_statementt{ID_skip};
+    }
     const auto branch = [&](const Statement &body, bool selected)
     {
       const bool saved = procedure.unevaluated_branch;
@@ -679,15 +758,17 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
       result.operands().push_back(
         branch(*cond->ifFalse, !constant || *constant == 0));
     procedure.unwritten_locals.merge(then_unwritten);
+    qualifier(cond->check, "if");
   }
   else if(const auto *cases = s.as_if<PatternCaseStatement>())
   {
-    qualifier(cases->check, "case matches");
     if(
       cases->condition != CaseStatementCondition::Normal ||
       has_effect(cases->expr, false))
       ctx.gap(at, "wildcard or effectful pattern case");
-    const auto value = exprs.expression(cases->expr);
+    auto value = exprs.expression(cases->expr);
+    if(checking(cases->check))
+      capture_once(value);
     result.id(ID_verilog_case);
     result.operands().push_back(true_exprt{});
     const auto entry = procedure.unwritten_locals;
@@ -719,10 +800,10 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
       unwritten.merge(procedure.unwritten_locals);
     }
     procedure.unwritten_locals = std::move(unwritten);
+    qualifier(cases->check, "case matches");
   }
   else if(const auto *cases = s.as_if<CaseStatement>())
   {
-    qualifier(cases->check, "case");
     if(cases->check != UniquePriorityCheck::None)
       ctx.recovery.widen(at, "qualified case statement");
     const bool wildcard = cases->condition != CaseStatementCondition::Normal;
@@ -736,9 +817,8 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
 
     // Match wildcard groups against true, but evaluate the selector once.
     // Repeating a dynamic invalid read would give each label its own X.
-    verilog_statementt block{ID_block};
-    if(wildcard && selector.id() != ID_symbol && !selector.is_constant())
-      block.operands().push_back(capture(selector, at));
+    if(wildcard)
+      capture_once(selector);
     result.id(ID_verilog_case);
     result.operands().push_back(wildcard ? true_exprt{} : std::move(selector));
 
@@ -823,12 +903,7 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
           label = typecast_exprt::conditional_cast(label, one);
     }
     procedure.unwritten_locals = std::move(unwritten);
-    if(!block.operands().empty())
-    {
-      result.add_source_location() = location(ctx.sources, at);
-      block.operands().push_back(std::move(result));
-      result = std::move(block);
-    }
+    qualifier(cases->check, "case");
   }
   else if(const auto *st = s.as_if<ExpressionStatement>())
   {
@@ -892,6 +967,12 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
   }
   else
     ctx.gap(at, "statement " + std::string(toString(s.kind)));
+  if(!prefix.operands().empty())
+  {
+    result.add_source_location() = location(ctx.sources, at);
+    prefix.operands().push_back(std::move(result));
+    result = std::move(prefix);
+  }
   result.add_source_location() = location(ctx.sources, at);
   return result;
 }

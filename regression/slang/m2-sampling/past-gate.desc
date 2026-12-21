@@ -1,11 +1,8 @@
 CORE
 past-gate.sv
---frontend slang --bound 6
-^\[main\.guard\] .*: UNSUPPORTED: sampled gate or clock argument$
-^\[main\.check\] .*: INCONCLUSIVE$
-^\[main\.independent\] .*: PROVED up to bound 6$
+--frontend slang-strict --bound 6
+^\[main\.held\].*: PROVED up to bound 6$
+^\[main\.depth\].*: PROVED up to bound 6$
+^\[main\.ungated\].*: REFUTED$
 ^EXIT=10$
 ^SIGNAL=0$
---
-using --frontend ebmc
-Writing VCD

@@ -33,20 +33,27 @@ diagnostic_taskst diagnostic_taskst::parse(const cmdlinet &cmd)
   return result;
 }
 
-verilog_statementt
-sva_lowerert::diagnostic_assertion(const CallExpression &call)
+verilog_statementt sva_lowerert::diagnostic_assertion(
+  SourceLocation at,
+  std::string name,
+  exprt condition)
 {
-  const auto at = ctx.sources.getFullyExpandedLoc(call.sourceRange.start());
+  at = ctx.sources.getFullyExpandedLoc(at);
   const auto loc = location(ctx.sources, at);
-  const auto label = std::string(call.getSubroutineName()) + "_" +
-                     id2string(loc.get_line()) + "_" +
-                     id2string(loc.get_column());
+  const auto label =
+    name + "_" + id2string(loc.get_line()) + "_" + id2string(loc.get_column());
   auto symbol = new_property(AssertionKind::Assert, label, at);
   // Multiple calls can expand from one macro invocation.
   if(ctx.symbols.has_symbol(symbol.name))
     symbol = new_property(AssertionKind::Assert, {}, at);
+  // RTL skips branches with a constant false guard.
+  if(ctx.design.check_qualifiers)
+    symbol.value = true_exprt{};
   return property_statement(
-    std::move(symbol), ID_verilog_immediate_assert, label, false_exprt{});
+    std::move(symbol),
+    ID_verilog_immediate_assert,
+    label,
+    std::move(condition));
 }
 
 bool display_task(std::string_view name)
@@ -104,7 +111,8 @@ verilog_statementt statement_lowerert::diagnostic(const CallExpression &call)
     }
   }
   if(selected)
-    block.operands().push_back(sva.diagnostic_assertion(call));
+    block.operands().push_back(sva.diagnostic_assertion(
+      call.sourceRange.start(), std::string(task), false_exprt{}));
   if(block.operands().empty())
     return verilog_statementt{ID_skip};
   return block;

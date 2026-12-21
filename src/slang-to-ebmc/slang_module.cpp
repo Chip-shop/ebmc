@@ -1933,6 +1933,7 @@ symbol_tablet loweringt::run(
   if(cmd.isset("clock-aliases") || cmd.isset("clock-gate-contract"))
     builder.clocks = &clocks.emplace(lowering.ctx, analysis, top, cmd, result);
   builder.diagnostics = diagnostic_taskst::parse(cmd);
+  builder.check_qualifiers = cmd.isset("slang-check-qualifiers");
   // No lost native verdict: an unsupported property still sends the
   // injected design to native as a whole, as the AssertionNoClock fallback.
   if(inject)

@@ -76,14 +76,15 @@ std::optional<transition_systemt> ebmc_languagest::transition_system()
 #ifdef HAVE_SLANG
   if(slang_requires_lowering(cmdline))
   {
+    const auto *options = cmdline.isset("slang-check-qualifiers")
+                            ? "--slang-check-qualifiers requires"
+                            : "clock and diagnostic options require";
     if(frontend != "slang" && frontend != "slang-strict")
       throw ebmc_errort{}.with_exit_code(2)
-        << "clock and diagnostic options require --frontend slang or "
-           "slang-strict";
+        << options << " --frontend slang or slang-strict";
     for(const auto &ext : extensions)
       if(ext != "v" && ext != "sv")
-        throw ebmc_errort{}.with_exit_code(2)
-          << "clock and diagnostic options require Verilog sources";
+        throw ebmc_errort{}.with_exit_code(2) << options << " Verilog sources";
   }
 #endif
 

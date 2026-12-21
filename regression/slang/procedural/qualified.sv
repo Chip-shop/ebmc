@@ -31,4 +31,7 @@ module main(input bit clk, a, b);
     cu == expected && cu0 == expected && cp == expected);
   overlap: assert property (@(posedge clk) !(a && b));
   missing: assert property (@(posedge clk) a || b);
+`ifdef CHECK_INITIAL
+  initial priority if (0) begin end else if (0) begin end
+`endif
 endmodule

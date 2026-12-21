@@ -27,7 +27,8 @@ struct sva_lowerert
   const analysis::AnalysisManager *history_drivers = nullptr;
 
   void guard_history(const Statement &);
-  verilog_statementt diagnostic_assertion(const CallExpression &);
+  verilog_statementt
+  diagnostic_assertion(SourceLocation, std::string name, exprt condition);
   void index_assertion_locals(const InstanceSymbol &, design_indext &);
   void named_declaration(const Symbol &symbol);
   verilog_statementt
