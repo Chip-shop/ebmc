@@ -1285,8 +1285,8 @@ exprt sva_lowerert::property_condition(
     const auto *u = body.as_if<UnaryAssertionExpr>();
     const bool negation =
       u && u->op == UnaryAssertionOperator::Not && atom(u->expr);
-    if(disable || inherited || !(atom(body) || implication || negation))
-      ctx.gap(at, "temporal or disabled assertion with --four-state");
+    if(!(atom(body) || implication || negation))
+      ctx.gap(at, "temporal assertion with --four-state");
   }
   const auto kind = a.assertionKind;
   const auto *event =
@@ -1366,6 +1366,10 @@ exprt sva_lowerert::property_condition(
       (kind != AssertionKind::Assert && kind != AssertionKind::Assume) ||
       !shared_clock(clock))
       return false;
+    // The four-state path above already restricted the property to
+    // typed predicates and simple implications on this shared clock.
+    if(ctx.semantics.four_state)
+      return true;
     bool ok = true;
     const auto folded_int = [&](const Expression &e) -> std::optional<int64_t>
     {

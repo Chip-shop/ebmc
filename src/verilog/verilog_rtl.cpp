@@ -5563,10 +5563,10 @@ void verilog_rtl_buildert::build_reset_values(
                      ? rhs
                      : verilog_constant_folding(fold_system_functions(rhs), ns);
       if(
-        lhs &&
-        (semantics.four_state
-           ? simplify_expr(verilog_four_state_lowering(value), ns).is_constant()
-           : verilog_is_constant(value) && !has_unknown_literal(rhs)))
+        lhs && (semantics.four_state
+                  ? verilog_is_constant(
+                      simplify_expr(verilog_four_state_lowering(value), ns))
+                  : verilog_is_constant(value) && !has_unknown_literal(rhs)))
       {
         assign_to(assign.lhs(), std::move(value), reset, false);
         return;
