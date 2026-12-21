@@ -584,6 +584,10 @@ resident_sessiont::run_check(
     {
       if(!design->elaboration.has_value())
         return bad_request("inject needs a single-top Verilog design");
+      const auto semantics = design->elaboration->semantics;
+      if(semantics.multi_clock || semantics.four_state)
+        return bad_request(
+          "inject does not support alternate Verilog semantics");
       std::vector<verilog_injected_itemt> items;
       for(auto &item : request.inject)
         items.push_back({item.module, item.item});

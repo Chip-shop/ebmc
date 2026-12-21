@@ -1688,6 +1688,10 @@ verilog_statementt sva_lowerert::assertion(
   const auto *immediate = s.as_if<ImmediateAssertionStatement>();
   const auto *concurrent = s.as_if<ConcurrentAssertionStatement>();
   const auto at = s.sourceRange.start();
+  if(
+    ctx.semantics.multi_clock &&
+    (concurrent || (immediate && immediate->isDeferred)))
+    ctx.gap(at, "concurrent or deferred assertion in --slang-multi-clock");
   if(!immediate && !concurrent)
     ctx.gap(at, "assertion statement");
   const auto kind =
@@ -1754,7 +1758,7 @@ verilog_statementt sva_lowerert::assertion(
     if(immediate)
     {
       if(
-        kind == AssertionKind::CoverProperty &&
+        !ctx.semantics.multi_clock && kind == AssertionKind::CoverProperty &&
         (!current.names.in_checker() || site != assertion_sitet::unguarded))
         ctx.gap(at, "immediate cover");
       condition = boolean(exprs.expression(immediate->cond));
@@ -1772,14 +1776,17 @@ verilog_statementt sva_lowerert::assertion(
     ctx.add(std::move(symbol));
     return verilog_statementt{ID_skip};
   }
-  if(checker)
+  if(checker || ctx.semantics.multi_clock)
   {
-    // RTL skips branches with a constant false guard. A procedural
-    // checker there has no attempts. Reachable checks replace this
-    // value with their guarded property during transition conversion.
-    symbol.location.set_comment("procedural checker with no enabled attempts");
+    // RTL skips branches with a constant false guard. Reachable sites
+    // replace these empty-attempt values during transition conversion.
+    symbol.location.set_comment(
+      checker ? "procedural checker with no enabled attempts"
+              : "no enabled attempts");
     if(kind == AssertionKind::Assert)
       symbol.value = sva_always_exprt{true_exprt{}};
+    else if(ctx.semantics.multi_clock && kind == AssertionKind::Assume)
+      symbol.value = sva_assume_exprt{sva_always_exprt{true_exprt{}}};
     else
       symbol.value = sva_cover_exprt{false_exprt{}};
   }

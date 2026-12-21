@@ -63,13 +63,16 @@ public:
     symbol_table_baset &_auxiliary_symbol_table,
     const namespacet &_ns,
     const irep_idt &_module,
-    message_handlert &_message_handler)
+    message_handlert &_message_handler,
+    verilog_semanticst semantics = {})
     : verilog_typecheck_baset(_standard, _ns, _message_handler),
       module(_module),
       symbol_table(_symbol_table),
       message_handler(_message_handler),
       auxiliary_symbol_table(_auxiliary_symbol_table)
   {
+    if(semantics.multi_clock)
+      rtl.events = std::make_unique<verilog_rtlt::event_plant>();
   }
 
   void typecheck() override
@@ -196,6 +199,8 @@ protected:
   void build_module(const symbolt &module_symbol);
   void build_module_item(const verilog_module_itemt &);
   void build_always(const verilog_always_baset &);
+  void build_reset_values(const verilog_statementt &, statet &);
+  void lower_events();
   std::vector<std::pair<verilog_initialt, std::optional<exprt>>>
     initial_processes;
   void build_initial(const verilog_initialt &, statet::value_mapt &);
@@ -4582,6 +4587,9 @@ void verilog_rtl_buildert::build_check(
     std::move(condition),
     statement.condition());
 
+  if(rtl.events && rtl.events->current)
+    rtl.events->checks.emplace(statement.identifier(), *rtl.events->current);
+
   rtl.properties.back().is_sequence =
     statement.id() == ID_verilog_cover_sequence;
 }
@@ -4990,6 +4998,13 @@ void verilog_rtl_buildert::commit(
     // Cycle-local values are visible during the process, with no committed state.
     if(is_cycle_local(identifier))
       continue;
+    if(rtl.events && automatic_variables.count(identifier))
+    {
+      // Each invocation initializes these locals. Their substituted
+      // values (including captured NBA targets) never cross processes.
+      rtl.variables.erase(identifier);
+      continue;
+    }
 
     // Variables declared with the Verilog 'integer' type are idiomatically
     // used as loop counters and combinational scratch. They are effectively
@@ -5012,11 +5027,21 @@ void verilog_rtl_buildert::commit(
       auto &slice = slice_entry.first;
 
       if(
-        clock && state.blocking_values.count(identifier) == 0 &&
+        !rtl.events && clock && state.blocking_values.count(identifier) == 0 &&
         commit_ram_port(identifier, slice_entry.second, *clock))
         continue;
 
-      if(!is_integer)
+      if(rtl.events && rtl.events->current)
+      {
+        if(state.blocking_values.count(identifier))
+          throw errort().with_location(source_location)
+            << "blocking clocked write to " << identifier
+            << " in --slang-multi-clock";
+        rtl.events->writers.emplace(
+          std::make_pair(identifier, slice), *rtl.events->current);
+      }
+
+      if(!is_integer || rtl.events)
       {
         for(auto &existing : slice_map)
         {
@@ -5370,6 +5395,248 @@ void verilog_rtl_buildert::collect_reads(
     collect_reads(op, identifier, whole, dest, auxiliary_visited);
 }
 
+// The original process (including its checks) still runs through NBA
+// replay. Collect the constant reset image separately for frame zero.
+void verilog_rtl_buildert::build_reset_values(
+  const verilog_statementt &statement,
+  statet &reset)
+{
+  if(statement.id() == ID_block)
+  {
+    for(const auto &item : to_verilog_block(statement).statements())
+      build_reset_values(item, reset);
+  }
+  else if(!is_check_only(statement))
+  {
+    if(statement.id() == ID_verilog_non_blocking_assign)
+    {
+      const auto &assign = to_verilog_assign(statement);
+      auto lhs = decompose_lhs(assign.lhs(), reset);
+      auto value = fold_and_simplify(assign.rhs());
+      if(lhs && value.is_constant() && !has_unknown_literal(assign.rhs()))
+      {
+        assign_to(assign.lhs(), std::move(value), reset, false);
+        return;
+      }
+    }
+    throw errort().with_location(statement.source_location())
+      << "asynchronous reset requires constant nonblocking writes to static "
+         "slices";
+  }
+}
+
+// At this point every port and pure wire has its final driver, and each
+// process has committed its own slices. No word has been composed yet.
+void verilog_rtl_buildert::lower_events()
+{
+  const auto &plan = *rtl.events;
+  std::set<irep_idt> inputs;
+  for(const auto &port : to_module_type(ns.lookup(module).type).ports())
+    if(port.direction() == ID_input)
+      inputs.insert(port.identifier());
+
+  // Port bindings are equalities, whereas continuous assignments and
+  // combinational processes normally produce wire definitions.
+  std::map<irep_idt, exprt> drivers;
+  auto drive = [&](const irep_idt &id, const exprt &value)
+  {
+    if(!drivers.emplace(id, value).second)
+      drivers.at(id) = nil_exprt{};
+  };
+  for(const auto &constraint : rtl.constraints)
+    if(
+      constraint.id() == ID_equal &&
+      to_equal_expr(constraint).lhs().id() == ID_symbol)
+      drive(
+        to_symbol_expr(to_equal_expr(constraint).lhs()).get_identifier(),
+        to_equal_expr(constraint).rhs());
+  for(const auto &[id, slices] : rtl.identifier_map)
+    for(const auto &[slice, def] : slices)
+    {
+      if(!def.cyclic_slices.empty())
+        throw errort().with_location(def.driver_location)
+          << "combinational feedback in --slang-multi-clock";
+      if(def.is_wire() && slice == whole_slice(ns.lookup(id).symbol_expr()))
+        drive(id, def.value);
+    }
+
+  // mark_self_dependent_wires handles intra-word cycles. Also reject
+  // feedback through another wire or through hierarchy bindings.
+  std::map<irep_idt, bool> settled;
+  auto visit = [&](auto &&self, const irep_idt &id) -> void
+  {
+    auto def = drivers.find(id);
+    if(def == drivers.end())
+      return;
+    auto [entry, fresh] = settled.emplace(id, false);
+    if(!fresh)
+    {
+      if(!entry->second)
+        throw errort().with_location(ns.lookup(id).location)
+          << "combinational feedback through " << id;
+      return;
+    }
+    const auto &value = def->second;
+    for(auto it = value.unique_depth_begin(); it != value.unique_depth_end();
+        ++it)
+      if(it->id() == ID_symbol)
+        self(self, it->get(ID_identifier));
+    entry->second = true;
+  };
+  for(const auto &driver : drivers)
+    visit(visit, driver.first);
+
+  // S uses the same settled expression as L with each primary input
+  // replaced by its unique saved level. A nil entry marks a DFS back edge.
+  std::map<irep_idt, exprt> previous;
+  auto saved = [&](const symbolt &input)
+  {
+    symbolt p{id2string(input.name) + "::previous", input.type, input.mode};
+    p.base_name = id2string(input.base_name) + "::previous";
+    p.pretty_name = id2string(input.display_name()) + "::previous";
+    p.module = input.module;
+    p.location = input.location;
+    p.is_auxiliary = p.is_lvalue = p.is_state_var = true;
+    const symbolt *existing;
+    if(!ns.lookup(p.name, existing))
+      throw errort().with_location(input.location)
+        << "previous level symbol already exists for " << input.name;
+    const verilog_rtl_slicet bit{0, 0};
+    rtl.initial_values[p.name].emplace(bit, input.symbol_expr());
+    rtl.identifier_map[p.name].emplace(
+      bit,
+      verilog_rtl_definitiont{
+        kindt::STATE_HOLDING, input.symbol_expr(), input.location});
+    rtl.auxiliary_symbols.push_back(p);
+    return p.symbol_expr();
+  };
+  auto pre = [&](auto &&self, exprt level, const source_locationt &loc) -> exprt
+  {
+    const auto &op = level.id();
+    if(verilog_bits_opt(level.type()) == 1)
+    {
+      if(op == ID_symbol)
+      {
+        auto id = to_symbol_expr(level).get_identifier();
+        auto [it, fresh] = previous.emplace(id, nil_exprt{});
+        if(fresh && !rtl.resolved_nets.count(id))
+        {
+          auto driver = drivers.find(id);
+          if(
+            inputs.count(id) && driver == drivers.end() &&
+            !rtl.identifier_map.count(id))
+            it->second = saved(ns.lookup(id));
+          else if(
+            !inputs.count(id) && driver != drivers.end() &&
+            driver->second.is_not_nil())
+            it->second = self(self, driver->second, loc);
+        }
+        if(it->second.is_not_nil())
+          return it->second;
+      }
+      else if(level.is_constant() && !has_unknown_literal(level))
+        return level;
+      else if(
+        op == ID_and || op == ID_or || op == ID_xor || op == ID_not ||
+        op == ID_bitand || op == ID_bitor || op == ID_bitxor ||
+        op == ID_bitnot || op == ID_typecast || op == ID_if || op == ID_equal ||
+        op == ID_notequal)
+      {
+        for(auto &operand : level.operands())
+          operand = self(self, operand, loc);
+        return level;
+      }
+    }
+    throw errort().with_location(loc)
+      << "event requires an acyclic binary primary-input cone in "
+         "--slang-multi-clock";
+  };
+
+  std::vector<exprt> fires;
+  for(const auto &process : plan.processes)
+  {
+    const auto edge = [&](const exprt &event)
+    {
+      const auto &level = event.operands().front();
+      auto old = pre(pre, level, event.source_location());
+      // A reconvergent input could create a pulse during settlement.
+      // A1 models only the two settled levels, never such glitches.
+      std::set<irep_idt> sources;
+      for(auto it = old.depth_begin(); it != old.depth_end(); ++it)
+        if(
+          it->id() == ID_symbol &&
+          !sources.insert(it->get(ID_identifier)).second)
+          throw errort().with_location(event.source_location())
+            << "reconvergent clock input in --slang-multi-clock";
+      if(sources.empty())
+        throw errort().with_location(event.source_location())
+          << "event requires a primary input";
+      const auto now = typecast_exprt::conditional_cast(level, bool_typet{});
+      const auto before = typecast_exprt::conditional_cast(old, bool_typet{});
+      return event.id() == ID_posedge ? and_exprt{not_exprt{before}, now}
+                                      : and_exprt{before, not_exprt{now}};
+    };
+    exprt fire = edge(process.clock_edge);
+    if(process.reset_edge)
+    {
+      const auto &reset = *process.reset_edge;
+      const auto &level = reset.operands().front();
+      auto old = pre(pre, level, process.location);
+      if(
+        old.id() != ID_symbol ||
+        old ==
+          pre(pre, process.clock_edge.operands().front(), process.location))
+        throw errort().with_location(process.location)
+          << "asynchronous reset must be a distinct primary input";
+      fire = or_exprt{fire, edge(reset)};
+      exprt active = typecast_exprt::conditional_cast(level, bool_typet{});
+      if(reset.id() == ID_negedge)
+        active = not_exprt{active};
+      for(const auto &[id, values] : process.reset_values)
+      {
+        const auto q = ns.lookup(id).symbol_expr();
+        auto &initial = rtl.initial_values[id];
+        for(const auto &[slice, value] : values)
+        {
+          auto prior =
+            extract_range(composed_value(initial, q), whole_slice(q), slice);
+          write_slice(
+            initial,
+            slice,
+            if_exprt{
+              active,
+              value,
+              typecast_exprt::conditional_cast(prior, value.type())});
+        }
+      }
+    }
+    fires.push_back(std::move(fire));
+  }
+
+  // Retaining the original reset branch under the union of assertion
+  // and clock edges gives reset priority and holds on a release alone.
+  for(const auto &[target, owner] : plan.writers)
+  {
+    const auto &[id, slice] = target;
+    auto &value = rtl.identifier_map.at(id).at(slice).value;
+    auto hold = slice_of(ns.lookup(id).symbol_expr(), slice);
+    value = if_exprt{
+      fires[owner],
+      value,
+      typecast_exprt::conditional_cast(hold, value.type())};
+  }
+  for(auto &property : rtl.properties)
+    if(auto owner = plan.checks.find(property.identifier);
+       owner != plan.checks.end())
+    {
+      const auto &fire = fires[owner->second];
+      if(property.is_cover())
+        property.condition = and_exprt{fire, property.condition};
+      else
+        property.condition = verilog_implies_exprt{fire, property.condition};
+    }
+}
+
 /*******************************************************************\
 
 Function: verilog_rtl_buildert::build_always
@@ -5419,6 +5686,38 @@ void verilog_rtl_buildert::build_always(const verilog_always_baset &always)
     }
 
     body = &event_guard.body();
+    if(clocked && rtl.events)
+    {
+      auto &plan = *rtl.events;
+      const auto &edges = guard.operands();
+      if(guard.id() != ID_verilog_event || edges.empty() || edges.size() > 2)
+        throw errort().with_location(always.source_location())
+          << "unsupported event list in --slang-multi-clock";
+      plan.current = plan.processes.size();
+      plan.processes.push_back(
+        {edges.front(), {}, always.source_location(), {}});
+      auto &process = plan.processes.back();
+      if(edges.size() == 2)
+      {
+        process.reset_edge = edges.back();
+        const auto *test = body;
+        while(test->id() == ID_block)
+        {
+          const auto &items = to_verilog_block(*test).statements();
+          if(
+            items.empty() ||
+            !std::all_of(items.begin() + 1, items.end(), is_check_only))
+            break;
+          test = &items.front();
+        }
+        if(test->id() != ID_if)
+          throw errort().with_location(process.location)
+            << "expected a top-level asynchronous reset test";
+        statet reset;
+        build_reset_values(to_verilog_if(*test).then_case(), reset);
+        process.reset_values = std::move(reset.values);
+      }
+    }
   }
   else if(always.id() == ID_verilog_always)
   {
@@ -5453,6 +5752,8 @@ void verilog_rtl_buildert::build_always(const verilog_always_baset &always)
     always.source_location(),
     ram_clock,
     true);
+  if(rtl.events)
+    rtl.events->current.reset();
 }
 
 void verilog_rtl_buildert::net_assignment(
@@ -7187,7 +7488,14 @@ void verilog_rtl_buildert::build_initial(
     auto &slice_map = writes[identifier];
 
     for(auto &slice_entry : value_entry.second)
+    {
+      if(rtl.events)
+        for(const auto &other : slice_map)
+          if(other.first.overlaps(slice_entry.first))
+            throw errort().with_location(module_item.source_location())
+              << "conflicting initial writes to " << identifier;
       write_slice(slice_map, slice_entry.first, slice_entry.second);
+    }
   }
 }
 
@@ -7414,6 +7722,8 @@ verilog_rtlt verilog_rtl_buildert::build(
   // now that all drivers are known
   force_interface_port_connections();
   mark_self_dependent_wires();
+  if(rtl.events)
+    lower_events();
 
   if(report_undriven)
     report_undriven(describe_undriven(ns, reads));
@@ -7592,7 +7902,8 @@ verilog_rtlt verilog_rtl(
   message_handlert &message_handler,
   verilog_undriven_modet undriven,
   const verilog_undriven_reportert &report_undriven,
-  const verilog_undriven_overridest &overrides)
+  const verilog_undriven_overridest &overrides,
+  verilog_semanticst semantics)
 {
   // the auxiliary wires introduced by the builder
   symbol_tablet auxiliary_symbol_table;
@@ -7604,7 +7915,8 @@ verilog_rtlt verilog_rtl(
     auxiliary_symbol_table,
     ns,
     module_identifier,
-    message_handler);
+    message_handler,
+    semantics);
 
   try
   {

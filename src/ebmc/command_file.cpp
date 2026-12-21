@@ -133,6 +133,11 @@ static void expand_command_file(
     // expand environment variables ($VAR and ${VAR})
     token = expand_environment_variables(token);
 
+    if(
+      (token == "--slang-multi-clock" || token == "-slang-multi-clock") &&
+      cmdline.isset("slang-multi-clock"))
+      throw ebmc_errort{}.with_exit_code(2) << "duplicate --slang-multi-clock";
+
     if(has_prefix(token, "--"))
     {
       // long option (--name) possibly with a value on the same line

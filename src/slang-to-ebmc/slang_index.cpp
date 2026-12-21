@@ -220,7 +220,7 @@ void design_indext::index_process(
     p.procedureKind == ProceduralBlockKind::Always)
   {
     const auto *stmt = p.getBody().as_if<TimedStatement>();
-    if(stmt)
+    if(stmt && !event_clocks)
     {
       const auto *event = stmt->timing.as_if<SignalEventControl>();
       if(

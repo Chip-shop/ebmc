@@ -12,6 +12,8 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "ebmc_properties.h"
 #include "transition_system.h"
 
+void check_multi_clock_options(const cmdlinet &);
+
 class property_checker_resultt
 {
 public:

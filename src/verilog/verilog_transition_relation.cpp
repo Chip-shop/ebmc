@@ -75,7 +75,8 @@ public:
     bool undriven_const,
     const verilog_undriven_reportert &,
     std::set<irep_idt> *bound_input_ports,
-    const verilog_undriven_overridest &);
+    const verilog_undriven_overridest &,
+    verilog_semanticst);
 
   /// Set the values of the given property symbols as convert() does.
   /// Returns false when the conditions need nondeterministic choices.
@@ -1553,13 +1554,21 @@ transt verilog_transition_relationt::convert(
   bool undriven_const,
   const verilog_undriven_reportert &report_undriven,
   std::set<irep_idt> *bound_input_ports,
-  const verilog_undriven_overridest &overrides)
+  const verilog_undriven_overridest &overrides,
+  verilog_semanticst semantics)
 {
   symbolt &module_symbol = symbol_table.get_writeable_ref(module);
 
   // done already?
   if(module_symbol.value.id() == ID_trans)
+  {
+    if(
+      module_symbol.value.get_bool("#multi_clock") != semantics.multi_clock ||
+      module_symbol.value.get_bool("#four_state") != semantics.four_state)
+      throw errort().with_location(module_symbol.location)
+        << "cached transition relation has different Verilog semantics";
     return to_trans_expr(module_symbol.value);
+  }
 
   // construct the RTL representation, which includes
   // module instances recursively
@@ -1571,7 +1580,8 @@ transt verilog_transition_relationt::convert(
     undriven_const ? verilog_undriven_modet::CONST
                    : verilog_undriven_modet::SEQ,
     report_undriven,
-    overrides);
+    overrides,
+    semantics);
 
   if(bound_input_ports)
     *bound_input_ports = rtl.bound_input_ports;
@@ -1632,6 +1642,10 @@ transt verilog_transition_relationt::convert(
   trans.init() = conjunction(trans.init().operands());
   trans.trans() = conjunction(trans.trans().operands());
 
+  if(semantics.multi_clock)
+    trans.set("#multi_clock", true);
+  if(semantics.four_state)
+    trans.set("#four_state", true);
   module_symbol.value = trans;
 
   return trans;
@@ -1659,7 +1673,8 @@ transt verilog_transition_relation(
   bool undriven_const,
   const verilog_undriven_reportert &report_undriven,
   std::set<irep_idt> *bound_input_ports,
-  const verilog_undriven_overridest &overrides)
+  const verilog_undriven_overridest &overrides,
+  verilog_semanticst semantics)
 {
   const namespacet ns(symbol_table);
 
@@ -1675,7 +1690,7 @@ transt verilog_transition_relation(
   try
   {
     return converter.convert(
-      undriven_const, report_undriven, bound_input_ports, overrides);
+      undriven_const, report_undriven, bound_input_ports, overrides, semantics);
   }
   catch(verilog_transition_relationt::errort error)
   {

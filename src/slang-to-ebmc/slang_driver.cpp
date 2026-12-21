@@ -191,6 +191,18 @@ static std::optional<verilog_elaborationt> elaborate(
   const std::optional<std::string> &inject)
 {
   const bool required = slang_requires_lowering(cmdline);
+  const bool multi_clock = cmdline.isset("slang-multi-clock");
+  if(
+    multi_clock &&
+    (inject || cmdline.args.empty() ||
+     (cmdline.get_value("frontend") != "slang" &&
+      cmdline.get_value("frontend") != "slang-strict") ||
+     cmdline.isset("slang-default-clock") || cmdline.isset("clock-aliases") ||
+     cmdline.isset("clock-gate-contract") ||
+     cmdline.get_values("top").size() + cmdline.get_values("module").size() >
+       1))
+    throw ebmc_errort{}.with_exit_code(2)
+      << "--slang-multi-clock requires Slang, one top and no clock options";
   if(
     cmdline.isset("clock-gate-start-reset") &&
     !cmdline.isset("clock-gate-contract"))
@@ -362,7 +374,9 @@ static std::optional<verilog_elaborationt> elaborate(
   // existing errors and retry hazards, before either frontend can proceed.
   auto check_edges = [&](analysis::AnalysisManager &am)
   {
-    if(!cmdline.isset("clock-aliases") && !cmdline.isset("clock-gate-contract"))
+    if(
+      !multi_clock && !cmdline.isset("clock-aliases") &&
+      !cmdline.isset("clock-gate-contract"))
       for(const auto *top : compilation->getRoot().topInstances)
         clock_linkst(am, *top).check_derived(*top, driver.sourceManager);
   };
@@ -616,6 +630,7 @@ static std::optional<verilog_elaborationt> elaborate(
     if(tops.size() != 1)
       throw lowering_gapt{{}, "multiple top modules"};
     verilog_elaborationt result;
+    result.semantics.multi_clock = multi_clock;
     // Native parsing interns module identifiers in source order. Irep maps
     // use that order when printing the elaborated bind targets.
     for(const auto &tree : compilation->getSyntaxTrees())

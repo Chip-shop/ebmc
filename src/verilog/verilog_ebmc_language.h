@@ -17,7 +17,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <ebmc/ebmc_language.h>
 
 #include "verilog_parse_tree.h"
-#include "verilog_undriven_report.h"
+#include "verilog_rtl.h"
 
 #include <filesystem>
 #include <iosfwd>
@@ -55,6 +55,7 @@ struct verilog_elaborationt
   /// the standard of the file of each module, by base name
   std::map<irep_idt, verilog_standardt> module_standard;
   std::optional<clock_gate_environmentt> clock_gate;
+  verilog_semanticst semantics;
   bool warn_implicit_nets = false;
   bool allow_constant_oob_read = false;
 };
@@ -140,7 +141,8 @@ protected:
     symbol_tablet &&,
     bool undriven_const,
     const verilog_undriven_reportert &,
-    const verilog_undriven_overridest &);
+    const verilog_undriven_overridest &,
+    verilog_semanticst);
 
   void create_reset_logic(const std::string &, transition_systemt &);
 

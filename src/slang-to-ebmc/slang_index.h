@@ -33,6 +33,8 @@ struct diagnostic_taskst
 struct design_indext
 {
   const clock_passt *clocks = nullptr;
+  // Alias proof only. Explicit events need no common clock domain.
+  const clock_passt *event_clocks = nullptr;
   diagnostic_taskst diagnostics;
   bool check_qualifiers = false;
   const Symbol *canonical(const Symbol *) const;

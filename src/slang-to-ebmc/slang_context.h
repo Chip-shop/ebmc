@@ -180,6 +180,7 @@ struct lowering_contextt
   const Compilation &compilation;
   const design_indext &design;
   recovery_statet recovery;
+  verilog_semanticst semantics{};
   const irep_idt root = verilog_module_symbol(verilog_root_module_name());
   std::map<const Symbol *, irep_idt> identifiers{};
   symbol_tablet symbols{};

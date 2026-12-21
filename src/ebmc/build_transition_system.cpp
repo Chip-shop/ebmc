@@ -23,8 +23,10 @@ Author: Daniel Kroening, dkr@amazon.com
 #endif
 
 #include "ebmc_error.h"
+#include "property_checker.h"
 #include "transition_system.h"
 
+#include <filesystem>
 #include <fstream>
 #include <set>
 
@@ -48,6 +50,20 @@ static std::set<std::string> file_extensions(const cmdlinet::argst &args)
 
 std::optional<transition_systemt> ebmc_languagest::transition_system()
 {
+  check_multi_clock_options(cmdline);
+  if(cmdline.isset("slang-multi-clock"))
+  {
+    if(cmdline.args.empty() || cmdline.get_values("frontend").size() != 1)
+      throw ebmc_errort{}.with_exit_code(2)
+        << "--slang-multi-clock requires Verilog input and one Slang frontend";
+    for(const auto &arg : cmdline.args)
+    {
+      auto ext = std::filesystem::path(arg).extension();
+      if(ext != ".v" && ext != ".sv")
+        throw ebmc_errort{}.with_exit_code(2)
+          << "--slang-multi-clock requires Verilog sources";
+    }
+  }
   if(cmdline.args.empty())
   {
     throw ebmc_errort{} << "no input file given";
