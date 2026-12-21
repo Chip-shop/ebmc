@@ -319,18 +319,8 @@ void loweringt::declare(
   {
     const auto &value = p->getValue();
     result.is_macro = true;
-    if(value.isString() && result.type.id() == ID_verilog_string)
-      result.value = constant_exprt{value.str(), result.type};
-    else if(!value.isInteger())
-      ctx.gap(at, "noninteger parameter");
-    else if(aggregate(result.type))
-      result.value = typecast_exprt{
-        types.literal(
-          value.integer(), unsignedbv_typet{value.integer().getBitWidth()}, at),
-        result.type};
-    else
-      result.value = types.literal(value.integer(), result.type, at);
     const auto *init = p->getInitializer();
+    result.value = exprs.constant(value, result.type, at, init);
     while(init && init->kind == ExpressionKind::Conversion)
     {
       const auto &conversion = init->as<ConversionExpression>();

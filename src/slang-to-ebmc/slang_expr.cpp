@@ -1134,6 +1134,59 @@ static const AssignmentPatternExpressionBase *pattern(const Expression &e)
   return e.as_if<ReplicatedAssignmentPatternExpression>();
 }
 
+exprt expr_lowerert::constant(
+  const ConstantValue &value,
+  const typet &type,
+  SourceLocation at,
+  const Expression *init) const
+{
+  if(value.isString() && type.id() == ID_verilog_string)
+    return constant_exprt{value.str(), type};
+  if(value.isInteger())
+  {
+    const auto &bits = value.integer();
+    if(aggregate(type))
+      return typecast_exprt{
+        types.literal(bits, unsignedbv_typet{bits.getBitWidth()}, at), type};
+    return types.literal(bits, type, at);
+  }
+  const bool record = type.id() == ID_struct;
+  if(
+    !value.isUnpacked() ||
+    (!record && type.get(ID_C_verilog_type) != ID_verilog_unpacked_array))
+    ctx.gap(at, "noninteger parameter");
+
+  // Slang stores positional values in declaration order, but expands
+  // keyed array patterns from the lowest index, even for descending ranges.
+  while(init)
+  {
+    init = &init->unwrapImplicitConversions();
+    const auto *ref = init->as_if<NamedValueExpression>();
+    const auto *source = ref ? ref->symbol.as_if<ParameterSymbol>() : nullptr;
+    if(!source)
+      break;
+    init = source->getInitializer();
+  }
+  const auto *list = init ? pattern(*init) : nullptr;
+  const bool reverse =
+    !record && list &&
+    list->kind == ExpressionKind::StructuredAssignmentPattern &&
+    list->type->getFixedRange().isDescending();
+  exprt::operandst entries;
+  for(const auto &element : value.elements())
+  {
+    const auto i = entries.size();
+    const auto &target = record ? to_struct_type(type).components()[i].type()
+                                : to_verilog_array_type(type).element_type();
+    const auto *item =
+      list ? list->elements()[i % list->elements().size()] : nullptr;
+    entries.push_back(constant(element, target, at, item));
+  }
+  if(reverse)
+    std::reverse(entries.begin(), entries.end());
+  return node(type.id(), type, std::move(entries));
+}
+
 // A multidimensional packed value is stored as a flat vector. Locate
 // the element nearest the right bound, then select toward higher bits.
 // Leave room for unsigned conversion, the displacement and scaling.
