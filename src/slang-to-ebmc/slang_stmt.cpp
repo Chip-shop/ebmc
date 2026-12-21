@@ -1817,18 +1817,26 @@ void statement_lowerert::latch_targets(
       const auto *a = stmt.expr.as_if<AssignmentExpression>();
       if(!a)
         return;
-      const auto *sym = a->left().getSymbolReference();
-      if(!sym || sym->kind != SymbolKind::Variable)
+      // A member reference names the field, but the retained state must
+      // include all siblings and overlapping union views of its root.
+      EvalContext eval(p);
+      const auto *target = ValuePath(a->left(), eval).rootSymbol();
+      if(!target || target->kind != SymbolKind::Variable)
       {
         if(!legacy)
           ctx.gap(stmt.sourceRange.start(), "always_latch assignment target");
         return;
       }
-      if(sym->getParentScope() != p.getParentScope())
+      if(target->getParentScope() != p.getParentScope())
         return;
-      const auto *target = &sym->as<ValueSymbol>();
       const bool whole = a->left().kind == ExpressionKind::NamedValue;
-      if(!legacy || (in_loop && (!whole || jumps)))
+      // A dynamic index can make the static prefix the entire array.
+      // Writing one element does not initialize its siblings.
+      const auto &type = target->getType();
+      if(
+        !legacy || (in_loop && (!whole || jumps)) ||
+        (!whole &&
+         (type.isUnpackedArray() || type.isStruct() || type.isUnion())))
         retained.insert(target);
       if(!legacy || guarded || a->op)
         return;
