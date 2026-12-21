@@ -1483,6 +1483,8 @@ void loweringt::declare_package(
   members(package, &declarations);
   for(const auto &sub : package.membersOfType<SubroutineSymbol>())
   {
+    if(!builder.live_calls.contains(&sub))
+      continue;
     if(!builder.pure_functions.contains(&sub))
       ctx.gap(
         sub.location, "impure package subroutine " + std::string(sub.name));
@@ -1612,6 +1614,9 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
         change_region(node);
       }
     }
+    if(const auto *sub = s.as_if<SubroutineSymbol>();
+       sub && !ctx.design.live_calls.contains(sub))
+      continue;
     // Net and variable attributes are checked when declaring their symbols.
     if(s.kind != SymbolKind::Net && s.kind != SymbolKind::Variable)
       ctx.check_attributes(s);
@@ -1967,6 +1972,7 @@ std::vector<loweringt::modulet> loweringt::build_index(
   sva.index_assertion_locals(top, builder);
   builder.index_zero_delay(top, ctx.compilation);
   builder.index_top_inputs(top);
+  builder.index_live_calls(top);
   for(const auto *unit : ctx.compilation.getCompilationUnits())
     for(const auto &package : unit->membersOfType<PackageSymbol>())
       declare_package(package, builder);

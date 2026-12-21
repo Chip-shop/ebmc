@@ -728,6 +728,9 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
   }
   else if(const auto *cond = s.as_if<ConditionalStatement>())
   {
+    if(auto it = ctx.design.live_calls.find(procedure.subroutine);
+       it != ctx.design.live_calls.end() && it->second == cond)
+      return verilog_statementt{ID_skip};
     if(cond->check != UniquePriorityCheck::None && !ctx.semantics.four_state)
       ctx.recovery.widen(at, "qualified if statement");
     const bool matching = std::any_of(

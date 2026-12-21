@@ -1452,6 +1452,9 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
         ctx.gap(at, "system or method call");
       return sampled_call(*invocation);
     }
+    if(auto it = ctx.design.folded_calls.find(invocation);
+       it != ctx.design.folded_calls.end())
+      return constant(it->second, types.type(*e.type, at), at);
     return call(*invocation, false);
   }
   if(e.kind == ExpressionKind::LValueReference && current.compound_lhs)

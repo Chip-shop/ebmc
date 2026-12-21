@@ -61,6 +61,10 @@ struct design_indext
   std::map<const syntax::SyntaxNode *, irep_idt> block_ids;
   std::set<const syntax::SyntaxNode *> redeclarations;
   std::map<const SubroutineSymbol *, bool> reaches_recursion;
+  void index_live_calls(const InstanceSymbol &);
+  std::map<const CallExpression *, ConstantValue> folded_calls;
+  // A non-null guard is false at every runtime call of this function.
+  std::map<const SubroutineSymbol *, const ConditionalStatement *> live_calls;
   std::set<const SubroutineSymbol *> pure_functions;
   bool pure_call(const CallExpression &) const;
   std::set<const SubroutineSymbol *> value_returns;

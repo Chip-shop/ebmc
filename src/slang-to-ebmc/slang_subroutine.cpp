@@ -82,6 +82,127 @@ irep_idt statement_lowerert::local_lifetime(const VariableSymbol &var)
   return {};
 }
 
+// A dynamic dividend need not prevent proving an entry guard such as
+// "if (divisor == 0) $fatal". Only bind known actuals, before any writes.
+static const ConditionalStatement *
+dead_diagnostic(const SubroutineSymbol &sub, const CallExpression &call)
+{
+  const auto *body = sub.getBody().as_if<StatementList>();
+  if(!body)
+    return nullptr;
+  for(const auto *stmt : body->list)
+  {
+    if(const auto *decl = stmt->as_if<VariableDeclStatement>())
+    {
+      if(auto *init = decl->symbol.getInitializer();
+         init && has_effect(*init, false))
+        return nullptr;
+      continue;
+    }
+    const auto *guard = stmt->as_if<ConditionalStatement>();
+    if(
+      !guard || guard->ifFalse || guard->conditions.size() != 1 ||
+      guard->conditions.front().pattern ||
+      guard->check != UniquePriorityCheck::None)
+      return nullptr;
+    const auto *block = guard->ifTrue.as_if<BlockStatement>();
+    const auto *action =
+      (block ? block->body : guard->ifTrue).as_if<ExpressionStatement>();
+    const auto *task = action ? action->expr.as_if<CallExpression>() : nullptr;
+    if(
+      !task || !task->isSystemCall() ||
+      (task->getSubroutineName() != "$fatal" &&
+       task->getSubroutineName() != "$error"))
+      return nullptr;
+    const auto &test = *guard->conditions.front().expr;
+    if(has_effect(test, false))
+      return nullptr;
+    EvalContext frame(sub);
+    frame.pushEmptyFrame();
+    for(size_t i = 0; i < call.arguments().size(); ++i)
+    {
+      const auto &arg = *call.arguments()[i];
+      if(has_effect(arg, false))
+        continue;
+      EvalContext eval(sub);
+      auto value = arg.eval(eval);
+      if(
+        value.isInteger() && !value.integer().hasUnknown() &&
+        eval.getAllDiagnostics().empty())
+        frame.createLocal(sub.getArguments()[i], std::move(value));
+    }
+    const auto result = test.eval(frame);
+    return result.isFalse() && frame.getAllDiagnostics().empty() ? guard
+                                                                 : nullptr;
+  }
+  return nullptr;
+}
+
+// Constant evaluation gives static locals fresh storage. That cannot stand
+// in for a runtime call, including calls nested in the actual arguments.
+static bool automatic_storage(const CallExpression &call)
+{
+  bool safe = true;
+  std::set<const SubroutineSymbol *> seen;
+  call.visit(makeVisitor(
+    [&](auto &v, const CallExpression &nested)
+    {
+      if(!nested.isSystemCall())
+      {
+        const auto *sub = std::get<const SubroutineSymbol *>(nested.subroutine);
+        if(sub->defaultLifetime != VariableLifetime::Automatic)
+          safe = false;
+        if(safe && seen.insert(sub).second)
+          sub->visit(v);
+      }
+      v.visitDefault(nested);
+    },
+    [&](auto &, const VariableDeclStatement &decl)
+    { safe &= decl.symbol.lifetime == VariableLifetime::Automatic; }));
+  return safe;
+}
+
+void design_indext::index_live_calls(const InstanceSymbol &top)
+{
+  top.visit(makeVisitor(
+    [](auto &v, const GenerateBlockSymbol &block)
+    {
+      if(!block.isUninstantiated)
+        v.visitDefault(block);
+    },
+    // Parameters are already evaluated. Follow subroutines only from
+    // call sites, so an unused module wrapper cannot pull in a package.
+    [](auto &, const ParameterSymbol &) {},
+    [](auto &, const SubroutineSymbol &) {},
+    [&](auto &v, const CallExpression &call)
+    {
+      if(!call.isSystemCall() && !call.thisClass())
+      {
+        const auto *sub = std::get<const SubroutineSymbol *>(call.subroutine);
+        const bool package =
+          sub->getParentScope()->asSymbol().kind == SymbolKind::Package;
+        if(package)
+        {
+          EvalContext eval(top);
+          auto value = call.eval(eval);
+          if(
+            value.isInteger() && eval.getAllDiagnostics().empty() &&
+            automatic_storage(call))
+          {
+            folded_calls.emplace(&call, std::move(value));
+            return;
+          }
+        }
+        const auto [it, first] = live_calls.emplace(sub, nullptr);
+        if(package && (first || it->second))
+          it->second = dead_diagnostic(*sub, call);
+        if(first)
+          v.visitDefault(*sub);
+      }
+      v.visitDefault(call);
+    }));
+}
+
 bool design_indext::pure_call(const CallExpression &call) const
 {
   if(call.isSystemCall())
@@ -91,9 +212,10 @@ bool design_indext::pure_call(const CallExpression &call) const
            function == system_functiont::enum_method ||
            function == system_functiont::bit_vector;
   }
-  return !call.thisClass() &&
-         pure_functions.contains(
-           std::get<const SubroutineSymbol *>(call.subroutine));
+  return folded_calls.contains(&call) ||
+         (!call.thisClass() &&
+          pure_functions.contains(
+            std::get<const SubroutineSymbol *>(call.subroutine)));
 }
 
 bool design_indext::index_calls(const SubroutineSymbol &sub)
@@ -120,11 +242,19 @@ bool design_indext::index_calls(const SubroutineSymbol &sub)
   sub.getBody().visit(makeVisitor(
     [&](auto &visitor, const CallExpression &call)
     {
+      if(folded_calls.contains(&call))
+        return;
       if(!call.isSystemCall() && !call.thisClass())
         recursive |=
           index_calls(*std::get<const SubroutineSymbol *>(call.subroutine));
       pure &= pure_call(call);
       visitor.visitDefault(call);
+    },
+    [&](auto &visitor, const ConditionalStatement &branch)
+    {
+      const auto it = live_calls.find(&sub);
+      if(it == live_calls.end() || it->second != &branch)
+        visitor.visitDefault(branch);
     },
     [&](auto &visitor, const ForLoopStatement &loop)
     {
