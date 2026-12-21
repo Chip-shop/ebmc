@@ -143,8 +143,8 @@ statement_lowerert::local_variable(const VariableSymbol &var, bool loop)
     !loop && procedure.subroutine &&
     !(ctx.semantics.four_state && var.lifetime == VariableLifetime::Automatic))
   {
-    // Only lower locals assigned explicitly in the body.
-    if(init)
+    // Only automatic declarations are initialized on each call.
+    if(init && var.lifetime != VariableLifetime::Automatic)
       ctx.gap(var.location, "initialized subroutine local");
     procedure.unwritten_locals.insert(&var);
   }
@@ -179,7 +179,10 @@ statement_lowerert::local_variable(const VariableSymbol &var, bool loop)
   ctx.identifiers.emplace(&var, symbol.name);
   ctx.add(std::move(symbol));
   if(init)
+  {
     d.value() = exprs.assignment_value(*init, d.type());
+    procedure.unwritten_locals.erase(&var);
+  }
   decl.declarators().push_back(std::move(d));
   result.add_source_location() = location(ctx.sources, var.location);
   return result;
@@ -1527,9 +1530,10 @@ exprt statement_lowerert::event_term(
     {std::move(signal)});
 }
 
-using bit_rangest = std::set<std::pair<uint64_t, uint64_t>>;
-
-static bool covers(const bit_rangest &ranges, uint64_t first, uint64_t last)
+bool statement_lowerert::covers(
+  const bit_rangest &ranges,
+  uint64_t first,
+  uint64_t last)
 {
   for(const auto &[lo, hi] : ranges)
   {
