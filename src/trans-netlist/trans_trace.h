@@ -29,6 +29,9 @@ public:
       exprt rhs;
       source_locationt location;
 
+      /// Render model words in their source domain without altering replay.
+      std::string value_string(const namespacet &) const;
+
       assignmentt(
         exprt __lhs,
         exprt __rhs,

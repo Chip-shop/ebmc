@@ -386,9 +386,9 @@ exprt sva_lowerert::disable_condition(const Expression &e, bool bound_input)
   {
     const auto *ref = call->arguments()[0]->as_if<NamedValueExpression>();
     if(ref && ctx.design.top_inputs.contains(&ref->symbol))
-      return boolean(exprs.expression(*ref));
+      return boolean(exprs.expression(*ref), ctx.semantics.four_state);
   }
-  return boolean(exprs.expression(e));
+  return boolean(exprs.expression(e), ctx.semantics.four_state);
 }
 
 // Slang keeps evaluated bounds, but ##n and ##[n:n] have different native
@@ -908,7 +908,8 @@ exprt sva_lowerert::assertion_expr(
         ctx.gap(at, "repeated named sequence");
       return named_call(*call, kind, sequence);
     }
-    auto value = boolean(exprs.expression(simple->expr));
+    auto value =
+      boolean(exprs.expression(simple->expr), ctx.semantics.four_state);
     if(!simple->repetition)
     {
       if(!sequence)
@@ -1068,6 +1069,10 @@ exprt sva_lowerert::property_condition(
       throw rejected->second;
   }
   const auto &body = disable ? disable->expr : spec;
+  if(
+    ctx.semantics.four_state &&
+    (disable || inherited || !state_predicate(body)))
+    ctx.gap(at, "temporal or disabled assertion with --four-state");
   const auto kind = a.assertionKind;
   const auto *event =
     timing ? timing->clocking.as_if<SignalEventControl>() : nullptr;
@@ -1647,7 +1652,7 @@ exprt sva_lowerert::property_condition(
   for(const auto *call : triggers)
     assertions.samples.triggered.emplace(call, triggered(*call, kind));
   auto result =
-    dual ? boolean(exprs.expression(simple->expr))
+    dual ? boolean(exprs.expression(simple->expr), ctx.semantics.four_state)
          : assertion_expr(body, kind, sequence_cover || disabled_cover);
   if(disabled_cover)
   {
@@ -1726,6 +1731,8 @@ verilog_statementt sva_lowerert::assertion(
     ctx.gap(at, "assertion action");
   if(site == assertion_sitet::restricted || kind == AssertionKind::Expect)
     ctx.gap(at, "assertion in an unsupported procedural context");
+  if(ctx.semantics.four_state && immediate && immediate->isDeferred)
+    ctx.gap(at, "deferred assertion with --four-state");
   if(immediate && immediate->isDeferred && !immediate->isFinal)
     ctx.gap(at, "deferred #0 assertion");
   if(immediate)
@@ -1761,7 +1768,8 @@ verilog_statementt sva_lowerert::assertion(
         !ctx.semantics.multi_clock && kind == AssertionKind::CoverProperty &&
         (!current.names.in_checker() || site != assertion_sitet::unguarded))
         ctx.gap(at, "immediate cover");
-      condition = boolean(exprs.expression(immediate->cond));
+      condition =
+        boolean(exprs.expression(immediate->cond), ctx.semantics.four_state);
     }
     else
     {

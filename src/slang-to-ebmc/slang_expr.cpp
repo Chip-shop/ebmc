@@ -22,8 +22,10 @@ exprt node(irep_idt id, typet type, exprt::operandst operands)
   return out;
 }
 
-exprt boolean(exprt value)
+exprt boolean(exprt value, bool four_state)
 {
+  if(four_state && is_four_valued(value))
+    return typecast_exprt{std::move(value), bool_typet{}};
   if(
     value.id() == ID_verilog_logical_equality ||
     value.id() == ID_verilog_logical_inequality)
@@ -178,6 +180,8 @@ static exprt integral_operand(const exprt &value)
 // representation casts only: indices and divisors retain their own domains.
 static void zero_unknown_result(exprt &value, const lowering_contextt &ctx)
 {
+  if(ctx.semantics.four_state)
+    return;
   auto *op = &value;
   while(op->id() == ID_typecast)
     op = &to_typecast_expr(*op).op();
@@ -1156,6 +1160,8 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   }
   if(const auto *invocation = e.as_if<CallExpression>())
   {
+    if(ctx.semantics.four_state && invocation->isSystemCall())
+      ctx.gap(at, "system call with --four-state");
     const auto function = invocation->isSystemCall()
                             ? system_function(invocation->getSubroutineName())
                             : system_functiont::unknown;
@@ -1446,7 +1452,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
                           ? e.as<IntegerLiteral>().getValue()
                           : e.as<UnbasedUnsizedIntegerLiteral>().getValue();
     const auto text = e.syntax ? spelling(e) : std::string{};
-    if(text.empty())
+    if(ctx.semantics.four_state || text.empty())
       return types.literal(value, t, at);
     auto result = convert_integral_literal(text);
     if(result.id() == ID_verilog_unbased_unsized_literal)
@@ -1496,7 +1502,9 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
           {value, from_integer(0, unsignedbv_typet{width - bits})},
           unsignedbv_typet{width}};
     }
-    if(is_four_valued(value) && c->type->isFourState())
+    if(
+      !ctx.semantics.four_state && is_four_valued(value) &&
+      c->type->isFourState())
     {
       if(
         !c->isImplicit() || aggregate(t) ||
@@ -1619,6 +1627,12 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   if(const auto *b = e.as_if<BinaryExpression>())
   {
     using B = BinaryOperator;
+    if(
+      ctx.semantics.four_state && b->op != B::CaseEquality &&
+      b->op != B::CaseInequality &&
+      (b->left().type->isFourState() || b->right().type->isFourState() ||
+       e.type->isFourState()))
+      ctx.gap(at, "four-state binary operator " + std::string(toString(b->op)));
     // Fold string comparisons before lowering either operand. Strings have
     // no runtime storage in the transition system.
     if(OpInfo::isComparison(b->op) && b->left().type->isString())
@@ -1836,6 +1850,8 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     auto no = integral_operand(expression(c->right()));
     if(!is_four_valued(test))
       test = boolean(std::move(test));
+    if(ctx.semantics.four_state && is_four_valued(test))
+      ctx.gap(at, "four-state conditional operator");
     if(is_four_valued(test) || is_four_valued(yes) || is_four_valued(no))
     {
       if(enum_result || aggregate(t))
@@ -1921,6 +1937,8 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     if(!count || *count <= 0 || as_lvalue)
       ctx.gap(at, "replication count or target");
     auto value = expression(rep->concat());
+    if(ctx.semantics.four_state && is_four_valued(value))
+      ctx.gap(at, "four-state replication");
     if(value.id() == ID_concatenation && value.operands().size() == 1)
       value = exprt{value.operands().front()};
     t = unsignedbv_typet{e.type->getBitWidth()};
@@ -1934,7 +1952,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   if(const auto *s = e.as_if<ElementSelectExpression>())
   {
     auto src = expression(s->value(), as_lvalue);
-    if(is_four_valued(src))
+    if(!ctx.semantics.four_state && is_four_valued(src))
       ctx.gap(at, "four-state bit select");
     if(src.type().id() == ID_struct || src.type().id() == ID_union)
     {
@@ -1944,13 +1962,35 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       src = integral_operand(src);
     }
     const auto index = integer_constant(s->selector());
-    auto selector = expression(s->selector());
+    if(ctx.semantics.four_state && !index)
+      ctx.gap(at, "dynamic select with --four-state");
+    auto selector = ctx.semantics.four_state
+                      ? exprt{from_integer(*index, integer_typet{})}
+                      : expression(s->selector());
     if(is_four_valued(selector))
       ctx.gap(at, "four-state select index");
+    if(
+      ctx.semantics.four_state && is_four_valued(src) &&
+      s->value().type->getArrayElementType() &&
+      s->value().type->getArrayElementType()->isPackedArray())
+    {
+      check_index(s->value(), *index, at);
+      const auto range = s->value().type->getFixedRange();
+      const auto width = e.type->getBitWidth();
+      const auto low = (range.isDescending() ? *index - range.lower()
+                                             : range.upper() - *index) *
+                       width;
+      return node(
+        ID_verilog_non_indexed_part_select,
+        t,
+        {std::move(src),
+         from_integer(low + width - 1, integer_typet{}),
+         from_integer(low, integer_typet{})});
+    }
     if(src.type().id() == ID_array)
     {
       const auto &array = to_verilog_array_type(src.type());
-      if(array.is_packed() && index)
+      if((ctx.semantics.four_state || array.is_packed()) && index)
         check_index(s->value(), *index, at);
       auto element = array.element_type();
       auto selected = node(
@@ -1988,10 +2028,11 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
                ? exprt{constant_exprt{"x", verilog_unsignedbv_typet{1}}}
                : exprt{false_exprt{}};
     }
+    const typet element = is_four_valued(src)
+                            ? typet{verilog_unsignedbv_typet{1}}
+                            : typet{bool_typet{}};
     auto selected = node(
-      ID_verilog_bit_select,
-      bool_typet{},
-      {std::move(src), std::move(selector)});
+      ID_verilog_bit_select, element, {std::move(src), std::move(selector)});
     if(!index && !as_lvalue && e.type->isFourState())
       selected.set("#free_x_read", true);
     return selected;
@@ -2005,7 +2046,13 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
                       ? ID_verilog_indexed_part_select_plus
                       : ID_verilog_indexed_part_select_minus;
     auto src = expression(s->value(), as_lvalue);
-    if(is_four_valued(src))
+    if(
+      ctx.semantics.four_state &&
+      (kind != RangeSelectionKind::Simple ||
+       (s->value().type->getArrayElementType() &&
+        s->value().type->getArrayElementType()->isPackedArray())))
+      ctx.gap(at, "indexed part select with --four-state");
+    if(!ctx.semantics.four_state && is_four_valued(src))
       ctx.gap(at, "four-state part select");
     if(src.type().id() == ID_struct || src.type().id() == ID_union)
     {
@@ -2017,6 +2064,8 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     auto right = part_select_bound(s->right());
     if(src.type().id() == ID_array)
     {
+      if(ctx.semantics.four_state)
+        ctx.gap(at, "array slice with --four-state");
       auto left = part_select_bound(s->left());
       check_index(s->value(), left, at);
       const auto &array = to_verilog_array_type(src.type());
@@ -2098,7 +2147,9 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
         ctx.recovery.widen(at, "nonconstant or oversized part-select bound");
       }
     }
-    auto result = unsignedbv_typet{e.type->getBitWidth()};
+    typet result = unsignedbv_typet{e.type->getBitWidth()};
+    if(is_four_valued(src))
+      result = verilog_unsignedbv_typet{e.type->getBitWidth()};
     if(kind != RangeSelectionKind::Simple && s->value().type->isFourState())
       result.set(ID_C_verilog_vector_type, ID_verilog_logic);
     const bool local = src.id() == ID_sva_local;

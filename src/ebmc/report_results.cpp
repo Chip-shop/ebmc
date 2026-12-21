@@ -213,6 +213,13 @@ void report_results(
     {
       if(property.has_witness_trace())
       {
+        if(cmdline.isset("four-state") && cmdline.get_value("vcd") == "-")
+        {
+          messaget message(message_handler);
+          show_trans_trace_vcd(
+            property.witness_trace.value(), message, ns, std::cout);
+          continue;
+        }
         const auto suffix =
           (property.status == ebmc_propertiest::propertyt::statust::REFUTED ||
            property.status ==

@@ -21,6 +21,8 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/symbol_table.h>
 #include <util/symbol_table_base.h>
 
+#include <ebmc/ebmc_error.h>
+
 #include "aval_bval_encoding.h"
 #include "convert_literals.h"
 #include "verilog_bits.h"
@@ -84,7 +86,9 @@ typet verilog_lowering(typet type)
     return type;
 }
 
-void verilog_lower_symbol_types(symbol_table_baset &symbol_table)
+void verilog_lower_symbol_types(
+  symbol_table_baset &symbol_table,
+  std::map<irep_idt, typet> *source_types)
 {
   for(auto it = symbol_table.begin(); it != symbol_table.end(); it++)
   {
@@ -96,6 +100,29 @@ void verilog_lower_symbol_types(symbol_table_baset &symbol_table)
       continue;
 
     auto &type = symbol.type;
+    if(source_types)
+    {
+      if(type.id() == ID_module)
+      {
+        auto &module = it.get_writeable_symbol();
+        for(auto &port : to_module_type(module.type).ports())
+          port.type() = verilog_lowering(port.type());
+        if(module.value.id() == ID_trans)
+          module.value.type() = module.type;
+        continue;
+      }
+      auto lowered = verilog_lowering(type);
+      if(lowered != type)
+      {
+        // Trace renderers have only a namespace. Share the immutable source
+        // type with the identifier map without changing solver type equality.
+        const auto &original =
+          source_types->emplace(symbol.name, type).first->second;
+        lowered.add("#verilog_source_type") = original;
+        it.get_writeable_symbol().type = std::move(lowered);
+        continue;
+      }
+    }
 
     if(
       type.id() == ID_verilog_real || type.id() == ID_verilog_shortreal ||
@@ -1007,6 +1034,94 @@ exprt verilog_lowering(exprt expr)
       expr.operands()[i] = std::move(lowered);
   }
 
+  return verilog_lowering_node(std::move(expr));
+}
+
+exprt verilog_four_state_lowering(exprt expr)
+{
+  if(is_aval_bval(expr))
+    return expr;
+  if(expr.id() == ID_symbol || expr.id() == ID_next_symbol)
+  {
+    expr.type() = verilog_lowering(expr.type());
+    return expr;
+  }
+
+  // Map declared coordinates before the source becomes a 2W-bit word.
+  const auto id = expr.id();
+  if(
+    (id == ID_verilog_bit_select || id == ID_verilog_non_indexed_part_select ||
+     id == ID_extractbits || id == ID_extractbit) &&
+    is_four_valued(expr.operands().front()))
+  {
+    const auto &src = expr.operands().front();
+    const auto &type = to_verilog_vector_type(src.type());
+    auto offset =
+      numeric_cast_v<mp_integer>(to_constant_expr(expr.operands().back()));
+    if(id == ID_verilog_bit_select || id == ID_verilog_non_indexed_part_select)
+    {
+      offset -= type.offset();
+      if(type.increasing())
+        offset = verilog_bits(type) - offset - verilog_bits(expr.type());
+    }
+    if(offset < 0 || offset + verilog_bits(expr.type()) > verilog_bits(type))
+      throw ebmc_errort{}.with_exit_code(2).with_location(
+        expr.source_location())
+        << "out-of-range select with --four-state";
+    auto value = aval_bval_slice(
+      verilog_four_state_lowering(src),
+      offset,
+      is_four_valued(expr) ? expr.type() : typet{verilog_unsignedbv_typet{1}});
+    if(expr.type().id() == ID_bool)
+      return extractbit_exprt{
+        bitand_exprt{aval(value), bitnot_exprt{bval(value)}}, 0};
+    return value;
+  }
+
+  for(auto &op : expr.operands())
+    op = verilog_four_state_lowering(std::move(op));
+
+  if(
+    id == ID_typecast && expr.type().id() == ID_bool &&
+    is_aval_bval(to_typecast_expr(expr).op()))
+  {
+    // Truth conversion tests all known ones. Assignment to bit is sized
+    // separately and consumes only the least significant known one.
+    const auto &op = to_typecast_expr(expr).op();
+    auto known = bitand_exprt{aval(op), bitnot_exprt{bval(op)}};
+    return notequal_exprt{known, to_bv_type(known.type()).all_zeros_expr()};
+  }
+  if(id == ID_verilog_case_equality || id == ID_verilog_case_inequality)
+  {
+    const auto &ops = expr.operands();
+    if(is_aval_bval(ops[0]) && is_aval_bval(ops[1]))
+      return binary_predicate_exprt{
+        ops[0],
+        id == ID_verilog_case_equality ? ID_equal : ID_notequal,
+        ops[1]};
+  }
+  if(id == ID_concatenation && is_four_valued(expr))
+    for(auto &op : expr.operands())
+      if(op.is_boolean())
+        op = typecast_exprt{std::move(op), unsignedbv_typet{1}};
+
+  if(id == ID_array_of || id == ID_with || id == ID_index || id == ID_if)
+  {
+    expr.type() = verilog_lowering(expr.type());
+    return expr;
+  }
+  // A new operator must opt in before it can consume a packed operand.
+  if(
+    id != ID_constant && id != ID_typecast && id != ID_concatenation &&
+    id != ID_verilog_explicit_type_cast && id != ID_zero_extend &&
+    id != ID_array && id != ID_verilog_bit_select && id != ID_equal &&
+    (is_four_valued(expr) ||
+     std::any_of(
+       expr.operands().begin(),
+       expr.operands().end(),
+       [](const exprt &op) { return is_aval_bval(op); })))
+    throw ebmc_errort{}.with_exit_code(2).with_location(expr.source_location())
+      << "unsupported four-state operator " << id;
   return verilog_lowering_node(std::move(expr));
 }
 

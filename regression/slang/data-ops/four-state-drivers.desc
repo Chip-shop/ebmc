@@ -1,0 +1,9 @@
+CORE
+four-state-reject.sv
+--frontend slang --four-state --bound 2 -D DRIVERS
+multiple or partial net drivers with --four-state
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+^\*\* Results

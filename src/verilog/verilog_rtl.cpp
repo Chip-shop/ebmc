@@ -64,8 +64,9 @@ public:
     const namespacet &_ns,
     const irep_idt &_module,
     message_handlert &_message_handler,
-    verilog_semanticst semantics = {})
+    verilog_semanticst _semantics = {})
     : verilog_typecheck_baset(_standard, _ns, _message_handler),
+      semantics(_semantics),
       module(_module),
       symbol_table(_symbol_table),
       message_handler(_message_handler),
@@ -93,6 +94,7 @@ public:
     const std::vector<verilog_assert_assume_cover_module_itemt> &);
 
 protected:
+  const verilog_semanticst semantics;
   const irep_idt module;
   const symbol_table_baset &symbol_table;
   message_handlert &message_handler;
@@ -204,6 +206,8 @@ protected:
   std::vector<std::pair<verilog_initialt, std::optional<exprt>>>
     initial_processes;
   void build_initial(const verilog_initialt &, statet::value_mapt &);
+  // Reads from the common declaration image, excluding blocking forwards.
+  std::set<irep_idt> *initial_reads = nullptr;
   void build_continuous_assign(const verilog_continuous_assignt &);
   void build_module_item_decl(const verilog_declt &);
   void build_property(const verilog_assert_assume_cover_module_itemt &);
@@ -439,7 +443,7 @@ protected:
 
     if(
       !symbol->is_lvalue && !symbol->is_macro &&
-      is_tristate_net_type(symbol->type))
+      (semantics.four_state || is_tristate_net_type(symbol->type)))
       declared_nets.insert(identifier);
 
     if(symbol->is_lvalue && !symbol->is_macro)
@@ -617,14 +621,14 @@ protected:
 
   /// given the value of slice \p from, extract the value of the
   /// sub-slice \p sub
-  static exprt extract_range(
+  exprt extract_range(
     const exprt &value,
     const verilog_rtl_slicet &from,
     const verilog_rtl_slicet &sub);
 
   /// record the value of a slice, splitting any previously recorded
   /// overlapping slices
-  static void
+  void
   write_slice(statet::slice_valuest &, const verilog_rtl_slicet &, exprt value);
 
   /// the value of the given fragment as recorded in the given map,
@@ -780,6 +784,9 @@ Function: verilog_rtl_buildert::fold_and_simplify
 
 exprt verilog_rtl_buildert::fold_and_simplify(exprt expr) const
 {
+  // The legacy folder interprets storage as binary before lowering.
+  if(semantics.four_state)
+    return expr;
   auto folded = fold_system_functions(std::move(expr));
 
   // The expression is not lowered yet. verilog_constant_folding lowers it,
@@ -920,6 +927,8 @@ std::optional<exprt> verilog_rtl_buildert::automatic_default(
   const typet &type,
   const irep_idt &identifier)
 {
+  if(semantics.four_state)
+    return verilog_default_initializer(type, true);
   if(type.id() == ID_struct)
   {
     exprt::operandst members;
@@ -1018,7 +1027,9 @@ static bool has_unknown_literal(const exprt &expr)
 
 exprt verilog_rtl_buildert::bind_value(exprt value, const irep_idt &identifier)
 {
-  if(!bind_values || value.id() == ID_symbol || value.is_constant())
+  if(
+    semantics.four_state || !bind_values || value.id() == ID_symbol ||
+    value.is_constant())
     return value;
 
   if(!tree_size_exceeds(value, auxiliary_wire_threshold))
@@ -1174,6 +1185,11 @@ Function: verilog_rtl_buildert::decompose_lhs
 std::optional<verilog_rtl_buildert::lhst>
 verilog_rtl_buildert::decompose_lhs(const exprt &lhs, statet &state)
 {
+  // Keep array writes as one typed store, never flatten an encoded element.
+  if(
+    semantics.four_state && lhs.id() == ID_verilog_bit_select &&
+    to_verilog_bit_select_expr(lhs).src().type().id() == ID_array)
+    return {};
   return decompose(
     lhs,
     [this, &state](const exprt &expr) { return constant_index(expr, state); });
@@ -1637,6 +1653,22 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
     // The with-expression uses the internal index, whereas the Verilog
     // index follows the declared range. Map the Verilog index to the
     // internal index, mirroring the read side (verilog_lowering.cpp).
+    if(semantics.four_state && src.type().id() == ID_array)
+    {
+      const auto &array = to_verilog_array_type(src.type());
+      auto position =
+        numeric_cast_v<mp_integer>(to_constant_expr(index)) - array.offset();
+      if(array.is_unpacked() && !array.increasing())
+        position = array.size_int() - 1 - position;
+      return lower_lhs(
+        src,
+        with_exprt{
+          old_value,
+          from_integer(position, array.index_type()),
+          std::move(rhs)},
+        state,
+        blocking);
+    }
     if(src.type().id() == ID_array)
     {
       auto &array_type = to_verilog_array_type(src.type());
@@ -2280,11 +2312,27 @@ exprt verilog_rtl_buildert::slice_of(
   // declaration values, including the untouched bits of a partial write.
   if(property_context == verilog_rtl_propertyt::contextt::INITIAL)
   {
+    if(initial_reads)
+      initial_reads->insert(symbol.get_identifier());
     const auto it = rtl.initial_values.find(symbol.get_identifier());
     if(it != rtl.initial_values.end())
       return extract_range(it->second.at(whole), whole, slice);
+    if(
+      semantics.four_state && rtl.variables.count(symbol.get_identifier()) &&
+      !net_drivers.count(symbol.get_identifier()) &&
+      !rtl.forced.count(symbol.get_identifier()))
+    {
+      const auto def = rtl.identifier_map.find(symbol.get_identifier());
+      if(
+        def == rtl.identifier_map.end() || def->second.empty() ||
+        def->second.begin()->second.is_state_holding())
+        if(auto value = verilog_default_initializer(symbol.type(), true))
+          return extract_range(*value, whole, slice);
+    }
   }
 
+  if(semantics.four_state)
+    return extract_range(symbol, whole, slice);
   if(slice == whole)
     return symbol;
 
@@ -2413,7 +2461,9 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
     {
     }
 
-    if(read_opt.has_value())
+    if(
+      read_opt.has_value() &&
+      !(semantics.four_state && read_opt->symbol.type().id() == ID_array))
     {
       auto &symbol = read_opt->symbol;
       auto value_it = state.blocking_values.find(symbol.get_identifier());
@@ -2525,7 +2575,7 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
   // Slang represents four-state storage with one bit per bit. Allocate X
   // after substitution so loop iterations and inlined calls get independent
   // choices, while all uses of a captured result share the same choice.
-  if(expr.get_bool("#free_x_read"))
+  if(!semantics.four_state && expr.get_bool("#free_x_read"))
   {
     expr.remove("#free_x_read");
     const bool zero = expr.get_bool("#zero_x_read");
@@ -2874,6 +2924,8 @@ exprt verilog_rtl_buildert::composed_value(
 
   auto width = numeric_cast_v<std::size_t>(whole.width());
 
+  if(semantics.four_state && ::is_four_valued(symbol))
+    return concatenation_exprt{std::move(fragments), symbol.type()};
   return typecast_exprt::conditional_cast(
     concatenation_exprt{std::move(fragments), unsignedbv_typet{width}},
     symbol.type());
@@ -2933,6 +2985,15 @@ exprt verilog_rtl_buildert::sub_slice_value(
   typet result_type =
     width == 1 ? typet{bool_typet{}} : typet{unsignedbv_typet{width}};
 
+  if(semantics.four_state && ::is_four_valued(symbol))
+  {
+    result_type = verilog_unsignedbv_typet{width};
+    if(fragments.size() > 1)
+    {
+      std::reverse(fragments.begin(), fragments.end());
+      return concatenation_exprt{std::move(fragments), result_type};
+    }
+  }
   if(fragments.size() == 1)
     return typecast_exprt::conditional_cast(fragments.front(), result_type);
 
@@ -2968,6 +3029,11 @@ exprt verilog_rtl_buildert::extract_range(
 
   if(sub == from)
     return value;
+  if(semantics.four_state && ::is_four_valued(value))
+    return extractbits_exprt{
+      value,
+      from_integer(sub.lower - from.lower, integer_typet{}),
+      verilog_unsignedbv_typet{numeric_cast_v<std::size_t>(sub.width())}};
 
   // A packed struct/union/array does not have a bit-vector type; its
   // bit-level layout (1800-2017 7.2.1) is only realized by to_bitvector.
@@ -3199,7 +3265,14 @@ void verilog_rtl_buildert::assign_to(
 
       exprt part;
 
-      if(width == 1 && it->type().id() == ID_bool)
+      if(semantics.four_state && ::is_four_valued(rhs))
+        part = typecast_exprt::conditional_cast(
+          extractbits_exprt{
+            rhs,
+            offset_constant,
+            verilog_unsignedbv_typet{numeric_cast_v<std::size_t>(width)}},
+          it->type());
+      else if(width == 1 && it->type().id() == ID_bool)
         part = extractbit_exprt{rhs, std::move(offset_constant)};
       else
       {
@@ -3222,6 +3295,12 @@ void verilog_rtl_buildert::assign_to(
   {
     auto whole = whole_slice(lhs_opt->symbol);
     auto slice = lhs_opt->slice;
+    if(
+      semantics.four_state && lhs_opt->symbol.type().id() == ID_array &&
+      !(slice == whole))
+      throw errort{}.with_location(
+        ns.lookup(lhs_opt->symbol.get_identifier()).location)
+        << "array element slice write with --four-state";
 
     // Bits outside of the symbol are ignored (1800-2017 11.5.1).
     if(slice.lower < whole.lower || slice.higher > whole.higher)
@@ -4788,8 +4867,7 @@ void verilog_rtl_buildert::build_statement(
         // An automatic variable is initialized on each entry to its
         // block (1800-2017 6.21), like a blocking assignment here, to its
         // initializer or else to the default of its type (6.8). Four-state
-        // bits default to x: a fresh unconstrained value, as an x written
-        // to a four-state variable (see sample_committed_unknowns).
+        // bits default to X, sampled only in the binary abstraction.
         if(automatic)
         {
           automatic_variables.insert(lhs.get_identifier());
@@ -5027,7 +5105,8 @@ void verilog_rtl_buildert::commit(
       auto &slice = slice_entry.first;
 
       if(
-        !rtl.events && clock && state.blocking_values.count(identifier) == 0 &&
+        !rtl.events && !semantics.four_state && clock &&
+        state.blocking_values.count(identifier) == 0 &&
         commit_ram_port(identifier, slice_entry.second, *clock))
         continue;
 
@@ -5041,7 +5120,7 @@ void verilog_rtl_buildert::commit(
           std::make_pair(identifier, slice), *rtl.events->current);
       }
 
-      if(!is_integer || rtl.events)
+      if(!is_integer || rtl.events || semantics.four_state)
       {
         for(auto &existing : slice_map)
         {
@@ -5060,7 +5139,7 @@ void verilog_rtl_buildert::commit(
         slice,
         verilog_rtl_definitiont{
           kind,
-          sample_unknowns
+          sample_unknowns && !semantics.four_state
             ? sample_committed_unknowns(identifier, slice, slice_entry.second)
             : slice_entry.second,
           source_location});
@@ -5767,7 +5846,7 @@ void verilog_rtl_buildert::net_assignment(
   // An interface or expression connected to a port can be an equality
   // without being a net lvalue.
   if(
-    constraint &&
+    constraint && !semantics.four_state &&
     (!is_tristate_net_type(lhs.type()) ||
      (lhs.id() != ID_symbol && lhs.id() != ID_member &&
       lhs.id() != ID_concatenation && lhs.id() != ID_verilog_bit_select &&
@@ -6186,6 +6265,38 @@ void verilog_rtl_buildert::collapse_inout_drivers()
 
 void verilog_rtl_buildert::finish_net_drivers()
 {
+  if(semantics.four_state)
+  {
+    // A sole driver defines the entire value, including any X/Z lanes.
+    // Resolution and floating internal nets need physical driver semantics.
+    for(const auto &port : to_module_type(ns.lookup(module).type).ports())
+      if(port.input())
+      {
+        if(net_drivers.count(port.identifier()))
+          throw errort{}.with_location(ns.lookup(port.identifier()).location)
+            << "multiple drivers on input with --four-state";
+        declared_nets.erase(port.identifier());
+      }
+    for(const auto &[id, drivers] : net_drivers)
+    {
+      const auto &symbol = ns.lookup(id);
+      if(
+        drivers.size() != 1 || rtl.identifier_map.count(id) ||
+        !(drivers.front().drive.slice == whole_slice(symbol.symbol_expr())))
+        throw errort{}.with_location(symbol.location)
+          << "multiple or partial net drivers with --four-state";
+      const auto &driver = drivers.front();
+      rtl.identifier_map[id].emplace(
+        driver.drive.slice,
+        verilog_rtl_definitiont{
+          kindt::WIRE, driver.drive.value, driver.location});
+      declared_nets.erase(id);
+    }
+    if(!declared_nets.empty())
+      throw errort{}.with_location(ns.lookup(*declared_nets.begin()).location)
+        << "undriven net with --four-state";
+    return;
+  }
   collapse_inout_drivers();
   std::set<irep_idt> resolved, may_release, overlaps, full, inouts;
   std::map<irep_idt, std::set<irep_idt>> dependencies;
@@ -6688,6 +6799,29 @@ void verilog_rtl_buildert::build_module_item_decl(
       {
         // a variable declaration with a value yields an initial value
         statet state;
+        // Read earlier declaration values before any initial process runs.
+        if(semantics.four_state)
+          for(auto it = declarator.value().unique_depth_begin();
+              it != declarator.value().unique_depth_end();
+              ++it)
+          {
+            if(it->id() != ID_symbol)
+              continue;
+            const auto &ref = to_symbol_expr(*it);
+            const auto id = ref.get_identifier();
+            if(
+              const auto old = rtl.initial_values.find(id);
+              old != rtl.initial_values.end())
+              state.blocking_values.emplace(id, old->second);
+            else if(ns.lookup(id).is_lvalue)
+            {
+              if(!rtl.variables.count(id))
+                throw errort{}.with_location(declarator.source_location())
+                  << "forward declaration initializer with --four-state";
+              if(auto value = verilog_default_initializer(ref.type(), true))
+                state.blocking_values[id].emplace(whole_slice(ref), *value);
+            }
+          }
         write_slice(
           rtl.initial_values[lhs.get_identifier()],
           whole_slice(lhs),
@@ -7473,10 +7607,22 @@ void verilog_rtl_buildert::build_initial(
   property_context = verilog_rtl_propertyt::contextt::INITIAL;
 
   statet state;
+  std::set<irep_idt> reads;
+  auto *previous_reads = initial_reads;
+  if(semantics.four_state)
+    initial_reads = &reads;
   build_process(module_item.statement(), state);
+  initial_reads = previous_reads;
 
   property_context = old_context;
 
+  if(previous_reads)
+  {
+    for(const auto &id : reads)
+      if(writes.count(id))
+        throw errort{}.with_location(module_item.source_location())
+          << "racing initial read of " << id;
+  }
   // record the assigned values as initial values
   for(auto &value_entry : state.values)
   {
@@ -7486,10 +7632,12 @@ void verilog_rtl_buildert::build_initial(
       continue;
 
     auto &slice_map = writes[identifier];
-
     for(auto &slice_entry : value_entry.second)
     {
-      if(rtl.events)
+      if(previous_reads && previous_reads->count(identifier))
+        throw errort{}.with_location(module_item.source_location())
+          << "racing initial write to " << identifier;
+      if(rtl.events || semantics.four_state)
         for(const auto &other : slice_map)
           if(other.first.overlaps(slice_entry.first))
             throw errort().with_location(module_item.source_location())
@@ -7497,6 +7645,8 @@ void verilog_rtl_buildert::build_initial(
       write_slice(slice_map, slice_entry.first, slice_entry.second);
     }
   }
+  if(previous_reads)
+    previous_reads->insert(reads.begin(), reads.end());
 }
 
 /*******************************************************************\
@@ -7638,11 +7788,15 @@ verilog_rtlt verilog_rtl_buildert::build(
   // 6.8, 10.5). Keep their values separate until all processes have read
   // the same starting state, irrespective of module item order.
   statet::value_mapt writes;
+  std::set<irep_idt> reads_from_image;
+  if(semantics.four_state)
+    initial_reads = &reads_from_image;
   for(auto &process : initial_processes)
   {
     default_disable_iff = std::move(process.second);
     build_initial(process.first, writes);
   }
+  initial_reads = nullptr;
   default_disable_iff.reset();
   for(auto &entry : writes)
     for(auto &part : entry.second)

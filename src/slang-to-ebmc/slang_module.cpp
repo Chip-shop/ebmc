@@ -86,7 +86,7 @@ bool contains_aggregate_or_enum(const Type &t)
 
 void recovery_statet::widen(SourceLocation at, std::string what) const
 {
-  if(property_depth)
+  if(property_depth && !four_state)
     return;
   if(!first_widening)
     first_widening.emplace(at, what);
@@ -222,6 +222,8 @@ void loweringt::declare(
     auto [drive0, drive1] = net->getDriveStrength();
     if(net->getDelay() || net->getChargeStrength() || drive0 || drive1)
       ctx.gap(at, "delayed or strength-qualified net");
+    if(ctx.semantics.four_state && net->netType.netKind != NetType::Wire)
+      ctx.gap(at, "resolved net with --four-state");
     if(net->netType.netKind != NetType::Wire)
     {
       static const std::map<NetType::NetKind, irep_idt> kinds = {
@@ -255,7 +257,7 @@ void loweringt::declare(
       result.type.set("#net_kind", kind->second);
     }
   }
-  if(net && net->isImplicit)
+  if(net && net->isImplicit && !ctx.semantics.four_state)
     result.type = unsignedbv_typet{1};
   else if(
     net && !port && !aggregate(result.type) &&
@@ -276,6 +278,8 @@ void loweringt::declare(
   if(port)
   {
     const bool inout = port->direction == ArgumentDirection::InOut;
+    if(ctx.semantics.four_state && inout)
+      ctx.gap(at, "inout with --four-state");
     if(
       inout && (!net || !port->isAnsiPort || aggregate(result.type) ||
                 !s.getType().isIntegral() || s.getType().isEnum()))
@@ -308,6 +312,8 @@ void loweringt::declare(
       : result.is_input ? ID_input
                         : ID_output);
   }
+  if(ctx.semantics.four_state && !result.type.get("#verilog_any").empty())
+    ctx.gap(at, "formal choice with --four-state");
   if(const auto *p = s.as_if<ParameterSymbol>())
   {
     const auto &value = p->getValue();
@@ -453,6 +459,8 @@ void loweringt::declare_reset(
 {
   const auto *timed = p.getBody().as_if<TimedStatement>();
   const auto reset = timed ? async_reset(*timed) : std::nullopt;
+  if(reset && ctx.semantics.four_state)
+    ctx.gap(p.location, "asynchronous reset with --four-state");
   if(!reset || (design.clocks && design.clocks->data_use(reset->edge->expr)))
     return; // The clock-gate contract handles its own reset targets.
   const auto reject = [&]
@@ -1920,6 +1928,7 @@ symbol_tablet loweringt::run(
   design_indext builder;
   loweringt lowering{driver, compilation, handler, strict, builder};
   lowering.ctx.semantics = result.semantics;
+  lowering.ctx.recovery.four_state = result.semantics.four_state;
   std::optional<clock_passt> clocks;
   if(result.semantics.multi_clock)
     builder.event_clocks =
@@ -1970,7 +1979,7 @@ symbol_tablet loweringt::lower_modules(std::vector<modulet> &modules)
   for(auto &[instance, type] : modules)
     lower_module(*instance, std::move(type));
   const auto &recovery = ctx.recovery;
-  if(ctx.semantics.multi_clock)
+  if(ctx.semantics.multi_clock || ctx.semantics.four_state)
   {
     if(!recovery.omissions.empty())
       ctx.gap(
@@ -1978,7 +1987,9 @@ symbol_tablet loweringt::lower_modules(std::vector<modulet> &modules)
     if(recovery.first_widening)
       ctx.gap(
         recovery.first_widening->first,
-        recovery.first_widening->second + " in --slang-multi-clock");
+        recovery.first_widening->second + (ctx.semantics.multi_clock
+                                             ? " in --slang-multi-clock"
+                                             : " in --four-state"));
     if(!recovery.property_gaps.empty())
       throw recovery.property_gaps.front();
   }

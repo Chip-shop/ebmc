@@ -352,6 +352,7 @@ static void validate_semantics(const transition_systemt &system)
 {
   const auto &symbols = system.symbol_table;
   const auto &trans = system.trans_expr;
+  const bool four_state = system.verilog_source_types.has_value();
   std::set<irep_idt> initialized, updated;
   auto check = [&](const exprt &root, const source_locationt &where)
   {
@@ -368,6 +369,9 @@ static void validate_semantics(const transition_systemt &system)
           throw ebmc_errort{}.with_exit_code(2).with_location(where)
             << "inconsistent transition type for " << it->get(ID_identifier);
       }
+      if(four_state && it->id() == ID_nondet_symbol)
+        throw ebmc_errort{}.with_exit_code(2).with_location(where)
+          << "unexpected nondeterminism with --four-state";
       if(
         it->id() == ID_posedge || it->id() == ID_negedge ||
         it->id() == ID_verilog_event || it->id() == ID_event_guard ||
@@ -378,10 +382,23 @@ static void validate_semantics(const transition_systemt &system)
   };
   for(const auto &part : trans.operands())
     check(part, system.main_symbol->location);
-  for(auto it = trans.init().depth_begin(); it != trans.init().depth_end();
-      ++it)
-    if(it->id() == ID_equal && to_equal_expr(*it).lhs().id() == ID_symbol)
-      initialized.insert(to_equal_expr(*it).lhs().get(ID_identifier));
+  // Count only assignments at the root of the image. A case comparison
+  // nested in an initializer may itself lower to an equality.
+  auto record_init = [&](const exprt &eq)
+  {
+    if(eq.id() == ID_equal && to_equal_expr(eq).lhs().id() == ID_symbol)
+    {
+      const auto id = to_equal_expr(eq).lhs().get(ID_identifier);
+      if(!initialized.insert(id).second && four_state)
+        throw ebmc_errort{}.with_exit_code(2)
+          << "duplicate initial equation for " << id;
+    }
+  };
+  if(trans.init().id() == ID_and)
+    for(const auto &eq : trans.init().operands())
+      record_init(eq);
+  else
+    record_init(trans.init());
   for(auto it = trans.trans().depth_begin(); it != trans.trans().depth_end();
       ++it)
     if(
@@ -403,7 +420,8 @@ static void validate_semantics(const transition_systemt &system)
     }
     if(
       symbol.is_state_var &&
-      (!updated.count(id) || (symbol.is_auxiliary && !initialized.count(id))))
+      (!updated.count(id) ||
+       ((four_state || symbol.is_auxiliary) && !initialized.count(id))))
       throw ebmc_errort{}.with_exit_code(2).with_location(symbol.location)
         << "missing state equation for " << id;
   }
@@ -458,7 +476,12 @@ transition_systemt verilog_ebmc_languaget::create_transition_system(
   // The RTL and the transition relation are built from the Verilog types
   // of the symbols, and lower them as needed. The back-ends use the types
   // of the symbols in the symbol table, and need the lowered types.
-  verilog_lower_symbol_types(transition_system.symbol_table);
+  verilog_lower_symbol_types(
+    transition_system.symbol_table,
+    semantics.four_state ? &transition_system.verilog_source_types.emplace()
+                         : nullptr);
+  if(semantics.four_state)
+    transition_system.trans_expr.type() = transition_system.main_symbol->type;
   if(semantics.multi_clock || semantics.four_state)
     validate_semantics(transition_system);
 
@@ -822,9 +845,12 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
                  ? std::optional<verilog_elaborationt>{}
                  : typed_frontend(cmdline, message_handler);
 
-  if(!typed && cmdline.isset("slang-multi-clock"))
+  if(
+    !typed &&
+    (cmdline.isset("slang-multi-clock") || cmdline.isset("four-state")))
     throw ebmc_errort{}.with_exit_code(2)
-      << "--slang-multi-clock requires typed Slang elaboration";
+      << (cmdline.isset("four-state") ? "--four-state" : "--slang-multi-clock")
+      << " requires typed Slang elaboration";
 
   //
   // preprocessing

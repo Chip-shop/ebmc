@@ -192,17 +192,23 @@ static std::optional<verilog_elaborationt> elaborate(
 {
   const bool required = slang_requires_lowering(cmdline);
   const bool multi_clock = cmdline.isset("slang-multi-clock");
+  const bool four_state = cmdline.isset("four-state");
+  if(multi_clock && four_state)
+    throw ebmc_errort{}.with_exit_code(2)
+      << "--slang-multi-clock and --four-state cannot be combined";
   if(
-    multi_clock &&
+    (multi_clock || four_state) &&
     (inject || cmdline.args.empty() ||
      (cmdline.get_value("frontend") != "slang" &&
       cmdline.get_value("frontend") != "slang-strict") ||
      cmdline.isset("slang-default-clock") || cmdline.isset("clock-aliases") ||
      cmdline.isset("clock-gate-contract") ||
+     dynamic_cast<const slang_open_cmdlinet *>(&cmdline) ||
      cmdline.get_values("top").size() + cmdline.get_values("module").size() >
        1))
     throw ebmc_errort{}.with_exit_code(2)
-      << "--slang-multi-clock requires Slang, one top and no clock options";
+      << (multi_clock ? "--slang-multi-clock" : "--four-state")
+      << " requires Slang, one top and no clock options";
   if(
     cmdline.isset("clock-gate-start-reset") &&
     !cmdline.isset("clock-gate-contract"))
@@ -631,6 +637,18 @@ static std::optional<verilog_elaborationt> elaborate(
       throw lowering_gapt{{}, "multiple top modules"};
     verilog_elaborationt result;
     result.semantics.multi_clock = multi_clock;
+    result.semantics.four_state = four_state;
+    if(result.semantics.four_state)
+    {
+      const auto audit = audit_clock_domains(*compilation);
+      if(!audit.single_clock())
+        throw lowering_gapt{
+          location(
+            driver.sourceManager,
+            audit.unrecognized ? audit.unrecognized_at
+                               : audit.clocks.back().location),
+          "mixed or derived clocks with --four-state"};
+    }
     // Native parsing interns module identifiers in source order. Irep maps
     // use that order when printing the elaborated bind targets.
     for(const auto &tree : compilation->getSyntaxTrees())

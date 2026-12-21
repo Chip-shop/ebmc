@@ -8,11 +8,17 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include "verilog_initializer.h"
 
+#include "aval_bval_encoding.h"
+
 #include <util/arith_tools.h>
 #include <util/std_expr.h>
 
-std::optional<exprt> verilog_default_initializer(const typet &type)
+std::optional<exprt>
+verilog_default_initializer(const typet &type, bool four_state)
 {
+  if(four_state && is_four_valued(type))
+    return constant_exprt{
+      std::string(to_bitvector_type(type).get_width(), 'x'), type};
   if(type.id() == ID_signedbv || type.id() == ID_unsignedbv)
     return from_integer(0, type);
   else if(type.id() == ID_bool)
@@ -21,7 +27,7 @@ std::optional<exprt> verilog_default_initializer(const typet &type)
   {
     auto &array_type = to_array_type(type);
     auto default_element_opt =
-      verilog_default_initializer(array_type.element_type());
+      verilog_default_initializer(array_type.element_type(), four_state);
     if(!default_element_opt.has_value())
       return {};
     else
@@ -33,7 +39,8 @@ std::optional<exprt> verilog_default_initializer(const typet &type)
     exprt::operandst member_values;
     for(auto &component : struct_type.components())
     {
-      auto member_value_opt = verilog_default_initializer(component.type());
+      auto member_value_opt =
+        verilog_default_initializer(component.type(), four_state);
       if(!member_value_opt.has_value())
         return {};
       member_values.push_back(*member_value_opt);

@@ -139,7 +139,9 @@ statement_lowerert::local_variable(const VariableSymbol &var, bool loop)
 {
   ctx.check_attributes(var);
   const auto *init = var.getInitializer();
-  if(!loop && procedure.subroutine)
+  if(
+    !loop && procedure.subroutine &&
+    !(ctx.semantics.four_state && var.lifetime == VariableLifetime::Automatic))
   {
     // Only lower locals assigned explicitly in the body.
     if(init)
@@ -759,7 +761,7 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
     result.id(ID_if);
     result.operands() = {
       matching ? exprs.matches(cond->conditions)
-               : boolean(exprs.expression(test)),
+               : boolean(exprs.expression(test), ctx.semantics.four_state),
       matching ? matched_body(cond->ifTrue, start)
                : branch(cond->ifTrue, !constant || *constant != 0)};
     auto then_unwritten = std::move(procedure.unwritten_locals);
@@ -2208,6 +2210,8 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
   {
     if(ctx.semantics.multi_clock)
       ctx.gap(at, "initial cycle wait in --slang-multi-clock");
+    if(ctx.semantics.four_state)
+      ctx.gap(at, "timed initial with --four-state");
     return timed_initial(p, *it->second);
   }
   verilog_module_itemt item{
@@ -2223,6 +2227,11 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
         at,
         ff ? "always_ff without event control"
            : "always without event control");
+    if(
+      ctx.semantics.four_state &&
+      timed->timing.kind != TimingControlKind::ImplicitEvent &&
+      !process_edge(timed->timing))
+      ctx.gap(at, "non-primary or asynchronous event with --four-state");
     if(legacy && current.names.in_checker() && !process_edge(timed->timing))
       ctx.gap(at, "checker always without a single posedge");
     if(ctx.design.clocks)

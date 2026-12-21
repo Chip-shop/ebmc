@@ -20,6 +20,8 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <langapi/language_util.h>
 
+#include <verilog/aval_bval_encoding.h>
+
 #include "instantiate_netlist.h"
 
 #include <cassert>
@@ -99,6 +101,49 @@ std::string bvrep2binary(const constant_exprt &expr)
   return result;
 }
 
+static const typet &source_type(const typet &type)
+{
+  const auto &original = type.find("#verilog_source_type");
+  return original.is_nil() ? type : static_cast<const typet &>(original);
+}
+
+static std::string source_digits(const typet &type, const exprt &rhs)
+{
+  if(type.id() == ID_array && rhs.id() == ID_array)
+  {
+    std::string digits;
+    for(const auto &element : rhs.operands())
+    {
+      auto part = source_digits(to_array_type(type).element_type(), element);
+      if(part == "?")
+        return part;
+      digits += part;
+    }
+    return digits;
+  }
+  if(is_four_valued(type))
+  {
+    if(
+      !rhs.is_constant() || !can_cast_type<bitvector_typet>(rhs.type()) ||
+      to_bitvector_type(rhs.type()).get_width() !=
+        2 * to_bitvector_type(type).get_width())
+      return "?";
+    // SMT backends can return a bare BV without Verilog annotations.
+    auto word = to_constant_expr(rhs);
+    word.type() = lower_to_aval_bval(type);
+    return id2string(raise_from_aval_bval(word, type).get_value());
+  }
+  return "?";
+}
+
+std::string
+trans_tracet::statet::assignmentt::value_string(const namespacet &ns) const
+{
+  if(lhs.type().find("#verilog_source_type").is_not_nil())
+    return source_digits(source_type(lhs.type()), rhs);
+  return rhs.is_nil() ? "?" : from_expr(ns, lhs.get(ID_identifier), rhs);
+}
+
 /*******************************************************************\
 
 Function: show_trans_state
@@ -132,12 +177,11 @@ void show_trans_state(
 
     const exprt &rhs=a.rhs;
 
-    if(rhs.is_nil())
-      std::cout << "?";
-    else
-      std::cout << from_expr(ns, symbol.name, rhs);
+    std::cout << a.value_string(ns);
 
-    if(rhs.type().id() == ID_unsignedbv || rhs.type().id() == ID_signedbv)
+    if(
+      !is_aval_bval(symbol.type) &&
+      (rhs.type().id() == ID_unsignedbv || rhs.type().id() == ID_signedbv))
     {
       std::size_t width=to_bitvector_type(rhs.type()).get_width();
 
@@ -149,7 +193,7 @@ void show_trans_state(
                   << ')';
       }
     }
-    else if(rhs.type().id() == ID_bv)
+    else if(rhs.type().id() == ID_bv && !is_aval_bval(symbol.type))
     {
       std::size_t width = to_bv_type(rhs.type()).get_width();
 
@@ -233,8 +277,9 @@ xmlt xml(const trans_tracet &trace, const namespacet &ns)
       assert(a.lhs.id()==ID_symbol);
       const symbolt &symbol=ns.lookup(to_symbol_expr(a.lhs));
 
-      std::string value_string=from_expr(ns, symbol.name, a.rhs);
-      std::string type_string=from_type(ns, symbol.name, symbol.type);
+      std::string value_string = a.value_string(ns);
+      std::string type_string =
+        from_type(ns, symbol.name, source_type(symbol.type));
 
       if(a.rhs.is_nil())
         value_string="?";
@@ -301,9 +346,10 @@ jsont json(const trans_tracet &trace, const namespacet &ns)
       std::string lhs_string = from_expr(ns, symbol.name, a.lhs);
 
       std::string value_string =
-        a.rhs.is_nil() ? "" : from_expr(ns, symbol.name, a.rhs);
+        a.rhs.is_nil() && !is_aval_bval(symbol.type) ? "" : a.value_string(ns);
 
-      std::string type_string = from_type(ns, symbol.name, symbol.type);
+      std::string type_string =
+        from_type(ns, symbol.name, source_type(symbol.type));
 
       json_assignment["lhs"] = json_stringt(lhs_string);
       json_assignment["identifier"] = json_stringt(id2string(symbol.name));
@@ -388,6 +434,10 @@ static mp_integer vcd_width(
   const typet &type,
   const namespacet &ns)
 {
+  if(is_aval_bval(type))
+    return aval_bval_width(type);
+  if(is_four_valued(type))
+    return to_bitvector_type(type).get_width();
   if(
     type.id() == ID_unsignedbv || type.id() == ID_signedbv ||
     type.id() == ID_bv || type.id() == ID_fixedbv || type.id() == ID_floatbv ||
@@ -457,6 +507,8 @@ static std::string as_vcd_binary(
 
   if(expr.id()==ID_constant)
   {
+    if(is_four_valued(type))
+      return id2string(to_constant_expr(expr).get_value());
     if(type.id() == ID_bv || type.id() == ID_fixedbv || type.id() == ID_floatbv)
     {
       // numeric_cast does not interpret these; output the bits
@@ -607,7 +659,18 @@ void show_trans_state_vcd(
 
     std::string display_name=id2string(symbol.display_name());
 
-    if(a.lhs.type().id()==ID_bool)
+    if(symbol.type.find("#verilog_source_type").is_not_nil())
+    {
+      const auto digits = a.value_string(ns);
+      if(digits == "?")
+        continue;
+      if(digits.size() == 1)
+        out << digits;
+      else
+        out << 'b' << digits << ' ';
+      out << vcd_identifier(display_name) << '\n';
+    }
+    else if(a.lhs.type().id() == ID_bool)
     {
       // booleans are special -- no space!
 
@@ -651,6 +714,8 @@ static std::string vcd_suffix(
      type.id()==ID_verilog_unsignedbv)
   {
     mp_integer width=vcd_width(type, ns);
+    if(is_four_valued(type) && width == 1 && type.get(ID_C_offset).empty())
+      return "";
     mp_integer offset=string2integer(type.get_string(ID_C_offset));
 
     mp_integer left_bound, right_bound;
@@ -753,7 +818,7 @@ void vcd_hierarchy_rec(
 
     mp_integer width=vcd_width(symbol.type, ns);
 
-    std::string suffix=vcd_suffix(symbol.type, ns);
+    std::string suffix = vcd_suffix(source_type(symbol.type), ns);
 
     if(width>=1)
       out << std::string(depth * 2, ' ') << "$var " << signal_class << " "
@@ -894,12 +959,7 @@ void show_trans_state_numbered(
 
     std::cout << symbol.display_name() << '@' << timeframe << " = ";
 
-    const exprt &rhs = a.rhs;
-
-    if(rhs.is_nil())
-      std::cout << "?";
-    else
-      std::cout << from_expr(ns, symbol.name, rhs);
+    std::cout << a.value_string(ns);
 
     std::cout << '\n';
   }

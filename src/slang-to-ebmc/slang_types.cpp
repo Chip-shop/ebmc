@@ -70,6 +70,8 @@ typet type_lowerert::type(
     alias = &aliased.getType();
   }
   const auto &c = t.getCanonicalType();
+  if(ctx.semantics.four_state && (c.isStruct() || c.isUnion() || c.isEnum()))
+    ctx.gap(at, "aggregate or enum with --four-state");
   if(c.isString() && decl && decl->kind == SymbolKind::Parameter)
     return typet{ID_verilog_string};
   if(const auto *enumeration = c.as_if<EnumType>())
@@ -155,6 +157,17 @@ typet type_lowerert::type(
   const auto *packed = c.as_if<PackedArrayType>();
   const auto *unpacked = c.as_if<FixedSizeUnpackedArrayType>();
   if(
+    ctx.semantics.four_state && packed && packed->elementType.isPackedArray() &&
+    c.isFourState())
+  {
+    // Slang retains the declared dimensions for each select. The storage
+    // itself is one homogeneous word in packing order.
+    if(!packed->elementType.getCanonicalType().isIntegral())
+      ctx.gap(at, "nonintegral packed array with --four-state");
+    return c.isSigned() ? typet{verilog_signedbv_typet{c.getBitWidth()}}
+                        : typet{verilog_unsignedbv_typet{c.getBitWidth()}};
+  }
+  if(
     unpacked || (packed && (packed->elementType.isPackedArray() ||
                             packed->elementType.isStruct() ||
                             packed->elementType.isUnion())))
@@ -178,6 +191,9 @@ typet type_lowerert::type(
   const auto width = c.getBitWidth();
   auto bits = c.isSigned() ? typet{signedbv_typet{width}}
                            : typet{unsignedbv_typet{width}};
+  if(ctx.semantics.four_state && c.isFourState())
+    bits = c.isSigned() ? typet{verilog_signedbv_typet{width}}
+                        : typet{verilog_unsignedbv_typet{width}};
   const auto *written = target;
   using K = syntax::SyntaxKind;
   const auto keyword = written ? written->kind : K::Unknown;
@@ -191,7 +207,9 @@ typet type_lowerert::type(
   const bool inferred_parameter =
     decl && decl->kind == SymbolKind::Parameter &&
     (!written || (implicit && implicit->dimensions.empty()));
-  if(packed && (decl || target) && !inferred_parameter)
+  if(
+    packed && (decl || target || ctx.semantics.four_state) &&
+    !inferred_parameter)
   {
     auto &vector = to_verilog_vector_type(bits);
     vector.increasing(!packed->range.isDescending());
@@ -225,7 +243,9 @@ typet type_lowerert::type(
       bits.set(ID_C_verilog_vector_type, ID_reg);
   }
 
-  if(storage && width == 1 && !c.isSigned() && !packed)
+  if(
+    storage && width == 1 && !c.isSigned() && !packed &&
+    !(ctx.semantics.four_state && c.isFourState()))
     bits = make_two_valued(std::move(bits));
   return bits;
 }
@@ -233,6 +253,16 @@ typet type_lowerert::type(
 exprt type_lowerert::literal(const SVInt &n, const typet &t, SourceLocation at)
   const
 {
+  if(t.id() == ID_verilog_signedbv || t.id() == ID_verilog_unsignedbv)
+  {
+    const auto width = to_bitvector_type(t).get_width();
+    const auto bits = n.resize(width);
+    std::string digits;
+    digits.reserve(width);
+    for(auto i = width; i > 0; --i)
+      digits += bits[int(i - 1)].toChar();
+    return constant_exprt{digits, t};
+  }
   if(n.hasUnknown())
     ctx.gap(at, "X/Z literal");
   mp_integer value = 0;

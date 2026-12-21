@@ -15,6 +15,7 @@ class exprt;
 class typet;
 
 /// The default initial value, 1800-2017 Table 6-7
-std::optional<exprt> verilog_default_initializer(const typet &);
+std::optional<exprt>
+verilog_default_initializer(const typet &, bool four_state = false);
 
 #endif

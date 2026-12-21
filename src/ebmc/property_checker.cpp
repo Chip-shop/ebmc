@@ -43,17 +43,24 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <limits>
 #include <set>
 
-void check_multi_clock_options(const cmdlinet &cmdline)
+void check_verilog_semantics_options(const cmdlinet &cmdline)
 {
-  if(!cmdline.isset("slang-multi-clock"))
+  const bool multi_clock = cmdline.isset("slang-multi-clock");
+  const bool four_state = cmdline.isset("four-state");
+  if(!multi_clock && !four_state)
     return;
+  if(multi_clock && four_state)
+    throw ebmc_errort{}.with_exit_code(2)
+      << "--slang-multi-clock and --four-state cannot be combined";
+  const auto mode = four_state ? "four-state" : "slang-multi-clock";
 #ifndef HAVE_SLANG
   throw ebmc_errort{}.with_exit_code(2)
-    << "--slang-multi-clock requires a build with Slang";
+    << "--" << mode << " requires a build with Slang";
 #else
   // Fail closed before engine dispatch or output creation.
   static const std::set<std::string> allowed{
     "slang-multi-clock",
+    "four-state",
     "frontend",
     "bound",
     "module",
@@ -89,23 +96,23 @@ void check_multi_clock_options(const cmdlinet &cmdline)
   bool selected = false;
   for(const auto &option : cmdline.option_names())
   {
-    if(solvers.count(option))
+    if(solvers.count(option) && !(four_state && option == "ipasir"))
     {
       if(selected)
         throw ebmc_errort{}.with_exit_code(2)
-          << "--slang-multi-clock requires a single solver";
+          << "--" << mode << " requires a single solver";
       selected = true;
     }
     else if(!allowed.count(option))
       throw ebmc_errort{}.with_exit_code(2)
-        << "--slang-multi-clock does not support --" << option;
+        << "--" << mode << " does not support --" << option;
   }
-  if(!cmdline.get_values("slang-multi-clock").empty())
+  if(!cmdline.get_values(mode).empty())
     throw ebmc_errort{}.with_exit_code(2)
-      << "--slang-multi-clock takes no argument";
+      << "--" << mode << " takes no argument";
   if(cmdline.isset('p') || cmdline.isset('l') || cmdline.isset('y'))
     throw ebmc_errort{}.with_exit_code(2)
-      << "--slang-multi-clock does not support -p, -l or -y";
+      << "--" << mode << " does not support -p, -l or -y";
   if(cmdline.isset("bound"))
   {
     const auto arg = cmdline.get_value("bound");
@@ -123,7 +130,7 @@ void check_multi_clock_options(const cmdlinet &cmdline)
     !cmdline.isset("show-module-hierarchy") &&
     !cmdline.isset("json-properties"))
     throw ebmc_errort{}.with_exit_code(2)
-      << "--slang-multi-clock requires an explicit --bound N";
+      << "--" << mode << " requires an explicit --bound N";
 #endif
 }
 
@@ -749,7 +756,13 @@ property_checker_resultt property_checker(
   message_handlert &message_handler,
   const witness_lasso_observert &observe_lasso)
 {
-  check_multi_clock_options(cmdline);
+  check_verilog_semantics_options(cmdline);
+  if(
+    cmdline.isset("four-state") !=
+      transition_system.verilog_source_types.has_value() ||
+    (cmdline.isset("four-state") && !cmdline.isset("bound")))
+    throw ebmc_errort{}.with_exit_code(2)
+      << "--four-state requires a matching model and explicit --bound";
   check_coi_seed_options(cmdline, &transition_system);
 
   const bool strict = !cmdline.isset("finite-prefix");

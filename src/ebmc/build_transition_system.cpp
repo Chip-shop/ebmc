@@ -50,18 +50,20 @@ static std::set<std::string> file_extensions(const cmdlinet::argst &args)
 
 std::optional<transition_systemt> ebmc_languagest::transition_system()
 {
-  check_multi_clock_options(cmdline);
-  if(cmdline.isset("slang-multi-clock"))
+  check_verilog_semantics_options(cmdline);
+  if(cmdline.isset("slang-multi-clock") || cmdline.isset("four-state"))
   {
+    const auto *mode =
+      cmdline.isset("four-state") ? "--four-state" : "--slang-multi-clock";
     if(cmdline.args.empty() || cmdline.get_values("frontend").size() != 1)
       throw ebmc_errort{}.with_exit_code(2)
-        << "--slang-multi-clock requires Verilog input and one Slang frontend";
+        << mode << " requires Verilog input and one Slang frontend";
     for(const auto &arg : cmdline.args)
     {
       auto ext = std::filesystem::path(arg).extension();
       if(ext != ".v" && ext != ".sv")
         throw ebmc_errort{}.with_exit_code(2)
-          << "--slang-multi-clock requires Verilog sources";
+          << mode << " requires Verilog sources";
     }
   }
   if(cmdline.args.empty())
