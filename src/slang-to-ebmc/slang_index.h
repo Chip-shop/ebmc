@@ -53,6 +53,7 @@ struct design_indext
   std::set<const Symbol *> top_inputs;
   std::set<const Symbol *> unavailable_defaults;
   std::set<const Symbol *> assertion_clocks;
+  std::map<const ProceduralBlockSymbol *, const TimingControl *> timed_initials;
   std::map<std::filesystem::path, std::string> input_paths;
   std::map<irep_idt, irept> declaration_attributes;
   std::map<SourceLocation, const syntax::DelayedSequenceElementSyntax *> delays;

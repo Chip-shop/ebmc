@@ -122,6 +122,11 @@ void check_assertion_bindings(
       std::vector<const SyntaxNode *> deferred;
       const auto walk = [&](auto &&self, const SyntaxNode &n) -> void
       {
+        // Native RTL has no continuation for procedural cycle waits.
+        if(
+          n.kind == SyntaxKind::CycleDelay ||
+          n.kind == SyntaxKind::RepeatedEventControl)
+          reject(n.sourceRange().start(), "procedural cycle wait on retry");
         // A native retry can send a virtual handle to bit-vector
         // flattening as a module instance, which has no bit width.
         if(n.kind == SyntaxKind::VirtualInterfaceType)

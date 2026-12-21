@@ -186,6 +186,35 @@ void design_indext::index_process(
       a->propertySpec.visit(events);
     }
   }
+  else if(p.procedureKind == ProceduralBlockKind::Initial)
+  {
+    // Include all monitor edges in the shared-clock check, even in later
+    // modules. A statement repeat binds as a loop, unlike an intra-NBA wait.
+    const auto &scope = *p.getParentScope();
+    const auto *block = scope.getCompilation().getDefaultClocking(scope);
+    const auto record = [&](const TimingControl &event)
+    {
+      timed_initials.emplace(&p, &event);
+      const auto *edge = event.as_if<SignalEventControl>();
+      assertion_clocks.insert(
+        clocks && edge && clocks->data_use(edge->expr)
+          ? nullptr
+          : canonical(process_edge(event)));
+    };
+    bool cycles = false;
+    p.getBody().visit(makeVisitor(
+      [&](auto &v, const RepeatLoopStatement &loop)
+      {
+        if(const auto *t = loop.body.as_if<TimedStatement>();
+           t && t->timing.kind == TimingControlKind::SignalEvent)
+          record(t->timing);
+        v.visitDefault(loop);
+      },
+      [&](auto &, const RepeatedEventControl &t) { record(t.event); },
+      [&](auto &, const CycleDelayControl &) { cycles = true; }));
+    if(block && (cycles || timed_initials.contains(&p)))
+      record(block->as<ClockingBlockSymbol>().getEvent());
+  }
   else if(
     p.procedureKind == ProceduralBlockKind::AlwaysFF ||
     p.procedureKind == ProceduralBlockKind::Always)
