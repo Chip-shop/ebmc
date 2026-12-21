@@ -1665,7 +1665,8 @@ const Symbol *reset_test(const Expression &e, bool active_high)
            u->op == UnaryOperator::BitwiseNot))
     return reset_test(u->operand(), !active_high);
   if(const auto *b = e.as_if<BinaryExpression>();
-     b && b->op == BinaryOperator::Equality)
+     b && (b->op == BinaryOperator::Equality ||
+           b->op == BinaryOperator::CaseEquality))
   {
     const auto *literal =
       b->right().unwrapImplicitConversions().as_if<IntegerLiteral>();
@@ -2248,7 +2249,7 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
     if(
       ctx.semantics.four_state && !ctx.semantics.multi_clock &&
       timed->timing.kind != TimingControlKind::ImplicitEvent &&
-      !process_edge(timed->timing))
+      !process_edge(timed->timing) && !(ff && async_reset(*timed)))
       ctx.gap(at, "non-primary or asynchronous event with --four-state");
     if(legacy && current.names.in_checker() && !process_edge(timed->timing))
       ctx.gap(at, "checker always without a single posedge");

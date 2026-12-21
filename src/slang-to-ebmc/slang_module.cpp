@@ -462,10 +462,22 @@ void loweringt::declare_reset(
 {
   const auto *timed = p.getBody().as_if<TimedStatement>();
   const auto reset = timed ? async_reset(*timed) : std::nullopt;
-  if(reset && ctx.semantics.four_state)
-    ctx.gap(p.location, "asynchronous reset with --four-state");
   if(!reset || (design.clocks && design.clocks->data_use(reset->edge->expr)))
     return; // The clock-gate contract handles its own reset targets.
+  if(ctx.semantics.multi_clock)
+  {
+    // Event mode already tracks static packed slices. Split only banks
+    // whose unpacked stores would otherwise claim the entire array.
+    bool bank = false;
+    reset->tests.front()->ifTrue.visit(makeVisitor(
+      [&](auto &, const AssignmentExpression &a)
+      {
+        const auto *s = a.left().as_if<ElementSelectExpression>();
+        bank |= s && s->value().type->isUnpackedArray();
+      }));
+    if(!bank)
+      return;
+  }
   const auto reject = [&]
   { ctx.gap(p.location, "async-reset always_ff body not canonical"); };
   if(!reset->canonical)
@@ -522,7 +534,8 @@ void loweringt::declare_reset(
     const auto constant = a->right().eval(eval);
     if(
       (!constant.isInteger() && !constant.isUnpacked()) ||
-      constant.hasUnknown() || !eval.getAllDiagnostics().empty())
+      (!ctx.semantics.four_state && constant.hasUnknown()) ||
+      !eval.getAllDiagnostics().empty())
       reject();
     std::optional<int64_t> index;
     if(select)
@@ -570,6 +583,9 @@ void loweringt::declare_reset(
       name += "$" + std::to_string(*index);
       type = q.type.id() == ID_array
                ? to_verilog_array_type(q.type).element_type()
+             : ctx.semantics.four_state
+               ? types.type(
+                   *symbol->getType().getArrayElementType(), symbol->location)
                : typet{bool_typet{}};
     }
     auto reg = current.named_symbol(ctx, name, type, p.location);
@@ -661,9 +677,11 @@ void loweringt::declaration_item(const ValueSymbol &s)
       const auto &reg = ctx.symbols.lookup_ref(target.backing);
       declaration(reg, ID_reg, initializer, nullptr, nullptr);
       exprt value = reg.symbol_expr();
+      if(ctx.semantics.multi_clock)
+        return value; // The event engine applies the image and the edges.
       for(auto b = target.branches.rbegin(); b != target.branches.rend(); ++b)
         value = if_exprt{
-          boolean(exprs.expression(*b->first)),
+          boolean(exprs.expression(*b->first), ctx.semantics.four_state),
           exprs.assignment_value(*b->second, reg.type),
           std::move(value)};
       return value;
@@ -1832,7 +1850,8 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
            !p->isFromAssertion))
           declare_latch(*p);
         if(
-          !ctx.semantics.multi_clock && !p->isFromAssertion &&
+          (!ctx.semantics.multi_clock || ctx.semantics.four_state) &&
+          !p->isFromAssertion &&
           p->procedureKind == ProceduralBlockKind::AlwaysFF)
           declare_reset(*p, declarations->builder);
       }
