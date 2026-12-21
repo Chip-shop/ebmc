@@ -129,7 +129,7 @@ struct itemt
   }
 };
 
-// The proxy has no module default. Appended RTL restores it from the frozen
+// The proxy has no module default. Restore it from the frozen
 // module, which is sound only for a flat, call-free state predicate. Check
 // the bound shape before property-local recovery can skip an unsafe item.
 void check_proxy(const InstanceSymbol &proxy, const slang_scopet &scope)
@@ -368,9 +368,17 @@ try
     for(const auto &var : tops.front()->body.membersOfType<VariableSymbol>())
       if(scope.nonconstant_initializers.contains(var.name))
         index.unavailable_defaults.insert(&var);
-    const auto checked =
+    auto checked =
       loweringt{driver, *compilation, handler, strict, index}.inject(
         *tops.front(), index, instance, module, flat, table, ids);
+    if(scope.default_disable)
+      for(auto &item : checked)
+        if(item.condition().id() != ID_sva_disable_iff)
+          item.condition() = binary_exprt{
+            *scope.default_disable,
+            ID_sva_disable_iff,
+            item.condition(),
+            verilog_sva_property_typet{}};
     // Appending may neither introduce auxiliary wires nor allocate fresh
     // nondeterministic choices in the existing transition relation.
     const auto root = verilog_root_module_identifier();

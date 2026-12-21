@@ -630,7 +630,9 @@ bool declared_disable(const AssertionExpr &body)
 temporal_hazardt
 temporal_hazard(const AssertionExpr &a, bool disabled, bool cover, bool retry)
 {
-  if(disabled && !retry && !safe_disable(a))
+  if(
+    disabled && !retry &&
+    !(cover ? followed_by_sequence(a) && !is_property(a) : safe_disable(a)))
     return {
       temporal_hazard_kindt::unsafe, "variable completion under disable iff"};
   temporal_hazardt result;

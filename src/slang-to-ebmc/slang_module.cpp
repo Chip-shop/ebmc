@@ -1572,43 +1572,23 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
         declare_enum(
           member->getType().getCanonicalType().as<EnumType>(),
           declarations->builder);
-  // Slang binds a default disable to its scope without retaining a
-  // member. Insert the declaration at its source position exactly once.
-  auto *pending =
-    declarations ? nullptr : ctx.compilation.getDefaultDisable(scope);
-  const auto *parent = scope.asSymbol().getParentScope();
-  if(pending && parent && ctx.compilation.getDefaultDisable(*parent) == pending)
-    pending = nullptr;
-  // Validate before the first property, even for a trailing declaration.
-  // A failed default affects only concurrent checks without an override.
-  std::optional<exprt> condition;
-  if(pending)
-  {
-    condition = sva.default_disable(*pending);
-    if(!condition)
-      pending = nullptr;
-  }
-  const auto emit_default = [&]()
-  {
-    verilog_default_disablet item;
-    item.add_source_location() =
-      location(ctx.sources, pending->sourceRange.start());
-    item.add_to_operands(std::move(*condition));
-    current.items.module_items().push_back(std::move(item));
-    current.last_declaration = nullptr;
-    pending = nullptr;
-  };
+  // Validate even trailing defaults before lowering any property. Apply
+  // them at each use: a followed-by may split into several independently
+  // disabled paths, and a sequence cover needs a sequence-specific guard.
+  if(!declarations)
+    if(const auto *pending = ctx.compilation.getDefaultDisable(scope))
+    {
+      const auto *parent = scope.asSymbol().getParentScope();
+      if(!parent || ctx.compilation.getDefaultDisable(*parent) != pending)
+      {
+        auto condition = sva.default_disable(*pending);
+        if(scopes && scope.asSymbol().kind == SymbolKind::InstanceBody)
+          (*scopes)[current.names.module].default_disable =
+            std::move(condition);
+      }
+    }
   for(const auto &s : scope.members())
   {
-    if(
-      pending && s.location &&
-      ctx.sources
-        .isBeforeInCompilationUnit(pending->sourceRange.start(), s.location)
-        .value_or(false))
-    {
-      change_region(nullptr);
-      emit_default();
-    }
     if(!declarations && scope.asSymbol().kind == SymbolKind::InstanceBody)
     {
       const auto *node = s.getSyntax();
@@ -1881,8 +1861,6 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     }
   }
   change_region(nullptr);
-  if(pending)
-    emit_default();
 }
 
 void loweringt::lower_module(const InstanceSymbol &instance, module_typet mt)
