@@ -499,6 +499,9 @@ void loweringt::declare_reset(
   // Every asynchronous arm must assign the same set of targets once.
   using keyt = std::pair<const ValueSymbol *, std::optional<int64_t>>;
   std::map<keyt, lowering_contextt::reset_targett> targets;
+  EvalContext eval(p);
+  bool in_loop = false;
+  std::map<const ValueSymbol *, std::map<int32_t, exprt>> lanes;
   std::size_t arm = 0;
   auto collect = [&](auto &&self, const Statement &stmt) -> void
   {
@@ -512,8 +515,93 @@ void loweringt::declare_reset(
     {
       if(list->list.empty())
         reject();
+      if(list->list.size() == 2)
+        if(const auto *loop = list->list.back()->as_if<ForLoopStatement>();
+           loop && loop->loopVars.size() == 1)
+          if(const auto *decl =
+               list->list.front()->as_if<VariableDeclStatement>();
+             decl && &decl->symbol == loop->loopVars.front())
+            return self(self, *loop);
       for(const auto *item : list->list)
         self(self, *item);
+      return;
+    }
+    if(const auto *branch = stmt.as_if<ConditionalStatement>();
+       branch && ctx.semantics.four_state)
+    {
+      if(
+        branch->conditions.size() != 1 || branch->conditions.front().pattern ||
+        branch->check != UniquePriorityCheck::None ||
+        has_effect(*branch->conditions.front().expr, false))
+        reject();
+      auto test = branch->conditions.front().expr->eval(eval);
+      if(
+        !test.isInteger() || test.hasUnknown() ||
+        !eval.getAllDiagnostics().empty())
+        reject();
+      if(test.isTrue())
+        self(self, branch->ifTrue);
+      else if(branch->ifFalse)
+        self(self, *branch->ifFalse);
+      return;
+    }
+    // Build the asynchronous image only for a complete, injective set
+    // of constant packed stores. The clocked body still executes normally.
+    if(const auto *loop = stmt.as_if<ForLoopStatement>();
+       loop && ctx.semantics.four_state)
+    {
+      if(
+        in_loop || arm || reset->tests.size() != 1 ||
+        loop->loopVars.size() != 1 || !loop->stopExpr ||
+        loop->steps.size() != 1 || has_effect(*loop->stopExpr, false))
+        reject();
+      const auto *var = loop->loopVars.front();
+      const auto *init = var->getInitializer();
+      const auto *step = loop->steps.front()->as_if<UnaryExpression>();
+      if(
+        !init || has_effect(*init, false) || !step ||
+        !OpInfo::isLValue(step->op) ||
+        step->operand().getSymbolReference() != var)
+        reject();
+      eval.pushEmptyFrame();
+      auto start = init->eval(eval);
+      if(!start.isInteger() || start.hasUnknown())
+        reject();
+      eval.createLocal(var, std::move(start));
+      in_loop = true;
+      for(unsigned i = 0;; ++i)
+      {
+        const auto test = loop->stopExpr->eval(eval);
+        if(
+          !test.isInteger() || test.hasUnknown() ||
+          !eval.getAllDiagnostics().empty())
+          reject();
+        if(test.isFalse())
+          break;
+        if(i == 4096)
+          reject();
+        self(self, loop->body);
+        if(!step->eval(eval))
+          reject();
+      }
+      eval.popFrame();
+      in_loop = false;
+      for(auto &[symbol, parts] : lanes)
+      {
+        const auto range = symbol->getType().getFixedRange();
+        auto &target = targets[{symbol, std::nullopt}];
+        if(parts.size() != range.width() || !target.branches.empty())
+          reject();
+        exprt::operandst values;
+        for(auto it = parts.rbegin(); it != parts.rend(); ++it)
+          values.push_back(std::move(it->second));
+        target.branches.emplace_back(
+          reset->tests[arm]->conditions[0].expr, nullptr);
+        target.packed_reset = concatenation_exprt{
+          std::move(values),
+          ctx.symbols.lookup_ref(ctx.identifiers.at(symbol)).type};
+      }
+      lanes.clear();
       return;
     }
     const auto *e = stmt.as_if<ExpressionStatement>();
@@ -530,13 +618,38 @@ void loweringt::declare_reset(
         p.getParentScope()->getContainingInstance() ||
       !ctx.identifiers.contains(&lhs->symbol))
       reject();
-    EvalContext eval(p);
     const auto constant = a->right().eval(eval);
     if(
       (!constant.isInteger() && !constant.isUnpacked()) ||
       (!ctx.semantics.four_state && constant.hasUnknown()) ||
       !eval.getAllDiagnostics().empty())
       reject();
+    if(in_loop)
+    {
+      if(
+        !select || !lhs->type->isPackedArray() || !lhs->type->isFourState() ||
+        !constant.isInteger() || has_effect(a->right(), false) ||
+        has_effect(select->selector(), false))
+        reject();
+      const auto range = lhs->type->getFixedRange();
+      auto value = select->selector().eval(eval);
+      auto index = value.isInteger() && !value.hasUnknown()
+                     ? value.integer().as<int32_t>()
+                     : std::nullopt;
+      if(
+        !index || !range.containsPoint(*index) ||
+        !eval.getAllDiagnostics().empty() ||
+        !lanes[&lhs->symbol]
+           .emplace(
+             range.translateIndex(*index),
+             types.literal(
+               constant.integer(),
+               types.type(*select->type, p.location),
+               p.location))
+           .second)
+        reject();
+      return;
+    }
     std::optional<int64_t> index;
     if(select)
     {
@@ -682,7 +795,8 @@ void loweringt::declaration_item(const ValueSymbol &s)
       for(auto b = target.branches.rbegin(); b != target.branches.rend(); ++b)
         value = if_exprt{
           boolean(exprs.expression(*b->first), ctx.semantics.four_state),
-          exprs.assignment_value(*b->second, reg.type),
+          b->second ? exprs.assignment_value(*b->second, reg.type)
+                    : *target.packed_reset,
           std::move(value)};
       return value;
     };

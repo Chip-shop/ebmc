@@ -166,6 +166,9 @@ statement_lowerert::local_variable(const VariableSymbol &var, bool loop)
   symbol.is_lvalue = true;
   const auto *written = var.getDeclaredType()->getTypeSyntax();
   auto raw = types.declaration_type(written);
+  // A bound such as CFG.WIDTH is already resolved on the declarator.
+  if(!raw && ctx.semantics.four_state && var.getType().isIntegral())
+    raw = symbol.type;
   if(!raw)
     ctx.gap(var.location, "local declaration type");
   verilog_statementt result{ID_decl};

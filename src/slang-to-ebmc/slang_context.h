@@ -192,6 +192,7 @@ struct lowering_contextt
   {
     const ProceduralBlockSymbol *owner;
     std::vector<std::pair<const Expression *, const Expression *>> branches;
+    std::optional<exprt> packed_reset;
     irep_idt backing;
   };
   // A null index denotes one owner for the entire variable.
