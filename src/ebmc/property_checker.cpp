@@ -49,9 +49,6 @@ void check_verilog_semantics_options(const cmdlinet &cmdline)
   const bool four_state = cmdline.isset("four-state");
   if(!multi_clock && !four_state)
     return;
-  if(multi_clock && four_state)
-    throw ebmc_errort{}.with_exit_code(2)
-      << "--slang-multi-clock and --four-state cannot be combined";
   const auto mode = four_state ? "four-state" : "slang-multi-clock";
 #ifndef HAVE_SLANG
   throw ebmc_errort{}.with_exit_code(2)

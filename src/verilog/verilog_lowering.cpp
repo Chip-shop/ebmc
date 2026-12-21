@@ -1037,6 +1037,152 @@ exprt verilog_lowering(exprt expr)
   return verilog_lowering_node(std::move(expr));
 }
 
+static exprt numeric_index(exprt);
+
+/// Reads and read-modify-writes use the same declared coordinates. Keep
+/// the original index (including its unknown mask) until after substitution.
+static exprt four_state_select(const exprt &expr)
+{
+  const bool write = expr.id() == ID_with;
+  const auto kind = write ? expr.get(ID_statement) : expr.id();
+  const auto &ops = expr.operands();
+  const auto &type = write ? expr.type() : ops[0].type();
+  const auto src = verilog_four_state_lowering(ops[0]);
+  const auto index = verilog_four_state_lowering(
+    ops[kind == ID_verilog_non_indexed_part_select ? 2 : 1]);
+  const auto data = write ? verilog_four_state_lowering(ops[2]) : nil_exprt{};
+  const auto &result = write ? ops[2].type() : expr.type();
+  const bool array = type.id() == ID_array;
+  const auto size =
+    array ? to_verilog_array_type(type).size_int() : verilog_bits(type);
+  const auto low = array ? to_verilog_array_type(type).offset()
+                         : to_verilog_vector_type(type).offset();
+  const auto high = low + size - 1;
+  // Unpacked arrays start at the left bound, packed vectors at the right.
+  const bool reverse = array ? to_verilog_array_type(type).is_unpacked() &&
+                                 !to_verilog_array_type(type).increasing()
+                             : type.get_bool(ID_C_increasing);
+  const bool slice = array && kind != ID_verilog_bit_select;
+  const auto count = numeric_cast_v<std::size_t>(
+    slice   ? to_verilog_array_type(result).size_int()
+    : array ? 1
+            : verilog_bits(result));
+  // Two extra bits cover unsigned promotion and a carry from adding
+  // the lane displacement or subtracting a signed declaration bound.
+  const auto number = numeric_index(index);
+  const auto magnitude = (low < 0 ? -low : low) + size + count;
+  const signedbv_typet wide{
+    std::max(
+      numeric_cast_v<std::size_t>(verilog_bits_opt(number.type()).value_or(1)),
+      address_bits(magnitude + 1)) +
+    2};
+  const auto start = typecast_exprt{number, wide};
+  const auto known = not_exprt{has_xz(index)};
+  const auto first = from_integer(low, wide);
+  const auto last = from_integer(high, wide);
+  const unsignedbv_typet address_type{address_bits(size + 1)};
+  std::vector<std::pair<exprt, exprt>> positions;
+  positions.reserve(count);
+  for(std::size_t lane = 0; lane < count; ++lane)
+  {
+    mp_integer delta = reverse ? count - 1 - lane : lane;
+    if(kind == ID_verilog_indexed_part_select_minus)
+      delta -= count - 1;
+    if(number.type().id() == ID_integer)
+    {
+      // Slang has already checked static coordinates.
+      const auto i =
+        numeric_cast_v<mp_integer>(to_constant_expr(number)) + delta;
+      positions.emplace_back(
+        true_exprt{}, from_integer(reverse ? high - i : i - low, address_type));
+      continue;
+    }
+    exprt i = start;
+    if(delta != 0)
+      i = plus_exprt{start, from_integer(delta, wide)};
+    auto valid = and_exprt{
+      known,
+      binary_relation_exprt{i, ID_ge, first},
+      binary_relation_exprt{i, ID_le, last}};
+    auto offset = reverse ? minus_exprt{last, i} : minus_exprt{i, first};
+    positions.emplace_back(valid, typecast_exprt{offset, address_type});
+  }
+
+  if(array)
+  {
+    const auto &element = to_verilog_array_type(type).element_type();
+    exprt updated = src;
+    exprt::operandst elements;
+    for(std::size_t lane = 0; lane < count; ++lane)
+    {
+      const auto &[valid, address] = positions[lane];
+      if(write)
+      {
+        exprt value = data;
+        if(slice)
+          value = index_exprt{
+            data, from_integer(lane, unsignedbv_typet{address_bits(count)})};
+        auto store = with_exprt{updated, address, value};
+        updated =
+          valid.is_true() ? exprt{store} : if_exprt{valid, store, updated};
+      }
+      else
+      {
+        exprt value = index_exprt{src, address};
+        if(!valid.is_true())
+          value = if_exprt{
+            valid,
+            value,
+            verilog_four_state_lowering(
+              *verilog_default_initializer(element, true))};
+        if(!slice)
+          return value;
+        elements.push_back(std::move(value));
+      }
+    }
+    if(write)
+      return updated;
+    return array_exprt{
+      std::move(elements), to_array_type(verilog_lowering(result))};
+  }
+
+  const auto plane =
+    [&](exprt bits, const exprt &replacement, bool mask) -> exprt
+  {
+    exprt::operandst lanes;
+    for(std::size_t lane = count; lane-- != 0;)
+    {
+      const auto &[valid, address] = positions[lane];
+      if(write)
+      {
+        // update_bit leaves the word unchanged at the sentinel 'size'.
+        auto target =
+          if_exprt{valid, address, from_integer(size, address_type)};
+        exprt bit = replacement.is_boolean()
+                      ? replacement
+                      : extractbit_exprt{replacement, lane};
+        bits = update_bit_exprt{bits, target, bit};
+      }
+      else
+        lanes.push_back(if_exprt{
+          valid,
+          extractbit_exprt{bits, address},
+          from_integer(mask, bool_typet{})});
+    }
+    if(write)
+      return bits;
+    if(result.id() == ID_bool)
+      return lanes.front();
+    return concatenation_exprt{
+      std::move(lanes), is_four_valued(result) ? bv_typet{count} : result};
+  };
+  if(!is_aval_bval(src))
+    return plane(src, data, false);
+  auto a = plane(aval(src), write ? aval(data) : nil_exprt{}, false);
+  auto b = plane(bval(src), write ? bval(data) : nil_exprt{}, true);
+  return concatenation_exprt{{b, a}, lower_to_aval_bval(expr.type())};
+}
+
 exprt verilog_four_state_lowering(exprt expr)
 {
   if(is_aval_bval(expr))
@@ -1049,6 +1195,16 @@ exprt verilog_four_state_lowering(exprt expr)
 
   // Map declared coordinates before the source becomes a 2W-bit word.
   const auto id = expr.id();
+  if(
+    (id == ID_with && !expr.get(ID_statement).empty()) ||
+    id == ID_verilog_indexed_part_select_plus ||
+    id == ID_verilog_indexed_part_select_minus ||
+    (id == ID_verilog_bit_select &&
+     expr.operands()[1].type().id() != ID_integer) ||
+    ((id == ID_verilog_bit_select ||
+      id == ID_verilog_non_indexed_part_select) &&
+     expr.operands().front().type().id() == ID_array))
+    return four_state_select(expr);
   if(
     (id == ID_verilog_bit_select || id == ID_verilog_non_indexed_part_select ||
      id == ID_extractbits || id == ID_extractbit) &&
@@ -1131,9 +1287,10 @@ exprt verilog_four_state_lowering(exprt expr)
       id == ID_reduction_or || id == ID_reduction_nor ||
       id == ID_reduction_xor || id == ID_reduction_xnor ||
       id == ID_unary_plus || id == ID_unary_minus || id == ID_plus ||
-      id == ID_minus || id == ID_mult || id == ID_shl || id == ID_lshr ||
-      id == ID_ashr || id == ID_replication || id == ID_lt || id == ID_le ||
-      id == ID_gt || id == ID_ge || id == ID_and || id == ID_or)
+      id == ID_minus || id == ID_mult || id == ID_div || id == ID_mod ||
+      id == ID_shl || id == ID_lshr || id == ID_ashr || id == ID_replication ||
+      id == ID_lt || id == ID_le || id == ID_gt || id == ID_ge ||
+      id == ID_and || id == ID_or)
       return verilog_lowering_node(std::move(expr));
   }
   if(id == ID_verilog_case_equality || id == ID_verilog_case_inequality)
@@ -1160,6 +1317,7 @@ exprt verilog_four_state_lowering(exprt expr)
     id != ID_constant && id != ID_typecast && id != ID_concatenation &&
     id != ID_verilog_explicit_type_cast && id != ID_zero_extend &&
     id != ID_array && id != ID_verilog_bit_select && id != ID_equal &&
+    id != ID_notequal &&
     (is_four_valued(expr) ||
      std::any_of(
        expr.operands().begin(),

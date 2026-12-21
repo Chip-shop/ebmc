@@ -2222,7 +2222,7 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
         ff ? "always_ff without event control"
            : "always without event control");
     if(
-      ctx.semantics.four_state &&
+      ctx.semantics.four_state && !ctx.semantics.multi_clock &&
       timed->timing.kind != TimingControlKind::ImplicitEvent &&
       !process_edge(timed->timing))
       ctx.gap(at, "non-primary or asynchronous event with --four-state");
