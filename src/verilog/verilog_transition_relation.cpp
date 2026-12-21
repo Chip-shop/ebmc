@@ -1972,14 +1972,22 @@ transt verilog_transition_relationt::convert(
     conjunction({}),
     module_symbol.type};
 
-  verilog_resolve_nets(
-    rtl,
-    symbol_table,
-    module,
-    trans,
-    [this](exprt e) { return lower(std::move(e)); });
-  if(!semantics.four_state)
+  if(semantics.four_state)
+  {
+    for(auto &[id, value] : rtl.resolved_values)
+      trans.invar().add_to_operands(
+        equal_exprt{symbol_expr(ns.lookup(id), false), std::move(value)});
+  }
+  else
+  {
+    verilog_resolve_nets(
+      rtl,
+      symbol_table,
+      module,
+      trans,
+      [this](exprt e) { return lower(std::move(e)); });
     split_mixed_arrays(rtl);
+  }
   convert_definitions(rtl, trans);
   convert_initial_values(rtl, trans);
   convert_constraints(rtl, trans);

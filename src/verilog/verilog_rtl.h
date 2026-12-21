@@ -269,8 +269,10 @@ public:
   };
 
   // Nets whose drivers must retain x/z until resolution. An empty list
-  // denotes an undriven net. Ordinary logic reads the public two-state net.
+  // denotes an undriven net. Ordinary logic reads the public net value.
   std::map<irep_idt, std::vector<drivert>> resolved_nets;
+  /// Packed four-state definitions, separate from procedural ownership.
+  std::map<irep_idt, exprt> resolved_values;
   /// Resolution points for Z-capable co-drivers, pull defaults or stored charge.
   std::set<irep_idt> merging_nets;
   /// Overlapping drivers whose disagreement makes a public bit unconstrained.

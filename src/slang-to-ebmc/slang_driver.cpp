@@ -298,6 +298,11 @@ static std::optional<verilog_elaborationt> elaborate(
   if(!strict)
     driver.diagEngine.setBaselineSeverity(
       diag::DeclarationsAtStart, DiagnosticSeverity::Warning);
+  // A port drive can share a net with other drivers. Variables and
+  // unresolved nets retain Slang's separate assignment diagnostics.
+  if(four_state)
+    for(auto code : {diag::InputPortCoercion, diag::OutputPortCoercion})
+      driver.diagEngine.setBaselineSeverity(code, DiagnosticSeverity::Ignored);
   // Accept clocked legacy checker processes as an extension. The lowering
   // pass requires a single sampling edge for each such process.
   driver.diagEngine.setBaselineSeverity(
@@ -646,7 +651,8 @@ static std::optional<verilog_elaborationt> elaborate(
             driver.sourceManager,
             audit.unrecognized ? audit.unrecognized_at
                                : audit.clocks.back().location),
-          "mixed or derived clocks with --four-state"};
+          "mixed or derived clocks with --four-state without "
+          "--slang-multi-clock"};
     }
     // Native parsing interns module identifiers in source order. Irep maps
     // use that order when printing the elaborated bind targets.
