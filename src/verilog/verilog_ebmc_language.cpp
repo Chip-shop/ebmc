@@ -42,6 +42,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <unordered_set>
 
 void verilog_ebmc_languaget::preprocess(
   const std::filesystem::path &path,
@@ -359,9 +360,16 @@ static void validate_semantics(const transition_systemt &system)
     if(root.type().id() != ID_bool)
       throw ebmc_errort{}.with_exit_code(2).with_location(where)
         << "expected a Boolean property or constraint";
-    for(auto it = root.unique_depth_begin(); it != root.unique_depth_end();
-        ++it)
+    // The immutable operand lists identify shared nodes. Structural
+    // comparisons repeatedly traverse the same aval/bval subgraphs.
+    std::unordered_set<const exprt::operandst *> visited;
+    for(auto it = root.depth_begin(); it != root.depth_end();)
     {
+      if(!visited.insert(&it->operands()).second)
+      {
+        it.next_sibling_or_parent();
+        continue;
+      }
       if(it->id() == ID_symbol || it->id() == ID_next_symbol)
       {
         const auto *symbol = symbols.lookup(it->get(ID_identifier));
@@ -378,6 +386,7 @@ static void validate_semantics(const transition_systemt &system)
         (it->id() == ID_if && to_if_expr(*it).cond().type().id() != ID_bool))
         throw ebmc_errort{}.with_exit_code(2).with_location(where)
           << "unlowered event or non-Boolean guard";
+      ++it;
     }
   };
   for(const auto &part : trans.operands())

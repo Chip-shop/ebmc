@@ -963,7 +963,8 @@ exprt default_aval_bval_lowering(const exprt &expr)
   exprt two_valued_expr = expr; // copy
 
   for(auto &op : two_valued_expr.operands())
-    op = aval_underlying(op); // replace by aval
+    if(is_aval_bval(op))
+      op = typecast_exprt{aval(op), aval_bval_underlying(op.type())};
 
   if(type.id() == ID_verilog_unsignedbv)
     two_valued_expr.type() = unsignedbv_typet{to_bitvector_type(type).width()};
@@ -972,10 +973,15 @@ exprt default_aval_bval_lowering(const exprt &expr)
   else
     PRECONDITION(false);
 
-  return if_exprt{
-    has_xz,
-    make_x(type),
-    aval_bval_conversion(two_valued_expr, lower_to_aval_bval(type))};
+  // Expose both planes to the next operation. Extracting them from a
+  // whole-word mux duplicates the preceding arithmetic at every step.
+  const auto encoded = lower_to_aval_bval(type);
+  const bv_typet bits{aval_bval_width(encoded)};
+  const auto zero = bits.all_zeros_expr();
+  return combine_aval_bval(
+    if_exprt{has_xz, zero, typecast_exprt{two_valued_expr, bits}},
+    if_exprt{has_xz, bits.all_ones_expr(), zero},
+    encoded);
 }
 
 exprt aval_bval_div_mod(const binary_exprt &expr)

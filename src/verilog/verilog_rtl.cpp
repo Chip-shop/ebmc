@@ -1030,8 +1030,8 @@ static bool has_unknown_literal(const exprt &expr)
 exprt verilog_rtl_buildert::bind_value(exprt value, const irep_idt &identifier)
 {
   if(
-    semantics.four_state || !bind_values || value.id() == ID_symbol ||
-    value.is_constant())
+    !bind_values || value.id() == ID_symbol || value.is_constant() ||
+    (semantics.four_state && !::is_four_valued(value)))
     return value;
 
   if(!tree_size_exceeds(value, auxiliary_wire_threshold))
@@ -1047,7 +1047,8 @@ exprt verilog_rtl_buildert::bind_value(exprt value, const irep_idt &identifier)
   // sampling does not reach, e.g. in array elements, stay as they are with or
   // without the wire, so such a value is bound: otherwise a value merged from
   // many guarded writes, e.g. bit writes into a memory word, keeps growing.
-  if(verilog_sample_drive_reaches_unknowns(value))
+  // A four-state auxiliary wire carries both planes through every read.
+  if(!semantics.four_state && verilog_sample_drive_reaches_unknowns(value))
     return value;
 
   // A module wire has one value per cycle. A local assertion variable
@@ -1060,7 +1061,12 @@ exprt verilog_rtl_buildert::bind_value(exprt value, const irep_idt &identifier)
 
   auto existing = auxiliary_wires.find(value);
   if(existing != auxiliary_wires.end())
+  {
+    // Ordinary irep equality ignores declared ranges and direction.
+    if(semantics.four_state && !existing->first.full_eq(value))
+      return value;
     return existing->second;
+  }
 
   // types without a fixed number of bits are not bound
   auto bits_opt = verilog_bits_opt(value.type());
