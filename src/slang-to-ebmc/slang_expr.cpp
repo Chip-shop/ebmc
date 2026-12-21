@@ -451,7 +451,16 @@ exprt expr_lowerert::bit_vector_call(const CallExpression &call) const
   // value. Slang also resolves the optional dimension in this scope.
   if(array_query(name))
   {
-    if(const auto n = integer_constant(call))
+    if(ctx.semantics.four_state)
+    {
+      EvalContext eval(current.names.scope->asSymbol());
+      auto value = call.eval(eval);
+      if(
+        value.isInteger() && !value.hasUnknown() &&
+        eval.getAllDiagnostics().empty())
+        return types.literal(value.integer(), result, at);
+    }
+    else if(const auto n = integer_constant(call))
       return from_integer(*n, result);
     ctx.gap(at, "nonconstant " + std::string(name));
   }
@@ -477,6 +486,16 @@ exprt expr_lowerert::bit_vector_call(const CallExpression &call) const
     if(value.is_boolean())
       value = typecast_exprt{std::move(value), unsignedbv_typet{1}};
     result_call.arguments().push_back(std::move(value));
+    // Like $countones, these observations ignore X and Z (20.9).
+    if(name == "$onehot" || name == "$onehot0")
+    {
+      result_call.function().set(ID_base_name, "$countones");
+      result_call.type() = unsignedbv_typet{32};
+      return binary_relation_exprt{
+        result_call,
+        name == "$onehot" ? ID_equal : ID_le,
+        from_integer(1, result_call.type())};
+    }
     return result_call;
   }
   if(name == "$isunknown")
@@ -1049,6 +1068,12 @@ exprt expr_lowerert::membership(
   return disjunction(matches);
 }
 
+static typet stream_type(uint64_t width, bool four)
+{
+  return four ? typet{verilog_unsignedbv_typet{width}}
+              : typet{unsignedbv_typet{width}};
+}
+
 // A right-to-left stream reverses blocks, preserving the order within
 // each block. The short block is last when packing and first when unpacking.
 static exprt reorder_stream(
@@ -1070,10 +1095,11 @@ static exprt reorder_stream(
   {
     const auto size =
       unpack && offset == 0 ? width % slice : std::min(slice, width - offset);
-    parts.push_back(extractbits_exprt{value, offset, unsignedbv_typet{size}});
+    parts.push_back(extractbits_exprt{
+      value, offset, stream_type(size, is_four_valued(value))});
     offset += size;
   }
-  return concatenation_exprt{std::move(parts), unsignedbv_typet{width}};
+  return concatenation_exprt{std::move(parts), value.type()};
 }
 
 // The outer stream distributes bits from the left. Each nested target
@@ -1099,7 +1125,8 @@ unpack_stream(exprt value, const StreamingConcatenationExpression &stream)
     const auto bits = nested ? nested->getBitstreamWidth()
                              : part.operand->type->getBitstreamWidth();
     offset -= bits;
-    exprt field = extractbits_exprt{value, offset, unsignedbv_typet{bits}};
+    exprt field = extractbits_exprt{
+      value, offset, stream_type(bits, is_four_valued(value))};
     if(nested)
       field = unpack_stream(std::move(field), *nested);
     fields.push_back(std::move(field));
@@ -1117,17 +1144,20 @@ exprt expr_lowerert::assignment_rhs(
     return assignment_value(assignment.right(), target);
 
   auto value = integral_operand(expression(assignment.right()));
-  if(is_four_valued(value) || aggregate(value.type()))
+  if(
+    (!ctx.semantics.four_state && is_four_valued(value)) ||
+    aggregate(value.type()))
     ctx.gap(assignment.sourceRange.start(), "nonintegral or four-state stream");
   // A shorter streaming target takes the leftmost bits of the source.
   const auto width = stream->getBitstreamWidth();
   const auto bits = numeric_cast_v<std::size_t>(verilog_bits(value.type()));
   if(bits < width)
     ctx.gap(assignment.sourceRange.start(), "short stream source");
+  const auto type = stream_type(width, is_four_valued(value));
   if(bits > width)
-    value = extractbits_exprt{std::move(value), bits - width, target};
+    value = extractbits_exprt{std::move(value), bits - width, type};
   else
-    value = typecast_exprt::conditional_cast(value, target);
+    value = typecast_exprt::conditional_cast(value, type);
   return unpack_stream(std::move(value), *stream);
 }
 
@@ -1430,7 +1460,9 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     if(ctx.semantics.four_state && invocation->isSystemCall())
     {
       const auto name = invocation->getSubroutineName();
-      if(name == "$isunknown" || name == "$countones")
+      if(
+        name == "$isunknown" || name == "$countones" || name == "$onehot" ||
+        name == "$onehot0" || array_query(name))
         return bit_vector_call(*invocation);
       if(
         name != "$signed" && name != "$unsigned" &&
@@ -1634,7 +1666,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
          !op.type->isUnpackedArray()))
         ctx.gap(at, "unsupported stream operand");
       auto value = expression(op, as_lvalue);
-      if(is_four_valued(value))
+      if(!ctx.semantics.four_state && is_four_valued(value))
         ctx.gap(at, "four-state stream operand");
       if(value.type().get(ID_C_verilog_type) == ID_verilog_unpacked_array)
       {
@@ -1651,10 +1683,15 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       else
         parts.push_back(as_lvalue ? value : integral_operand(value));
     }
-    ctx.recovery.widen(at, "expression Streaming");
+    if(!ctx.semantics.four_state)
+      ctx.recovery.widen(at, "expression Streaming");
+    const bool four = std::any_of(
+      parts.begin(),
+      parts.end(),
+      [](const exprt &part) { return is_four_valued(part); });
     auto packed = node(
       ID_concatenation,
-      unsignedbv_typet{stream->getBitstreamWidth()},
+      stream_type(stream->getBitstreamWidth(), four),
       std::move(parts));
     // A streaming lvalue stays in declaration order. Apply its inverse
     // permutation to the RHS once, before the ordinary concatenation write.
@@ -1847,7 +1884,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       if(width > bits)
         value = concatenation_exprt{
           {value, from_integer(0, unsignedbv_typet{width - bits})},
-          unsignedbv_typet{width}};
+          stream_type(width, is_four_valued(value))};
     }
     if(
       !ctx.semantics.four_state && is_four_valued(value) &&

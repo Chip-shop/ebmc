@@ -1278,6 +1278,20 @@ exprt verilog_four_state_lowering(exprt expr)
 
   if(is_four_valued(expr))
   {
+    if(id == ID_bswap || id == ID_bitreverse)
+    {
+      // Streaming permutes logical lanes, never the two planes together.
+      const auto &src = expr.operands().front();
+      auto permute = [&](exprt plane) -> exprt
+      {
+        if(id == ID_bitreverse)
+          return bitreverse_exprt{std::move(plane)};
+        return bswap_exprt{std::move(plane), expr.get_size_t(ID_bits_per_byte)};
+      };
+      return concatenation_exprt{
+        {permute(bval(src)), permute(aval(src))},
+        lower_to_aval_bval(expr.type())};
+    }
     if(id == ID_not || id == ID_verilog_implies || id == ID_verilog_iff)
       return four_state_logical(expr);
     if(id == ID_if && is_aval_bval(expr.operands().front()))
