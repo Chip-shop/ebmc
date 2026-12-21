@@ -1124,12 +1124,12 @@ static exprt four_state_select(const exprt &expr)
             data, from_integer(lane, unsignedbv_typet{address_bits(count)})};
         auto store = with_exprt{updated, address, value};
         updated =
-          valid.is_true() ? exprt{store} : if_exprt{valid, store, updated};
+          valid == true ? exprt{store} : if_exprt{valid, store, updated};
       }
       else
       {
         exprt value = index_exprt{src, address};
-        if(!valid.is_true())
+        if(valid != true)
           value = if_exprt{
             valid,
             value,

@@ -2327,16 +2327,16 @@ exprt verilog_rtl_buildert::slice_of(
   if(property_context == verilog_rtl_propertyt::contextt::INITIAL)
   {
     if(initial_reads)
-      initial_reads->insert(symbol.get_identifier());
+      initial_reads->insert(symbol.identifier());
     const auto it = rtl.initial_values.find(symbol.get_identifier());
     if(it != rtl.initial_values.end())
       return extract_range(it->second.at(whole), whole, slice);
     if(
-      semantics.four_state && rtl.variables.count(symbol.get_identifier()) &&
-      !net_drivers.count(symbol.get_identifier()) &&
-      !rtl.forced.count(symbol.get_identifier()))
+      semantics.four_state && rtl.variables.count(symbol.identifier()) &&
+      !net_drivers.count(symbol.identifier()) &&
+      !rtl.forced.count(symbol.identifier()))
     {
-      const auto def = rtl.identifier_map.find(symbol.get_identifier());
+      const auto def = rtl.identifier_map.find(symbol.identifier());
       if(
         def == rtl.identifier_map.end() || def->second.empty() ||
         def->second.begin()->second.is_state_holding())
@@ -2605,7 +2605,7 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
     const auto guarded = [&](const exprt &valid) -> exprt
     {
       const auto select = [&](exprt fallback)
-      { return valid.is_false() ? fallback : if_exprt{valid, expr, fallback}; };
+      { return valid == false ? fallback : if_exprt{valid, expr, fallback}; };
       // A selected element can itself be a packed array or record.
       const auto &type = expr.type();
       const auto width = numeric_cast_v<std::size_t>(verilog_bits(type));
@@ -5586,7 +5586,7 @@ void verilog_rtl_buildert::check_feedback_and_lower_events()
       constraint.id() == ID_equal &&
       to_equal_expr(constraint).lhs().id() == ID_symbol)
       drive(
-        to_symbol_expr(to_equal_expr(constraint).lhs()).get_identifier(),
+        to_symbol_expr(to_equal_expr(constraint).lhs()).identifier(),
         to_equal_expr(constraint).rhs());
   for(const auto &[id, slices] : rtl.identifier_map)
   {
@@ -5698,7 +5698,7 @@ void verilog_rtl_buildert::check_feedback_and_lower_events()
   {
     if(e.id() == ID_symbol)
     {
-      const auto id = to_symbol_expr(e).get_identifier();
+      const auto id = to_symbol_expr(e).identifier();
       // Resolution is already packed. Replace its leaves with the packed
       // view of the source, keeping the regional cache in source types.
       if(semantics.four_state && is_aval_bval(e))
@@ -6012,7 +6012,7 @@ void verilog_rtl_buildert::check_feedback_and_lower_events()
       exprt pending = and_exprt{start, bad};
       auto resume = [&](const exprt &wake, regiont region)
       {
-        if(wake.is_false())
+        if(wake == false)
           return;
         // Flush every deferred site on wake, even if its new guard is
         // false. Immediate reports from prior activations survive.
@@ -7330,7 +7330,7 @@ void verilog_rtl_buildert::build_module_item_decl(
             if(it->id() != ID_symbol)
               continue;
             const auto &ref = to_symbol_expr(*it);
-            const auto id = ref.get_identifier();
+            const auto id = ref.identifier();
             if(
               const auto old = rtl.initial_values.find(id);
               old != rtl.initial_values.end())
