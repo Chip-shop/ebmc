@@ -28,6 +28,8 @@ struct statement_lowerert
 
 private:
   friend class clock_passt;
+  using bit_rangest = std::set<std::pair<uint64_t, uint64_t>>;
+  static bool covers(const bit_rangest &, uint64_t first, uint64_t last);
   verilog_statementt diagnostic(const CallExpression &);
   verilog_statementt assignment(const Expression &e);
   verilog_statementt local_variable(const VariableSymbol &var, bool loop);

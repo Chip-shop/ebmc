@@ -1,5 +1,6 @@
 #include <slang/ast/ASTContext.h>
 #include <slang/ast/EvalContext.h>
+#include <slang/ast/ValuePath.h>
 #include <slang/ast/symbols/SubroutineSymbols.h>
 #include <slang/syntax/AllSyntax.h>
 
@@ -226,19 +227,20 @@ bool design_indext::index_calls(const SubroutineSymbol &sub)
     return it->second;
   bool recursive = false;
   // Package and interface functions may have static lifetime. The body
-  // pass rejects reads before assignment and initialized locals.
+  // pass rejects reads before assignment and initialized static locals.
   const bool allow_static =
     sub.getParentScope()->asSymbol().kind == SymbolKind::Package ||
     interface_member(sub);
-  // Track whole local writes and require every callee to pass the same test.
+  // A field or slice is local only when the object it updates is local.
   bool pure =
     sub.returnValVar && !sub.hasOutputArgs() &&
     (allow_static || sub.defaultLifetime == VariableLifetime::Automatic);
   std::set<const Symbol *> locals{sub.returnValVar};
   for(const auto *arg : sub.getArguments())
     locals.insert(arg);
+  EvalContext eval(sub);
   const auto local = [&](const Expression &lhs)
-  { return locals.contains(lhs.getSymbolReference()); };
+  { return locals.contains(ValuePath(lhs, eval).rootSymbol()); };
   sub.getBody().visit(makeVisitor(
     [&](auto &visitor, const CallExpression &call)
     {
@@ -588,6 +590,7 @@ void statement_lowerert::subroutine_item(const SubroutineSymbol &sub)
   }
 
   auto &body = decl.body();
+  std::map<const ValueSymbol *, bit_rangest> written;
   const auto emit = [&](const Statement &stmt)
   {
     if(const auto *local = stmt.as_if<VariableDeclStatement>())
@@ -597,6 +600,26 @@ void statement_lowerert::subroutine_item(const SubroutineSymbol &sub)
       return;
     }
     body.statements().push_back(statement(stmt));
+
+    // Unconditional stores at function scope can initialize a local one
+    // field or slice at a time. Never count a dynamic or conditional store.
+    const auto *expr = stmt.as_if<ExpressionStatement>();
+    const auto *a = expr ? expr->expr.as_if<AssignmentExpression>() : nullptr;
+    if(
+      !a || !a->isBlocking() || a->op ||
+      a->left().kind == ExpressionKind::NamedValue)
+      return;
+    EvalContext eval(sub);
+    const ValuePath path(a->left(), eval);
+    const auto *root = path.rootSymbol();
+    if(
+      root && path.isFullyStatic() && procedure.unwritten_locals.contains(root))
+    {
+      auto &ranges = written[root];
+      ranges.insert(path.lspBounds);
+      if(covers(ranges, 0, root->getType().getSelectableWidth() - 1))
+        procedure.unwritten_locals.erase(root);
+    }
   };
   const auto &bound = sub.getBody();
   if(const auto *list = bound.as_if<StatementList>())
