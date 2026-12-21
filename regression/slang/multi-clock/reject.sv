@@ -3,6 +3,16 @@ module main(input clk, a, b);
 `ifdef WAVE
   always_ff @(posedge clk) en <= a;
   always @(posedge (clk & en)) q <= b;
+  // A further stage would need a third NBA wave.
+  always @(posedge (clk & q)) assert (b);
+`elsif FEEDBACK
+  always @(posedge (clk & q)) q <= !q;
+`elsif ABORT
+  p: assert property (@(posedge clk) accept_on (a) b);
+`elsif FINAL
+  always @(posedge clk) assert final (a);
+`elsif ZERO
+  always @(posedge clk) assert #0 (a);
 `elsif ARMS
   always @(posedge clk or posedge a or posedge b)
     if (a) q <= 0; else if (b) q <= 1; else q <= !q;

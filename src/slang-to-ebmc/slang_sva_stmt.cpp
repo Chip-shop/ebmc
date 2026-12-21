@@ -148,10 +148,10 @@ void sva_lowerert::clocking_item(const ClockingBlockSymbol &block)
         has_effect(*input->getInitializer(), false))
         ctx.gap(member.location, "unsupported clocking block");
     }
-    if(!shared_clock(clocking_block(block)))
+    if(!ctx.semantics.multi_clock && !shared_clock(clocking_block(block)))
       ctx.gap(block.location, "unverified clocking block clock");
   }
-  else if(ctx.recovery.strict)
+  if(ctx.semantics.multi_clock || (decl->items.empty() && ctx.recovery.strict))
     clocking_block(block);
   auto &item = current.items.module_items().emplace_back(ID_verilog_clocking);
   item.add_source_location() = location(ctx.sources, block.location);
@@ -168,6 +168,11 @@ const Symbol *sva_lowerert::clocking_block(const ClockingBlockSymbol &block)
     (decl->parent->kind != syntax::SyntaxKind::ModuleDeclaration &&
      decl->parent->kind != syntax::SyntaxKind::InterfaceDeclaration))
     ctx.gap(block.location, "unsupported clocking block");
+  if(ctx.semantics.multi_clock)
+  {
+    exprs.sampling_edge(block.getEvent());
+    return nullptr;
+  }
   const auto &event = current.posedge(ctx, block.getEvent());
   if(ctx.design.clocks && ctx.design.clocks->data_use(event.expr))
     ctx.gap(block.location, "gated clocking block");
@@ -1046,12 +1051,81 @@ exprt sva_lowerert::assertion_expr(
   ctx.gap(at, "property " + std::string(toString(kind)));
 }
 
+// Resolve the bound leading event through named bodies before lowering
+// operands. A clock on a sampled function cannot clock the whole assertion.
+exprt sva_lowerert::clocked_predicate(
+  const ConcurrentAssertionStatement &a,
+  bool module_level)
+{
+  const auto at = a.sourceRange.start();
+  if(
+    (a.assertionKind != AssertionKind::Assert &&
+     a.assertionKind != AssertionKind::Assume &&
+     a.assertionKind != AssertionKind::CoverProperty) ||
+    ctx.compilation.getDefaultDisable(*current.names.scope))
+    ctx.gap(
+      at,
+      "unsupported assertion kind or default disable in --slang-multi-clock");
+  if(!module_level && !current.process_event)
+    ctx.gap(at, "concurrent assertion outside an edge-triggered process");
+  exprt edge = module_level ? nil_exprt{} : *current.process_event;
+  const AssertionExpr *body = &a.propertySpec;
+  for(;;)
+  {
+    if(const auto *clock = body->as_if<ClockingAssertionExpr>())
+    {
+      if(!inferred_clock(*clock))
+      {
+        auto explicit_edge = exprs.sampling_edge(clock->clocking);
+        if(edge.is_not_nil() && edge != explicit_edge)
+          ctx.gap(at, "conflicting assertion clocks");
+        edge = std::move(explicit_edge);
+      }
+      body = &clock->expr;
+      continue;
+    }
+    const auto *simple = body->as_if<SimpleAssertionExpr>();
+    if(!simple || simple->repetition)
+      ctx.gap(
+        at, "temporal concurrent or deferred assertion in --slang-multi-clock");
+    if(const auto *call = simple->expr.as_if<AssertionInstanceExpression>())
+    {
+      if(!call->localVars.empty())
+        ctx.gap(at, "assertion locals in --slang-multi-clock");
+      body = &call->body;
+      continue;
+    }
+    if(edge.is_nil())
+    {
+      const auto *block =
+        ctx.compilation.getDefaultClocking(*current.names.scope);
+      if(!block)
+        ctx.gap(at, "missing sampling event");
+      edge = exprs.sampling_edge(block->as<ClockingBlockSymbol>().getEvent());
+    }
+    assertions.samples.edge = &edge;
+    const ScopeGuard restore([&] { assertions.samples.edge = nullptr; });
+    auto predicate = boolean(exprs.expression(simple->expr));
+    auto result = node(ID_verilog_clocked, bool_typet{}, {edge, predicate});
+    result.add_source_location() = location(ctx.sources, at);
+    if(a.propertySpec.syntax)
+    {
+      auto source = a.propertySpec.syntax->toString();
+      std::replace(source.begin(), source.end(), '\n', ' ');
+      result.set("#source", source);
+    }
+    return result;
+  }
+}
+
 exprt sva_lowerert::property_condition(
   const ConcurrentAssertionStatement &a,
   bool module_level,
   bool unlabeled)
 {
   const auto at = a.sourceRange.start();
+  if(ctx.semantics.multi_clock)
+    return clocked_predicate(a, module_level);
   const auto *timing = a.propertySpec.as_if<ClockingAssertionExpr>();
   const auto &spec = timing ? timing->expr : a.propertySpec;
   const auto *disable = spec.as_if<DisableIffAssertionExpr>();
@@ -1693,10 +1767,8 @@ verilog_statementt sva_lowerert::assertion(
   const auto *immediate = s.as_if<ImmediateAssertionStatement>();
   const auto *concurrent = s.as_if<ConcurrentAssertionStatement>();
   const auto at = s.sourceRange.start();
-  if(
-    ctx.semantics.multi_clock &&
-    (concurrent || (immediate && immediate->isDeferred)))
-    ctx.gap(at, "concurrent or deferred assertion in --slang-multi-clock");
+  if(ctx.semantics.multi_clock && immediate && immediate->isDeferred)
+    ctx.gap(at, "deferred assertion in --slang-multi-clock");
   if(!immediate && !concurrent)
     ctx.gap(at, "assertion statement");
   const auto kind =

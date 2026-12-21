@@ -228,6 +228,7 @@ public:
     std::map<std::pair<irep_idt, verilog_rtl_slicet>, std::size_t> writers;
     // Path guards and check kinds are already stored on the RTL property.
     std::map<irep_idt, std::size_t> checks;
+    std::map<irep_idt, exprt> active_guards;
     std::optional<std::size_t> current;
   };
   std::unique_ptr<event_plant> events;

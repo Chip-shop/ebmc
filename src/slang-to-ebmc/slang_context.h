@@ -224,6 +224,7 @@ struct module_contextt
   verilog_module_exprt items;
   const Symbol *clock = nullptr;
   const Symbol *process_clock = nullptr;
+  const exprt *process_event = nullptr;
   const Expression *compound_lhs = nullptr;
 
   symbolt named_symbol(
@@ -278,6 +279,7 @@ struct procedure_statet
 struct sampling_statet
 {
   const Symbol *active = nullptr;
+  const exprt *edge = nullptr;
   bool shared = false;
   bool monitor = false;
   // Earliest frame after an attempt's start for each sampled call.

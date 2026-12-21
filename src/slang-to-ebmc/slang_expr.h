@@ -85,6 +85,7 @@ struct expr_lowerert
   static bool same_layout(const typet &, const typet &);
   std::optional<irep_idt>
   aggregate_kind(const Expression &, const exprt &) const;
+  exprt sampling_edge(const TimingControl &) const;
   exprt expression(const Expression &e, bool as_lvalue = false) const;
   exprt assignment_rhs(const AssignmentExpression &, const typet &target) const;
   exprt assignment_value(const Expression &source, const typet &target) const;

@@ -264,8 +264,10 @@ static std::optional<verilog_elaborationt> elaborate(
   {
     args.emplace_back("--allow-enum-literal-width-mismatch");
     args.emplace_back("--allow-use-before-declare");
-    args.emplace_back("--allow-initial-always-ff-drivers");
   }
+  // Slot zero establishes the initialized image before any FF edge.
+  if(!strict || multi_clock)
+    args.emplace_back("--allow-initial-always-ff-drivers");
   const auto append = [&](const auto &values, const char *option)
   {
     for(const auto &value : values)
