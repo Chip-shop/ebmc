@@ -80,7 +80,7 @@ typet type_lowerert::type(
     if(found == ctx.identifiers.end())
       ctx.gap(at, "unregistered enum type");
     const auto &base = enumeration->baseType.getCanonicalType();
-    if(base.as_if<ScalarType>())
+    if(base.as_if<ScalarType>() && !ctx.semantics.multi_clock)
       ctx.recovery.widen(at, "scalar enum base");
     auto result = type(base, at, nullptr, false);
     if(const auto *vector = base.as_if<PackedArrayType>())
@@ -414,6 +414,7 @@ type_lowerert::written_constant(const syntax::ExpressionSyntax &expr) const
   if(
     expr.kind == K::AddExpression || expr.kind == K::SubtractExpression ||
     expr.kind == K::MultiplyExpression || expr.kind == K::DivideExpression ||
+    expr.kind == K::PowerExpression ||
     expr.kind == K::LogicalShiftRightExpression)
   {
     const auto &binary = expr.as<syntax::BinaryExpressionSyntax>();
@@ -424,6 +425,7 @@ type_lowerert::written_constant(const syntax::ExpressionSyntax &expr) const
       exprt result{
         expr.kind == K::AddExpression                 ? ID_plus
         : expr.kind == K::SubtractExpression          ? ID_minus
+        : expr.kind == K::PowerExpression             ? ID_power
         : expr.kind == K::DivideExpression            ? ID_div
         : expr.kind == K::LogicalShiftRightExpression ? ID_lshr
                                                       : ID_mult};
@@ -574,8 +576,9 @@ std::optional<typet> type_lowerert::declaration_type(
         result = typet{ID_verilog_packed_array, std::move(result)};
         result.add(ID_range) = std::move(values);
       }
-      ctx.recovery.widen(
-        written->sourceRange().start(), "packed array of typedef");
+      if(!ctx.semantics.multi_clock)
+        ctx.recovery.widen(
+          written->sourceRange().start(), "packed array of typedef");
     }
     return result;
   }

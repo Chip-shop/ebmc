@@ -57,6 +57,7 @@ void check_verilog_semantics_options(const cmdlinet &cmdline)
   // Fail closed before engine dispatch or output creation.
   static const std::set<std::string> allowed{
     "slang-multi-clock",
+    "slang-check-qualifiers",
     "four-state",
     "frontend",
     "bound",
@@ -100,9 +101,7 @@ void check_verilog_semantics_options(const cmdlinet &cmdline)
           << "--" << mode << " requires a single solver";
       selected = true;
     }
-    else if(
-      !allowed.count(option) &&
-      !(four_state && option == "slang-check-qualifiers"))
+    else if(!allowed.count(option))
       throw ebmc_errort{}.with_exit_code(2)
         << "--" << mode << " does not support --" << option;
   }

@@ -71,6 +71,13 @@ bool native_active(std::string_view name)
          name == "allseq";
 }
 
+// Synthesis placement and preservation hints have no behavioral effect.
+bool cdc_attribute(std::string_view name)
+{
+  return name == "dont_touch" || name == "async_reg" || name == "no_ungroup" ||
+         name == "no_boundary_optimization";
+}
+
 bool contains_aggregate_or_enum(const Type &t)
 {
   const auto &c = t.getCanonicalType();
@@ -98,7 +105,7 @@ void lowering_contextt::check_attributes(const Symbol &s) const
   for(const auto *attribute : compilation.getAttributes(s))
     if(native_active(attribute->name))
       gap(s.location, "attributes on " + std::string(s.name));
-    else
+    else if(!semantics.multi_clock || !cdc_attribute(attribute->name))
       recovery.widen(
         attribute->location, "attribute " + std::string(attribute->name));
 }
@@ -113,7 +120,7 @@ void loweringt::mark_any(
   for(const auto *attribute : ctx.compilation.getAttributes(s))
     if(native_active(attribute->name))
       attributes.push_back(attribute);
-    else
+    else if(!ctx.semantics.multi_clock || !cdc_attribute(attribute->name))
       ctx.recovery.widen(
         attribute->location, "attribute " + std::string(attribute->name));
   if(attributes.empty())
@@ -1196,8 +1203,11 @@ void loweringt::instance_item(
     [](const Symbol *s) { return s->kind == SymbolKind::MultiPort; });
   for(const auto *connection : instance->connections)
   {
-    if(!connection->attributes.empty())
-      ctx.gap(connection->sourceRange().start(), "port connection attributes");
+    for(const auto *group : connection->attributes)
+      for(const auto *spec : group->specs)
+        if(!ctx.semantics.multi_clock || spec->name.valueText() != "async")
+          ctx.gap(
+            connection->sourceRange().start(), "port connection attributes");
     if(connection->kind == syntax::SyntaxKind::WildcardPortConnection)
       ctx.recovery.widen(child.location, "wildcard port connection");
     named |= connection->kind == syntax::SyntaxKind::NamedPortConnection ||
@@ -1406,7 +1416,8 @@ void loweringt::declare_type_parameter(
 {
   if(ctx.identifiers.count(&parameter))
     return;
-  ctx.recovery.widen(parameter.location, "type parameter");
+  if(!ctx.semantics.multi_clock)
+    ctx.recovery.widen(parameter.location, "type parameter");
   const auto &target = parameter.targetType;
   if(const auto *enumeration = target.getType().as_if<EnumType>())
     declare_enum(*enumeration, builder);
@@ -1450,7 +1461,8 @@ void loweringt::declare_typedef(const TypeAliasType &alias)
   if(
     alias.getFirstForwardDecl() ||
     (written && written->kind == syntax::SyntaxKind::TypeReference) ||
-    (!alias.isStruct() && !alias.isUnion() && !alias.isEnum()))
+    (!alias.isStruct() && !alias.isUnion() && !alias.isEnum() &&
+     !(ctx.semantics.multi_clock && ctx.design.type_parameters.count(&alias))))
     ctx.recovery.widen(alias.location, "typedef");
   auto symbol = current.named_symbol(
     ctx, std::string(alias.name), std::move(lowered), alias.location);
@@ -1947,7 +1959,10 @@ symbol_tablet loweringt::run(
   else if(cmd.isset("clock-aliases") || cmd.isset("clock-gate-contract"))
     builder.clocks = &clocks.emplace(lowering.ctx, analysis, top, cmd, result);
   builder.diagnostics = diagnostic_taskst::parse(cmd);
-  builder.check_qualifiers = cmd.isset("slang-check-qualifiers");
+  // Multi-clock lowering cannot omit qualifier checks, even with a default
+  // arm: uniqueness still requires checking for overlapping matches.
+  builder.check_qualifiers =
+    cmd.isset("slang-check-qualifiers") || result.semantics.multi_clock;
   // No lost native verdict: an unsupported property still sends the
   // injected design to native as a whole, as the AssertionNoClock fallback.
   if(inject)
