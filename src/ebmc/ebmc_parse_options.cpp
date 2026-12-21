@@ -680,7 +680,7 @@ void ebmc_parse_optionst::help()
     " {y--systemverilog}             \t force SystemVerilog instead of Verilog\n"
 #ifdef HAVE_SLANG
     " {y--frontend} {uebmc|slang|slang-strict}\t select the Verilog/SV frontend (default: ebmc)\n"
-    " {y--slang-multi-clock}\t explicit event slots with Slang, one top, word-level --bound N, SAT/SMT, immediate checks, deterministic clocked sequences and aborts, traces and inspection only\n"
+    " {y--slang-multi-clock}\t explicit event slots with Slang, one top, word-level --bound N, SAT/SMT, immediate and deferred checks, deterministic clocked sequences and aborts, traces and inspection only\n"
     " \t excludes other engines, exports, resident mode, -p, --reset, --cutpoint, --ignore-initial, --initial-zero, --undriven, --slang-default-clock, --clock-aliases and gate contracts\n"
     " {y--four-state}\t preserve X/Z in integral storage, operators, selects and sampled history with Slang and one top\n"
     " \t requires word-level --bound N for SAT/SMT checks. Supports traces and inspection. Same exclusions as --slang-multi-clock. Combine with --slang-multi-clock for explicit four-state edges.\n"

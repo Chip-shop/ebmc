@@ -148,8 +148,16 @@ public:
     INITIAL
   };
 
+  enum class reportt
+  {
+    IMMEDIATE,
+    OBSERVED,
+    FINAL
+  };
+
   kindt kind;
   contextt context;
+  reportt report = reportt::IMMEDIATE;
 
   /// the full identifier created by the type checker
   irep_idt identifier;
@@ -226,7 +234,8 @@ public:
     };
     std::vector<processt> processes;
     std::map<std::pair<irep_idt, verilog_rtl_slicet>, std::size_t> writers;
-    // Path guards and check kinds are already stored on the RTL property.
+    // Each range owns the checks of one elaborated combinational process.
+    std::vector<std::pair<std::size_t, std::size_t>> combinational;
     std::map<irep_idt, std::size_t> checks;
     std::map<irep_idt, exprt> active_guards;
     std::optional<std::size_t> current;

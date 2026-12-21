@@ -4664,7 +4664,16 @@ void verilog_rtl_buildert::build_check(
     condition = substitute(std::move(condition), state);
 
   // The procedural guard uses the active region values in either case.
-  if(rtl.events && is_concurrent_assertion && !state.guard.empty())
+  using reportt = verilog_rtl_propertyt::reportt;
+  auto report = reportt::IMMEDIATE;
+  if(rtl.events && !statement.get("#deferred").empty())
+    report = statement.get("#deferred") == "final" ? reportt::FINAL
+                                                   : reportt::OBSERVED;
+  if(
+    rtl.events &&
+    (is_concurrent_assertion || rtl.events->current ||
+     report != reportt::IMMEDIATE) &&
+    !state.guard.empty())
     rtl.events->active_guards.emplace(
       statement.identifier(), conjunction(state.guard));
   else if(!state.guard.empty())
@@ -4699,6 +4708,7 @@ void verilog_rtl_buildert::build_check(
     std::move(condition),
     statement.condition());
 
+  rtl.properties.back().report = report;
   if(rtl.events && rtl.events->current)
     rtl.events->checks.emplace(statement.identifier(), *rtl.events->current);
 
@@ -5887,10 +5897,111 @@ void verilog_rtl_buildert::lower_events()
         : first;
   }
 
+  using reportt = verilog_rtl_propertyt::reportt;
+  // The condition and guard have already seen the blocking assignments
+  // up to this site. NBA writes do not change either in this activation.
+  auto report = [&](const verilog_rtl_propertyt &site) -> exprt
+  {
+    auto result = site.is_cover() ? site.condition : not_exprt{site.condition};
+    if(auto guard = plan.active_guards.find(site.identifier);
+       guard != plan.active_guards.end())
+      return and_exprt{guard->second, result};
+    return result;
+  };
+  auto mature = [](verilog_rtl_propertyt &site, const exprt &pending)
+  {
+    // No Reactive writes or re-entry are admitted. The same last report
+    // survives to Observed (#0) and Postponed (final), in this slot.
+    site.condition = site.is_cover() ? pending : not_exprt{pending};
+  };
+
+  std::optional<symbol_exprt> baseline;
+  auto first_slot = [&]()
+  {
+    if(baseline)
+      return *baseline;
+    symbolt startup{id2string(module) + "::$startup", bool_typet{}, ID_Verilog};
+    startup.base_name = "$startup";
+    startup.module = module;
+    startup.is_auxiliary = startup.is_lvalue = startup.is_state_var = true;
+    const auto bit = whole_slice(startup.symbol_expr());
+    rtl.initial_values[startup.name].emplace(bit, true_exprt{});
+    rtl.identifier_map[startup.name].emplace(
+      bit,
+      verilog_rtl_definitiont{
+        kindt::STATE_HOLDING, false_exprt{}, startup.location});
+    rtl.auxiliary_symbols.push_back(startup);
+    return baseline.emplace(startup.symbol_expr());
+  };
+
+  for(const auto &[first, end] : plan.combinational)
+  {
+    // Sensitivity belongs to the process, including guards and sites
+    // skipped along the current path. Compare the actual read values,
+    // not just the truth of each check.
+    std::set<exprt> reads;
+    std::vector<exprt> reports;
+    for(auto i = first; i < end; ++i)
+    {
+      const auto &site = rtl.properties[i];
+      reports.push_back(report(site));
+      const auto &e = reports.back();
+      for(auto it = e.unique_depth_begin(); it != e.unique_depth_end(); ++it)
+        if(it->id() == ID_symbol)
+          reads.insert(*it);
+    }
+    const auto &loc = ns.lookup(rtl.properties[first].identifier).location;
+    exprt::operandst active{first_slot()}, middle_changes, post;
+    for(const auto &read : reads)
+    {
+      active.emplace_back(notequal_exprt{view(view, read, PRE, loc), read});
+      const auto mid = view(view, read, MIDDLE, loc);
+      if(mid != read)
+        middle_changes.emplace_back(notequal_exprt{read, mid});
+      const auto last = view(view, read, OBSERVED, loc);
+      if(last != mid)
+        post.emplace_back(notequal_exprt{mid, last});
+    }
+    const auto start = disjunction(active);
+    const auto nba = disjunction(middle_changes);
+    const auto settle = disjunction(post);
+    for(auto i = first; i < end; ++i)
+    {
+      auto &site = rtl.properties[i];
+      const auto &bad = reports[i - first];
+      exprt pending = and_exprt{start, bad};
+      auto resume = [&](const exprt &wake, regiont region)
+      {
+        if(wake.is_false())
+          return;
+        // Flush every deferred site on wake, even if its new guard is
+        // false. Immediate reports from prior activations survive.
+        auto current = view(view, bad, region, loc);
+        if(site.report == reportt::IMMEDIATE)
+          pending = or_exprt{pending, and_exprt{wake, current}};
+        else
+          pending = if_exprt{wake, current, pending};
+      };
+      resume(nba, MIDDLE);
+      resume(settle, OBSERVED);
+      mature(site, pending);
+    }
+  }
+
   for(auto &property : rtl.properties)
   {
     auto &condition = property.condition;
-    if(condition.id() == ID_verilog_clocked)
+    if(
+      property.context == verilog_rtl_propertyt::contextt::INITIAL &&
+      property.report != reportt::IMMEDIATE)
+    {
+      // A cover is searched over all frames, even in an initial block.
+      auto pending = report(property);
+      if(property.is_cover())
+        pending = and_exprt{first_slot(), pending};
+      mature(property, pending);
+    }
+    else if(condition.id() == ID_verilog_clocked)
     {
       const auto &loc = condition.source_location();
       auto &ops = condition.operands();
@@ -5950,22 +6061,15 @@ void verilog_rtl_buildert::lower_events()
     {
       const auto &process = plan.processes[owner->second];
       const auto &pair = edges.at(process.clock_edge);
-      const auto check = [&](const exprt &fire, exprt body) -> exprt
-      {
-        if(property.is_cover())
-          return and_exprt{fire, body};
-        return verilog_implies_exprt{fire, body};
-      };
-      auto first = check(fires[owner->second], condition);
+      // A directed edge can occur at most once. A generated edge
+      // executes in M only when its second-wave enable is true.
+      auto bad = report(property);
+      exprt pending = and_exprt{fires[owner->second], bad};
       if(pair.generated)
-      {
-        auto second =
-          check(pair.second, view(view, condition, MIDDLE, process.location));
-        condition = property.is_cover() ? exprt{or_exprt{first, second}}
-                                        : exprt{and_exprt{first, second}};
-      }
-      else
-        condition = first;
+        pending = or_exprt{
+          pending,
+          and_exprt{pair.second, view(view, bad, MIDDLE, process.location)}};
+      mature(property, pending);
     }
   }
 }
@@ -6074,7 +6178,31 @@ void verilog_rtl_buildert::build_always(const verilog_always_baset &always)
   // values are post-processed (initial values, net drivers).
   bind_values = true;
 
+  const auto first = rtl.properties.size();
   build_process(*body, state);
+
+  if(
+    rtl.events &&
+    std::any_of(
+      rtl.properties.begin() + first,
+      rtl.properties.end(),
+      [](const auto &p)
+      { return p.report != verilog_rtl_propertyt::reportt::IMMEDIATE; }))
+  {
+    if(clocked)
+    {
+      if(rtl.events->processes.at(*rtl.events->current).reset_edge)
+        throw errort().with_location(always.source_location())
+          << "deferred assertion requires a single edge";
+    }
+    else
+    {
+      if(!state.values.empty())
+        throw errort().with_location(always.source_location())
+          << "deferred assertion requires a check-only combinational process";
+      rtl.events->combinational.emplace_back(first, rtl.properties.size());
+    }
+  }
 
   bind_values = false;
   property_context = old_context;
@@ -7974,8 +8102,11 @@ void verilog_rtl_buildert::build_module_item(
     property_context = verilog_rtl_propertyt::contextt::ALWAYS;
 
     statet state;
+    const auto first = rtl.properties.size();
     build_statement(
       to_verilog_assertion_item(module_item).statement(), state, framest{});
+    if(rtl.events && first != rtl.properties.size())
+      rtl.events->combinational.emplace_back(first, rtl.properties.size());
 
     property_context = old_context;
   }
@@ -8264,6 +8395,11 @@ void verilog_rtlt::output(const namespacet &ns, std::ostream &out) const
       out << "cover";
       break;
     }
+
+    if(property.report == verilog_rtl_propertyt::reportt::OBSERVED)
+      out << " #0";
+    else if(property.report == verilog_rtl_propertyt::reportt::FINAL)
+      out << " final";
 
     if(!property.label.empty())
       out << ' ' << property.label;

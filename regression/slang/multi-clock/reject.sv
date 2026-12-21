@@ -10,9 +10,15 @@ module main(input clk, a, b);
 `elsif ABORT
   p: assert property (@(posedge clk) accept_on (a) reject_on (b) b);
 `elsif FINAL
-  always @(posedge clk) assert final (a);
+  always_comb begin
+    q = b;
+    assert final (a);
+  end
 `elsif ZERO
-  always @(posedge clk) assert #0 (a);
+  always @(posedge clk or posedge b) begin
+    if (b) q <= 0; else q <= 1;
+    assert #0 (a);
+  end
 `elsif ARMS
   always @(posedge clk or posedge a or posedge b)
     if (a) q <= 0; else if (b) q <= 1; else q <= !q;
