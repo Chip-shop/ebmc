@@ -44,7 +44,6 @@ struct design_indext
     // Recognized async-reset processes: their clock, the clock of the plain
     // posedge processes, and whether every edge-triggered process is one of
     // the two. Legacy always retains both edges.
-    const Symbol *reset_origin = nullptr;
     const Symbol *reset_clock = nullptr, *plain = nullptr;
     bool reset_only = true;
   };
