@@ -497,7 +497,9 @@ std::optional<typet> type_lowerert::declaration_type(
           // An enumerator not declared for this scope keeps the plain gap.
           if(it == ctx.design.enumerators.end())
             ctx.gap(member->sourceRange().start(), "enum initializer");
-          ctx.recovery.widen(member->sourceRange().start(), "enum initializer");
+          if(!ctx.semantics.multi_clock)
+            ctx.recovery.widen(
+              member->sourceRange().start(), "enum initializer");
           const auto &evaluated = it->second.front()->getValue();
           if(!evaluated.isInteger() || evaluated.integer().hasUnknown())
             ctx.gap(member->sourceRange().start(), "four-state enum value");

@@ -1525,7 +1525,8 @@ void loweringt::declare_typedef(const TypeAliasType &alias)
     alias.getFirstForwardDecl() ||
     (written && written->kind == syntax::SyntaxKind::TypeReference) ||
     (!alias.isStruct() && !alias.isUnion() && !alias.isEnum() &&
-     !(ctx.semantics.multi_clock && ctx.design.type_parameters.count(&alias))))
+     !(ctx.semantics.multi_clock &&
+       (ctx.design.type_parameters.count(&alias) || target.isIntegral()))))
     ctx.recovery.widen(alias.location, "typedef");
   auto symbol = current.named_symbol(
     ctx, std::string(alias.name), std::move(lowered), alias.location);
@@ -1853,7 +1854,9 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
       break;
     case SymbolKind::ExplicitImport:
     case SymbolKind::WildcardImport:
-      ctx.recovery.widen(s.location, "package import");
+      // Imports only affect lookup. All uses have been bound by Slang.
+      if(!ctx.semantics.multi_clock)
+        ctx.recovery.widen(s.location, "package import");
       break;
     case SymbolKind::Property:
     case SymbolKind::Sequence:

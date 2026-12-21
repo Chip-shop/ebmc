@@ -1905,7 +1905,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
           return from_integer(*match, t);
       ctx.gap(at, "nonconstant string membership");
     }
-    if(!ctx.semantics.four_state)
+    if(!ctx.semantics.four_state && !ctx.semantics.multi_clock)
       ctx.recovery.widen(at, "expression Inside");
     auto match = membership(inside->left(), inside->rangeList());
     return ctx.semantics.four_state ? typecast_exprt::conditional_cast(match, t)
@@ -2515,7 +2515,10 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
         // and clips reads and writes to the overlapping bits.
         if(left.type().id() == ID_bool)
           left = typecast_exprt{std::move(left), unsignedbv_typet{1}};
-        ctx.recovery.widen(at, "nonconstant or oversized part-select bound");
+        // Bounded loop indices are substituted by the RTL unroller in
+        // event mode just as for single-bit selects.
+        if(!ctx.semantics.multi_clock || !procedure.loop_depth)
+          ctx.recovery.widen(at, "nonconstant or oversized part-select bound");
       }
     }
     if(
