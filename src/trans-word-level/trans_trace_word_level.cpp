@@ -104,7 +104,8 @@ trans_tracet compute_trans_trace(
   const decision_proceduret &solver,
   std::size_t no_timeframes,
   const namespacet &ns,
-  const irep_idt &module)
+  const irep_idt &module,
+  const std::optional<slot_trace_handlest> &handles)
 {
   trans_tracet trace = compute_trans_trace(solver, no_timeframes, ns, module);
 
@@ -119,5 +120,33 @@ trans_tracet compute_trans_trace(
     trace.states[t].property_failed = result.is_false();
   }
 
+  if(handles)
+  {
+    // All handles are ordinary solved symbols in the raw assignments.
+    // Project only after collecting the model, including the decision slot.
+    for(const auto &state : trace.states)
+    {
+      auto &slot = trace.slots.emplace_back();
+      auto &edges = trace.slot_edges.emplace_back();
+      std::map<irep_idt, exprt> values;
+      for(const auto &a : state.assignments)
+        values.emplace(a.lhs.get(ID_identifier), a.rhs);
+      for(const auto &a : state.assignments)
+      {
+        const auto id = a.lhs.get(ID_identifier);
+        if(ns.lookup(id).is_auxiliary)
+          continue;
+        auto it = handles->settled.find(id);
+        slot.assignments.emplace_back(
+          a.lhs, it == handles->settled.end() ? a.rhs : values.at(it->second));
+      }
+      for(const auto &[id, name] : handles->edges)
+        if(values.at(id).is_true())
+          edges.push_back(name);
+      slot.property_failed = state.property_failed;
+      if(state.property_failed)
+        break;
+    }
+  }
   return trace;
 }

@@ -13,6 +13,8 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <util/std_expr.h>
 #include <util/symbol_table.h>
 
+#include <trans-netlist/trans_trace.h>
+
 #include <map>
 #include <optional>
 #include <set>
@@ -29,6 +31,8 @@ public:
   symbol_tablet symbol_table;
   const symbolt *main_symbol;
   transt trans_expr; // transition system expression
+
+  std::optional<slot_trace_handlest> slot_trace;
 
   /// Present only for persistent four-state storage, keyed by elaborated ID.
   std::optional<std::map<irep_idt, typet>> verilog_source_types;

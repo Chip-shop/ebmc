@@ -16,12 +16,14 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/mathematical_expr.h>
 #include <util/mathematical_types.h>
 #include <util/namespace.h>
+#include <util/replace_symbol.h>
 #include <util/simplify_expr.h>
 #include <util/std_expr.h>
 #include <util/symbol_table_base.h>
 
 #include <ebmc/ebmc_error.h>
 #include <temporal-logic/trivial_sva.h>
+#include <trans-netlist/trans_trace.h>
 
 #include "aval_bval_encoding.h"
 #include "expr2verilog.h"
@@ -78,7 +80,8 @@ public:
     bool undriven_const,
     const verilog_undriven_reportert &,
     std::set<irep_idt> *bound_input_ports,
-    const verilog_undriven_overridest &);
+    const verilog_undriven_overridest &,
+    slot_trace_handlest *);
 
   /// Set the values of the given property symbols as convert() does.
   /// Returns false when the conditions need nondeterministic choices.
@@ -101,6 +104,7 @@ protected:
   exprt hold_sample(const exprt &, const exprt &, exprt);
   exprt compile_attempt(const verilog_rtl_propertyt &);
   void lower_clocked_predicates(verilog_rtlt &);
+  void add_slot_trace(const verilog_rtlt &, transt &, slot_trace_handlest &);
 
   using kindt = verilog_rtl_definitiont::kindt;
 
@@ -1815,6 +1819,70 @@ void verilog_transition_relationt::convert_properties(const verilog_rtlt &rtl)
   }
 }
 
+// Bind trace handles before solving. In particular the final slot needs
+// D and C(D,U) even though no subsequent property frame exists.
+void verilog_transition_relationt::add_slot_trace(
+  const verilog_rtlt &rtl,
+  transt &trans,
+  slot_trace_handlest &trace)
+{
+  auto wire = [&](const irep_idt &name, const typet &type)
+  {
+    symbolt symbol{name, type, ID_Verilog};
+    symbol.module = module;
+    symbol.base_name = name;
+    symbol.is_auxiliary = true;
+    if(symbol_table.add(symbol))
+      throw errort().with_location(ns.lookup(name).location)
+        << "duplicate trace symbol " << name;
+    return symbol.symbol_expr();
+  };
+
+  // Reuse the lowered, composed D equations (including disjoint slices).
+  // Rebind wire RHSs only, so NBA operands still see the Active image.
+  replace_symbolt settled;
+  exprt::operandst definitions;
+  auto bind = [&](const exprt &eq, bool storage)
+  {
+    if(eq.id() != ID_equal)
+      return;
+    const auto &lhs = to_equal_expr(eq).lhs();
+    if(lhs.id() != (storage ? ID_next_symbol : ID_symbol))
+      return;
+    const auto id = lhs.get(ID_identifier);
+    if(settled.replaces_symbol(id))
+      return;
+    auto handle = wire(id2string(id) + "::$settled", lhs.type());
+    settled.insert(symbol_exprt{id, lhs.type()}, handle);
+    trace.settled.emplace(id, handle.get_identifier());
+    definitions.push_back(equal_exprt{handle, to_equal_expr(eq).rhs()});
+  };
+  for(const auto &eq : trans.trans().operands())
+    bind(eq, true);
+  const auto storage_count = definitions.size();
+  for(const auto &eq : trans.invar().operands())
+    bind(eq, false);
+  for(auto i = storage_count; i < definitions.size(); ++i)
+    settled(to_equal_expr(definitions[i]).rhs());
+  for(auto &eq : definitions)
+    trans.invar().add_to_operands(std::move(eq));
+
+  for(unsigned wave : {1u, 2u})
+    for(const auto &[event, pair] : rtl.events->edges)
+    {
+      if(wave == 2 && !pair.generated)
+        continue;
+      const auto name = (event.id() == ID_posedge ? "posedge " : "negedge ") +
+                        to_string(event.operands().front());
+      const auto id =
+        id2string(module) + "::$edge@" + std::to_string(trace.edges.size());
+      auto handle = wire(id, bool_typet{});
+      trace.edges.emplace(id, name + " wave " + std::to_string(wave));
+      trans.invar().add_to_operands(
+        equal_exprt{handle, lower(wave == 1 ? pair.first : pair.second)});
+    }
+}
+
 bool verilog_transition_relationt::convert_appended_properties(
   const std::vector<verilog_rtl_propertyt> &properties)
 {
@@ -1841,7 +1909,8 @@ transt verilog_transition_relationt::convert(
   bool undriven_const,
   const verilog_undriven_reportert &report_undriven,
   std::set<irep_idt> *bound_input_ports,
-  const verilog_undriven_overridest &overrides)
+  const verilog_undriven_overridest &overrides,
+  slot_trace_handlest *trace)
 {
   symbolt &module_symbol = symbol_table.get_writeable_ref(module);
 
@@ -1914,6 +1983,8 @@ transt verilog_transition_relationt::convert(
   convert_definitions(rtl, trans);
   convert_initial_values(rtl, trans);
   convert_constraints(rtl, trans);
+  if(trace)
+    add_slot_trace(rtl, trans, *trace);
   if(semantics.multi_clock || semantics.four_state)
     lower_clocked_predicates(rtl);
   convert_properties(rtl);
@@ -1967,7 +2038,8 @@ transt verilog_transition_relation(
   const verilog_undriven_reportert &report_undriven,
   std::set<irep_idt> *bound_input_ports,
   const verilog_undriven_overridest &overrides,
-  verilog_semanticst semantics)
+  verilog_semanticst semantics,
+  slot_trace_handlest *trace)
 {
   const namespacet ns(symbol_table);
 
@@ -1984,7 +2056,7 @@ transt verilog_transition_relation(
   try
   {
     return converter.convert(
-      undriven_const, report_undriven, bound_input_ports, overrides);
+      undriven_const, report_undriven, bound_input_ports, overrides, trace);
   }
   catch(verilog_transition_relationt::errort error)
   {

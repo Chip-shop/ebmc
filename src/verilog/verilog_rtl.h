@@ -12,6 +12,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/expr.h>
 #include <util/invariant.h>
 #include <util/mp_arith.h>
+#include <util/std_expr.h>
 #include <util/symbol.h>
 
 #include "verilog_standard.h"
@@ -232,6 +233,18 @@ public:
       source_locationt location;
       std::map<irep_idt, slice_value_mapt> reset_values;
     };
+    struct edgest
+    {
+      exprt first;
+      bool generated;
+      exprt second = false_exprt{};
+
+      exprt fired() const
+      {
+        return generated ? or_exprt{first, second} : first;
+      }
+    };
+    std::map<exprt, edgest> edges;
     std::vector<processt> processes;
     std::map<std::pair<irep_idt, verilog_rtl_slicet>, std::size_t> writers;
     // Each range owns the checks of one elaborated combinational process.

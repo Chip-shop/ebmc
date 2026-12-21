@@ -452,6 +452,12 @@ transition_systemt verilog_ebmc_languaget::create_transition_system(
   // representation, which expands the top-level module instance.
   try
   {
+    if(
+      semantics.multi_clock &&
+      (cmdline.isset("trace") || cmdline.isset("numbered-trace") ||
+       cmdline.isset("waveform") || cmdline.isset("vcd") ||
+       cmdline.isset("json-result") || cmdline.isset("xml-ui")))
+      transition_system.slot_trace.emplace();
     transition_system.trans_expr = verilog_transition_relation(
       transition_system.symbol_table,
       root_identifier,
@@ -463,7 +469,8 @@ transition_systemt verilog_ebmc_languaget::create_transition_system(
       report_undriven,
       &transition_system.verilog_bound_input_ports,
       overrides,
-      semantics);
+      semantics,
+      transition_system.slot_trace ? &*transition_system.slot_trace : nullptr);
     transition_system.native_verilog = true;
   }
   catch(ebmc_errort &)

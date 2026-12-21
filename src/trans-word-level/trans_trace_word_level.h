@@ -28,6 +28,7 @@ trans_tracet compute_trans_trace(
   const decision_proceduret &solver,
   std::size_t no_timeframes,
   const namespacet &ns,
-  const irep_idt &module);
+  const irep_idt &module,
+  const std::optional<slot_trace_handlest> & = {});
 
 #endif

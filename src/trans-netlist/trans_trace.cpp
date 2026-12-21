@@ -222,6 +222,48 @@ Function: show_trans_trace
 
 \*******************************************************************/
 
+static void show_slots(
+  const trans_tracet &trace,
+  const namespacet &ns,
+  std::ostream &out,
+  bool numbered)
+{
+  for(std::size_t t = 0; t < trace.slots.size(); ++t)
+  {
+    const auto &slot = trace.slots[t];
+    out << "Slot " << t;
+    if(slot.property_failed)
+      out << " (decision)";
+    out << '\n';
+    for(const auto &event : trace.slot_edges[t])
+      out << "  " << event << '\n';
+    auto show = [&](char region, const trans_tracet::statet &state)
+    {
+      for(const auto &a : state.assignments)
+      {
+        const auto &symbol = ns.lookup(to_symbol_expr(a.lhs));
+        if(symbol.is_auxiliary)
+          continue;
+        if(region != 'L')
+          out << "  " << region << '.';
+        out << symbol.display_name();
+        if(numbered)
+          out << '@' << t;
+        out << " = " << a.value_string(ns) << '\n';
+      }
+    };
+    show('S', trace.slots[t ? t - 1 : 0]);
+    // Retain the original numbered assignments for Active-region replay.
+    if(numbered)
+    {
+      out << "Active (L)\n";
+      show('L', trace.states[t]);
+      out << "Settled (O)\n";
+    }
+    show('O', slot);
+  }
+}
+
 void show_trans_trace(
   const trans_tracet &trace,
   messaget &message,
@@ -229,6 +271,9 @@ void show_trans_trace(
   std::ostream &out)
 {
   PRECONDITION(!trace.states.empty());
+
+  if(!trace.slots.empty())
+    return show_slots(trace, ns, out, false);
 
   auto l = trace.last_timeframe_to_show();
 
@@ -256,7 +301,7 @@ xmlt xml(const trans_tracet &trace, const namespacet &ns)
 
   xmlt dest = xmlt{"trans_trace"};
 
-  if(trace.loop_start)
+  if(trace.slots.empty() && trace.loop_start)
     dest.set_attribute("loop_start", *trace.loop_start);
   dest.new_element("mode").data=trace.mode;
 
@@ -265,7 +310,7 @@ xmlt xml(const trans_tracet &trace, const namespacet &ns)
     assert(t<trace.states.size());
 
     xmlt &xml_state=dest.new_element("state");
-    const trans_tracet::statet &state=trace.states[t];
+    const trans_tracet::statet &state = trace.display_states()[t];
 
     xml_state.new_element("timeframe").data=std::to_string(t); // will go away
     xml_state.set_attribute("timeframe", t);
@@ -324,12 +369,12 @@ jsont json(const trans_tracet &trace, const namespacet &ns)
 {
   json_objectt json_trace;
 
-  if(trace.loop_start)
+  if(trace.slots.empty() && trace.loop_start)
     json_trace["loop_start"] = json_numbert(std::to_string(*trace.loop_start));
   json_trace["mode"] = json_stringt(trace.mode);
   json_arrayt &json_states = json_trace["states"].make_array();
 
-  for(auto &state : trace.states)
+  for(auto &state : trace.display_states())
   {
     json_arrayt json_assignments;
 
@@ -868,11 +913,15 @@ void show_trans_trace_vcd(
 
   if(trace.states.empty()) return;
 
-  if(trace.loop_start)
+  if(trace.slots.empty() && trace.loop_start)
     out << "$comment witness loop " << *trace.loop_start << " -> "
         << trace.states.size() - 1 << " (equal endpoints) $end\n";
 
-  const trans_tracet::statet &state=trace.states[0];
+  const auto &states = trace.display_states();
+  const auto &state = states.front();
+  if(!trace.slots.empty())
+    out << "$comment Logical time: #0 initial levels, one tick per settled "
+           "slot $end\n";
 
   if(trace.total_extension)
     out << "$comment finite witness with proved total extension $end\n";
@@ -882,6 +931,13 @@ void show_trans_trace_vcd(
            "$upscope $end\n$enddefinitions $end\n";
     for(std::size_t t = 0; t <= trace.last_timeframe_to_show(); ++t)
       out << '#' << t << '\n' << trace.states[t].property_failed << "!\n";
+    return;
+  }
+  if(state.assignments.empty() && !trace.slots.empty())
+  {
+    out << "$enddefinitions $end\n";
+    for(std::size_t t = 0; t < trace.slots.size(); ++t)
+      out << '#' << t << '\n';
     return;
   }
   assert(!state.assignments.empty());
@@ -923,14 +979,13 @@ void show_trans_trace_vcd(
 
   auto l = trace.last_timeframe_to_show();
 
-  // initial state
-
-  show_trans_state_vcd(0, trace.states[0], trace.states[0], ns, out);
-
-  // following ones
-
-  for(std::size_t t = 1; t <= l; t++)
-    show_trans_state_vcd(t, trace.states[t-1], trace.states[t], ns, out);
+  for(std::size_t t = 0; t <= l; t++)
+  {
+    show_trans_state_vcd(t, states[t ? t - 1 : 0], states[t], ns, out);
+    if(!trace.slots.empty())
+      for(const auto &event : trace.slot_edges[t])
+        out << "$comment " << event << " $end\n";
+  }
 }
 
 /*******************************************************************\
@@ -984,6 +1039,9 @@ void show_trans_trace_numbered(
   std::ostream &out)
 {
   PRECONDITION(!trace.states.empty());
+
+  if(!trace.slots.empty())
+    return show_slots(trace, ns, out, true);
 
   auto l = trace.last_timeframe_to_show();
 

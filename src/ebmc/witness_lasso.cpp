@@ -916,7 +916,12 @@ const char *certify(
     if(solver.get(loops[start]).is_true())
     {
       auto trace = compute_trans_trace(
-        predicates, solver, frames, trace_ns, system.main_symbol->name);
+        predicates,
+        solver,
+        frames,
+        trace_ns,
+        system.main_symbol->name,
+        system.slot_trace);
       auto bad = trace.get_min_failing_timeframe();
       if(bad && (bmc_bound ? *bad <= *bmc_bound : *bad < end))
       {
@@ -1278,7 +1283,8 @@ void certify_property_witnesses(
                 solver,
                 depth + 1,
                 ns,
-                original_system.main_symbol->name);
+                original_system.main_symbol->name,
+                original_system.slot_trace);
             const bool out_of_memory =
               verdict == decision_proceduret::resultt::D_ERROR &&
               solver_out_of_memory(solver);
