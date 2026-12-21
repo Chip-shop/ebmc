@@ -91,7 +91,14 @@ protected:
   message_handlert &message_handler;
 
   std::size_t nondet_count = 0;
-  std::vector<std::pair<symbolt, exprt>> gated_history;
+  struct history_staget
+  {
+    symbolt symbol;
+    exprt update, initial;
+  };
+  std::vector<history_staget> gated_history;
+  exprt hold_sample(const exprt &, const exprt &, exprt);
+  void lower_clocked_predicates(verilog_rtlt &);
 
   using kindt = verilog_rtl_definitiont::kindt;
 
@@ -494,17 +501,7 @@ exprt verilog_transition_relationt::lower_system_functions(
         PRECONDITION(depth > 0 && depth <= 4096);
         exprt previous = what;
         for(std::size_t i = 0; i < depth; ++i)
-        {
-          const auto id = id2string(module) + "::$gated_past@" +
-                          std::to_string(gated_history.size());
-          symbolt stage{id, what.type(), ID_Verilog};
-          stage.module = module;
-          stage.is_state_var = true;
-          const auto value = stage.symbol_expr();
-          gated_history.emplace_back(
-            std::move(stage), if_exprt{enable, previous, value});
-          previous = value;
-        }
+          previous = hold_sample(enable, previous, nil_exprt{});
         return previous;
       }
       return verilog_past_exprt{what, ticks}.with_source_location(call);
@@ -1513,6 +1510,99 @@ void verilog_transition_relationt::set_default_sequence_semantics(
   }
 }
 
+exprt verilog_transition_relationt::hold_sample(
+  const exprt &enable,
+  const exprt &previous,
+  exprt initial)
+{
+  const auto id =
+    id2string(module) + "::$gated_past@" + std::to_string(gated_history.size());
+  symbolt stage{id, previous.type(), ID_Verilog};
+  stage.module = module;
+  stage.is_state_var = true;
+  if(initial.is_not_nil())
+  {
+    stage.is_auxiliary = true;
+    stage.location = previous.source_location();
+    if(symbol_table.has_symbol(id))
+      throw errort().with_location(stage.location)
+        << "duplicate history symbol " << id;
+  }
+  auto value = stage.symbol_expr();
+  gated_history.push_back(
+    {std::move(stage), if_exprt{enable, previous, value}, std::move(initial)});
+  return value;
+}
+
+void verilog_transition_relationt::lower_clocked_predicates(verilog_rtlt &rtl)
+{
+  // Full equality includes layout attributes. Source positions, query
+  // kind and requested depth do not distinguish sampling streams.
+  std::unordered_map<exprt, std::vector<exprt>, irep_full_hash, irep_full_eq>
+    streams;
+  for(auto &property : rtl.properties)
+  {
+    auto &condition = property.condition;
+    if(condition.id() != ID_verilog_clocked)
+      continue;
+    auto &ops = condition.operands();
+    auto body = ops[1];
+    body.visit_post(
+      [&](exprt &sample)
+      {
+        if(sample.id() != ID_verilog_sample_history)
+          return;
+        const auto &args = sample.operands();
+        const auto depth =
+          numeric_cast_v<std::size_t>(to_constant_expr(args[2]));
+        PRECONDITION(depth > 0 && depth <= 4096);
+        exprt key{
+          ID_verilog_sample_history,
+          args[1].type(),
+          {args[0], args[1], args[3], args[4]}};
+        key.visit_pre([](exprt &e) { e.drop_source_location(); });
+        auto &chain = streams[key];
+        if(chain.size() < depth)
+        {
+          const auto take = lower(and_exprt{args[0], args[3]});
+          const auto cold = lower(args[4]);
+          exprt previous = chain.empty() ? lower(args[1]) : chain.back();
+          while(chain.size() < depth)
+          {
+            previous = hold_sample(take, previous, cold);
+            chain.push_back(previous);
+          }
+        }
+        auto prior = chain[depth - 1];
+        const auto kind = sample.get(ID_function);
+        if(kind == "$past")
+          sample = prior;
+        else
+        {
+          const auto value = args[1];
+          // In binary mode ordinary equality is case equality.
+          if(kind == "$stable")
+            sample = equal_exprt{value, prior};
+          else if(kind == "$changed")
+            sample = notequal_exprt{value, prior};
+          else
+          {
+            const auto lsb = [](const exprt &v) -> exprt
+            { return v.type().id() == ID_bool ? v : extractbit_exprt{v, 0}; };
+            sample = kind == "$rose"
+                       ? and_exprt{not_exprt{lsb(prior)}, lsb(value)}
+                       : and_exprt{lsb(prior), not_exprt{lsb(value)}};
+          }
+        }
+      });
+    const auto fire = ops[0];
+    if(property.is_cover())
+      condition = and_exprt{fire, body};
+    else
+      condition = or_exprt{not_exprt{fire}, body};
+  }
+}
+
 /*******************************************************************\
 
 Function: verilog_transition_relationt::convert_properties
@@ -1534,6 +1624,9 @@ void verilog_transition_relationt::convert_properties(const verilog_rtlt &rtl)
     using contextt = verilog_rtl_propertyt::contextt;
 
     // The comment shows the property in source-level form.
+    if(property.source_condition.id() == ID_verilog_clocked)
+      symbol.location.set_comment(property.source_condition.get("#source"));
+    else
     {
       exprt cond_for_comment = property.source_condition;
 
@@ -1680,12 +1773,18 @@ transt verilog_transition_relationt::convert(
   convert_definitions(rtl, trans);
   convert_initial_values(rtl, trans);
   convert_constraints(rtl, trans);
+  if(semantics.multi_clock)
+    lower_clocked_predicates(rtl);
   convert_properties(rtl);
-  for(auto &[stage, update] : gated_history)
+  for(auto &[stage, update, initial] : gated_history)
   {
-    auto initial = verilog_default_initializer(stage.type);
-    CHECK_RETURN(initial.has_value());
-    trans.init().add_to_operands(equal_exprt{stage.symbol_expr(), *initial});
+    if(initial.is_nil())
+    {
+      auto default_value = verilog_default_initializer(stage.type);
+      CHECK_RETURN(default_value.has_value());
+      initial = *default_value;
+    }
+    trans.init().add_to_operands(equal_exprt{stage.symbol_expr(), initial});
     trans.trans().add_to_operands(
       equal_exprt{symbol_expr(stage, true), update});
     CHECK_RETURN(!symbol_table.add(stage));

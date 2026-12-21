@@ -1660,24 +1660,10 @@ const Symbol *reset_test(const Expression &e, bool active_high)
 exprt statement_lowerert::explicit_event(const TimedStatement &timed) const
 {
   const auto at = timed.timing.sourceRange.start();
-  const auto edge = [&](const TimingControl &control)
-  {
-    const auto *event = control.as_if<SignalEventControl>();
-    if(
-      !event || event->edge == EdgeKind::None || event->iffCondition ||
-      event->expr.type->getBitWidth() != 1 || has_effect(event->expr, false))
-      ctx.gap(at, "expected a scalar unqualified edge");
-    auto term = event_term(control);
-    if(const auto *source = ctx.design.event_clocks->event_source(event->expr))
-      term.operands().front() =
-        ctx.symbols.lookup_ref(ctx.identifiers.at(source)).symbol_expr();
-    term.add_source_location() =
-      location(ctx.sources, control.sourceRange.start());
-    return term;
-  };
   const auto *list = timed.timing.as_if<EventListControl>();
   if(!list)
-    return node(ID_verilog_event, bool_typet{}, {edge(timed.timing)});
+    return node(
+      ID_verilog_event, bool_typet{}, {exprs.sampling_edge(timed.timing)});
   if(list->events.size() != 2)
     ctx.gap(at, "multiple asynchronous controls in --slang-multi-clock");
 
@@ -1708,7 +1694,8 @@ exprt statement_lowerert::explicit_event(const TimedStatement &timed) const
       return node(
         ID_verilog_event,
         bool_typet{},
-        {edge(*list->events[1 - i]), edge(reset)});
+        {exprs.sampling_edge(*list->events[1 - i]),
+         exprs.sampling_edge(reset)});
   }
   ctx.gap(at, "asynchronous reset test does not match its assertion edge");
 }
@@ -2253,7 +2240,10 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
       if(!ff && level_sensitive(timed->timing))
         guard = legacy_event(timed->timing);
       else
+      {
         guard = explicit_event(*timed);
+        current.process_event = &guard.operands().front();
+      }
     }
     else if(reset_clock && current.reset_domain(ctx.design, reset_clock))
     {
@@ -2282,7 +2272,9 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
     verilog_statementt event_guard{ID_event_guard};
     if(current.process_clock && process_edge(timed->timing))
       sva.guard_history(timed->stmt);
-    event_guard.operands() = {std::move(guard), timed_body(*timed)};
+    auto body = timed_body(*timed);
+    current.process_event = nullptr;
+    event_guard.operands() = {std::move(guard), std::move(body)};
     sva.assertions.samples.frames.clear();
     sva.assertions.samples.shared = false;
     item.operands().push_back(std::move(event_guard));

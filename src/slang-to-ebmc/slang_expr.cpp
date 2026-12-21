@@ -504,17 +504,40 @@ exprt expr_lowerert::bit_vector_call(const CallExpression &call) const
     minus_exprt{from_integer(width, result), std::move(zeros)}};
 }
 
+exprt expr_lowerert::sampling_edge(const TimingControl &control) const
+{
+  if(const auto *block = clocking_reference(control))
+    return sampling_edge(block->getEvent());
+  const auto at = control.sourceRange.start();
+  const auto *event = control.as_if<SignalEventControl>();
+  if(
+    !event ||
+    (event->edge != EdgeKind::PosEdge && event->edge != EdgeKind::NegEdge) ||
+    event->iffCondition || event->expr.type->getBitWidth() != 1 ||
+    has_effect(event->expr, false))
+    ctx.gap(at, "expected a scalar unqualified edge");
+  auto level = expression(event->expr);
+  if(const auto *source = ctx.design.event_clocks->event_source(event->expr))
+    level = ctx.symbols.lookup_ref(ctx.identifiers.at(source)).symbol_expr();
+  auto edge = node(
+    event->edge == EdgeKind::PosEdge ? ID_posedge : ID_negedge,
+    bool_typet{},
+    {std::move(level)});
+  edge.add_source_location() = location(ctx.sources, at);
+  return edge;
+}
+
 exprt expr_lowerert::sampled_call(const CallExpression &call) const
 {
   const auto at = call.sourceRange.start();
-  if(ctx.semantics.multi_clock)
-    ctx.gap(at, "sampled history in --slang-multi-clock");
+  if(ctx.semantics.multi_clock && !samples.edge)
+    ctx.gap(at, "sampled history outside a clocked predicate");
   const auto name = call.getSubroutineName();
   // Concurrent assertion operands already denote the current sampled
   // frame. There is no history register for $sampled (16.9.3).
   if(name == "$sampled")
   {
-    if(!samples.active || call.arguments().size() != 1)
+    if((!samples.active && !samples.edge) || call.arguments().size() != 1)
       ctx.gap(at, "unclocked or malformed $sampled");
     return expression(*call.arguments().front());
   }
@@ -527,15 +550,15 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   }
   const bool past = name == "$past";
   // Separate instance bodies require a verified shared sampling clock.
-  if(!samples.shared)
+  if(!samples.edge && !samples.shared)
     ctx.gap(at, "sampled history across instances");
   auto args = call.arguments();
-  // The assertion visitor has checked the explicit event against its clock.
+  // In explicit slots, a legal argument event belongs only to this call.
   const bool explicit_clock =
     args.back()->kind == ExpressionKind::ClockingEvent;
   if(explicit_clock)
   {
-    if(!samples.active)
+    if(!samples.active && !samples.edge)
       ctx.gap(at, "explicit sampling clock outside an assertion");
     args = args.first(args.size() - 1);
   }
@@ -544,7 +567,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   const bool gated = present(2);
   // With no explicit event the gate advances on the verified assertion
   // clock. Procedural history alone cannot establish this event.
-  if(gated && !samples.active)
+  if(gated && !samples.active && !samples.edge)
     ctx.gap(at, "sample gate outside a clocked assertion");
 
   const auto depth =
@@ -593,8 +616,8 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
         nondet_symbol_exprt{id2string(symbol.name) + "::cold", symbol.type};
   }
   if(
-    (explicit_clock || gated) && ref && input.type->isFourState() &&
-    ctx.design.top_inputs.contains(&ref->symbol))
+    (samples.edge ? !past : explicit_clock || gated) && ref &&
+    input.type->isFourState() && ctx.design.top_inputs.contains(&ref->symbol))
   {
     // A binary input differs from its pre-simulation X on the first tick.
     const auto value = expression(input);
@@ -610,13 +633,15 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
       cold = name == "$rose" ? lsb : not_exprt{lsb};
     }
   }
-  if(gated && input.type->isFourState() && !cold)
+  if(!samples.edge && gated && input.type->isFourState() && !cold)
     ctx.gap(at, "unknown gated sample default");
   const bool rose = samples.monitor && name == "$rose" && ref &&
                     ctx.design.top_inputs.contains(&ref->symbol) &&
                     input.type->isFourState() && input.type->getBitWidth() == 1;
   bool unknown = false;
-  if(!samples.active || (input.type->isFourState() && !cold && !rose))
+  if(
+    !samples.edge &&
+    (!samples.active || (input.type->isFourState() && !cold && !rose)))
   {
     const auto frame = samples.frames.find(&call);
     if(
@@ -654,8 +679,9 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   // Keep the native zero history for zero defaults and warm-only samples.
   const auto frame = samples.frames.find(&call);
   if(
-    !input.type->isFourState() && !cold &&
-    (gated || frame == samples.frames.end() || frame->second < *depth))
+    samples.edge ||
+    (!input.type->isFourState() && !cold &&
+     (gated || frame == samples.frames.end() || frame->second < *depth)))
   {
     EvalContext eval(
       ASTContext(*current.names.scope, LookupLocation::max),
@@ -681,7 +707,14 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
       }
       return symbol.getType().getDefaultValue();
     };
-    input.visit(makeVisitor(
+    // A #1step clocking input aliases its bound expression, including
+    // that expression's declaration defaults.
+    const auto *source = &input;
+    if(samples.edge)
+      if(const auto *ref = input.as_if<ValueExpressionBase>();
+         ref && ref->symbol.kind == SymbolKind::ClockVar)
+        source = ref->symbol.getInitializer();
+    source->visit(makeVisitor(
       [&](auto &, const NamedValueExpression &n)
       {
         if(
@@ -689,12 +722,55 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
           n.symbol.kind != SymbolKind::EnumValue && !eval.findLocal(&n.symbol))
           eval.createLocal(&n.symbol, initial(n.symbol));
       }));
-    const auto *hier = input.as_if<HierarchicalValueExpression>();
-    const auto def = hier ? initial(hier->symbol) : input.eval(eval);
-    if(
-      !def.isInteger() || def.integer().hasUnknown() ||
-      !eval.getAllDiagnostics().empty())
+    const auto *hier = source->as_if<HierarchicalValueExpression>();
+    const auto def = hier ? initial(hier->symbol) : source->eval(eval);
+    if(!def.isInteger() || !eval.getAllDiagnostics().empty())
       ctx.gap(at, "nonconstant cold sample");
+    if(def.integer().hasUnknown() && !cold)
+      ctx.gap(
+        at,
+        samples.edge ? "unknown cold sample in binary mode"
+                     : "nonconstant cold sample");
+    if(samples.edge)
+    {
+      auto edge = *samples.edge;
+      if(explicit_clock)
+      {
+        const auto &clock =
+          call.arguments().back()->as<ClockingEventExpression>();
+        edge = sampling_edge(clock.timingControl);
+      }
+      if(gated && has_effect(*args[2], false))
+        ctx.gap(at, "effectful sample gate");
+      auto gate = gated ? boolean(expression(*args[2])) : true_exprt{};
+      auto result = node(
+        ID_verilog_sample_history,
+        past ? value.type() : bool_typet{},
+        {edge,
+         value,
+         from_integer(*depth, integer_typet{}),
+         gate,
+         cold ? from_integer(0, value.type())
+              : types.literal(def.integer(), value.type(), at)});
+      result.set(ID_function, std::string(name));
+      result.add_source_location() = location(ctx.sources, at);
+      if(cold)
+      {
+        // A binary input and its X default have a known comparison.
+        // Hide the placeholder until this domain has sampled once.
+        auto valid = node(
+          ID_verilog_sample_history,
+          bool_typet{},
+          {edge,
+           true_exprt{},
+           from_integer(1, integer_typet{}),
+           true_exprt{},
+           false_exprt{}});
+        valid.set(ID_function, "$past");
+        return if_exprt{valid, result, *cold};
+      }
+      return result;
+    }
     if(def.integer() != 0)
     {
       auto previous = types.literal(def.integer(), value.type(), at);
@@ -1195,7 +1271,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     // Outside concurrent assertions only individually proven guard calls
     // have a frame in the shared clock domain.
     if(
-      (samples.active ||
+      (samples.edge || samples.active ||
        (samples.shared && samples.frames.contains(invocation))) &&
       invocation->isSystemCall())
     {
@@ -1220,10 +1296,13 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       const auto &block =
         input->getParentScope()->asSymbol().as<ClockingBlockSymbol>();
       if(
-        as_lvalue || !samples.active ||
-        input->direction != ArgumentDirection::In ||
-        !ctx.design.same_clock(
-          samples.active, ctx.design.canonical(process_edge(block.getEvent()))))
+        as_lvalue || input->direction != ArgumentDirection::In ||
+        (samples.edge
+           ? *samples.edge != sampling_edge(block.getEvent())
+           : !samples.active ||
+               !ctx.design.same_clock(
+                 samples.active,
+                 ctx.design.canonical(process_edge(block.getEvent())))))
         ctx.gap(at, "clocking variable outside its sampling event");
       return expression(*input->getInitializer());
     }

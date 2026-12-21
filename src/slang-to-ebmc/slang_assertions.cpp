@@ -741,6 +741,9 @@ void sva_lowerert::assertion_declarations(
 
 void sva_lowerert::named_declaration(const Symbol &symbol)
 {
+  // Explicit slots expand the bound instance at its use, including its clock.
+  if(ctx.semantics.multi_clock)
+    return;
   assertions.declaration = &symbol.as<Scope>();
   assertions.scope = std::string(symbol.name) + ".";
   const ScopeGuard restore(

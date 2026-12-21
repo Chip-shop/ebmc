@@ -4627,14 +4627,22 @@ void verilog_rtl_buildert::build_check(
       if(
         automatic_variables.count(binding.first) ||
         is_cycle_local(binding.first))
-        sampled.blocking_values.insert(binding);
+      {
+        auto entry = sampled.blocking_values.insert(binding).first;
+        if(rtl.events)
+          for(auto &[slice, value] : entry->second)
+            value.set("#active_capture", true);
+      }
     condition = substitute(std::move(condition), sampled);
   }
   else
     condition = substitute(std::move(condition), state);
 
   // The procedural guard uses the active region values in either case.
-  if(!state.guard.empty())
+  if(rtl.events && is_concurrent_assertion && !state.guard.empty())
+    rtl.events->active_guards.emplace(
+      statement.identifier(), conjunction(state.guard));
+  else if(!state.guard.empty())
   {
     // A cover needs an enabled attempt. A false guard is only a
     // vacuous success for an assertion or assumption.
@@ -5566,8 +5574,10 @@ void verilog_rtl_buildert::lower_events()
     visit(visit, driver.first);
 
   // S uses the same settled expression as L with each primary input
-  // replaced by its unique saved level. A nil entry marks a DFS back edge.
-  std::map<irep_idt, exprt> previous;
+  // replaced by its unique saved level. M uses D1 and the current inputs.
+  std::map<irep_idt, exprt> previous, middle;
+  std::set<irep_idt> saved_inputs;
+  std::map<irep_idt, verilog_rtlt::slice_value_mapt> first_writes;
   auto saved = [&](const symbolt &input)
   {
     symbolt p{id2string(input.name) + "::previous", input.type, input.mode};
@@ -5580,7 +5590,8 @@ void verilog_rtl_buildert::lower_events()
     if(!ns.lookup(p.name, existing))
       throw errort().with_location(input.location)
         << "previous level symbol already exists for " << input.name;
-    const verilog_rtl_slicet bit{0, 0};
+    saved_inputs.insert(p.name);
+    const auto bit = whole_slice(input.symbol_expr());
     rtl.initial_values[p.name].emplace(bit, input.symbol_expr());
     rtl.identifier_map[p.name].emplace(
       bit,
@@ -5589,85 +5600,147 @@ void verilog_rtl_buildert::lower_events()
     rtl.auxiliary_symbols.push_back(p);
     return p.symbol_expr();
   };
-  auto pre = [&](auto &&self, exprt level, const source_locationt &loc) -> exprt
+  auto view =
+    [&](auto &&self, exprt e, bool mid, const source_locationt &loc) -> exprt
   {
-    const auto &op = level.id();
-    if(verilog_bits_opt(level.type()) == 1)
+    if(e.id() == ID_symbol)
     {
-      if(op == ID_symbol)
-      {
-        auto id = to_symbol_expr(level).get_identifier();
-        auto [it, fresh] = previous.emplace(id, nil_exprt{});
-        if(fresh && !rtl.resolved_nets.count(id))
-        {
-          auto driver = drivers.find(id);
-          if(
-            inputs.count(id) && driver == drivers.end() &&
-            !rtl.identifier_map.count(id))
-            it->second = saved(ns.lookup(id));
-          else if(
-            !inputs.count(id) && driver != drivers.end() &&
-            driver->second.is_not_nil())
-            it->second = self(self, driver->second, loc);
-        }
-        if(it->second.is_not_nil())
-          return it->second;
-      }
-      else if(level.is_constant() && !has_unknown_literal(level))
-        return level;
+      const auto id = to_symbol_expr(e).get_identifier();
+      auto &cache = mid ? middle : previous;
+      if(auto it = cache.find(id); it != cache.end())
+        return it->second;
+      const auto driver = drivers.find(id);
+      const auto defs = rtl.identifier_map.find(id);
+      if(rtl.resolved_nets.count(id) || rtl.binary_conflicts.count(id))
+        throw errort().with_location(loc)
+          << "unresolved event or sample source " << id;
+      if(
+        driver != drivers.end() && driver->second.is_not_nil() &&
+        !inputs.count(id))
+        e = self(self, driver->second, mid, loc);
       else if(
-        op == ID_and || op == ID_or || op == ID_xor || op == ID_not ||
-        op == ID_bitand || op == ID_bitor || op == ID_bitxor ||
-        op == ID_bitnot || op == ID_typecast || op == ID_if || op == ID_equal ||
-        op == ID_notequal)
+        driver == drivers.end() && inputs.count(id) &&
+        defs == rtl.identifier_map.end())
       {
-        for(auto &operand : level.operands())
-          operand = self(self, operand, loc);
-        return level;
+        if(!mid)
+          e = saved(ns.lookup(id));
       }
+      else if(
+        driver == drivers.end() &&
+        (defs != rtl.identifier_map.end()
+           ? defs->second.begin()->second.is_state_holding()
+           : rtl.variables.count(id) && ns.lookup(id).is_lvalue))
+      {
+        if(mid && first_writes.count(id))
+          e = composed_value(first_writes.at(id), to_symbol_expr(e));
+      }
+      else
+        throw errort().with_location(loc)
+          << "untracked event or sample source " << id;
+      return cache.emplace(id, std::move(e)).first->second;
     }
-    throw errort().with_location(loc)
-      << "event requires an acyclic binary primary-input cone in "
-         "--slang-multi-clock";
+    if(e.id() == ID_nondet_symbol || e.id() == ID_side_effect)
+      throw errort().with_location(loc) << "unstable event or sample source";
+    for(auto &op : e.operands())
+      op = self(self, op, mid, loc);
+    return e;
+  };
+
+  const auto transition = [](const exprt &event, exprt from, exprt to)
+  {
+    auto before = typecast_exprt::conditional_cast(from, bool_typet{});
+    auto now = typecast_exprt::conditional_cast(to, bool_typet{});
+    return event.id() == ID_posedge ? and_exprt{not_exprt{before}, now}
+                                    : and_exprt{before, not_exprt{now}};
+  };
+
+  // Every storage leaf in any event cone must be owned by a primary
+  // clock. Thus no second-wave write can reach any event, including
+  // property-only events. S,L,M are three binary levels, so at most one
+  // of S->L and L->M can be a given directed edge.
+  struct edgest
+  {
+    exprt first;
+    bool generated;
+    exprt second = false_exprt{};
+
+    exprt fired() const
+    {
+      return generated ? or_exprt{first, second} : first;
+    }
+  };
+  std::map<exprt, edgest> edges;
+  auto edge = [&](const exprt &event) -> edgest &
+  {
+    if(auto it = edges.find(event); it != edges.end())
+      return it->second;
+    const auto &level = event.operands().front();
+    const auto &loc = event.source_location();
+    auto old = view(view, level, false, loc);
+    bool generated = false;
+    std::set<irep_idt> sources;
+    for(auto it = old.depth_begin(); it != old.depth_end(); ++it)
+    {
+      const auto &op = it->id();
+      if(
+        verilog_bits_opt(it->type()) != 1 ||
+        !(op == ID_symbol || (it->is_constant() && !has_unknown_literal(*it)) ||
+          op == ID_and || op == ID_or || op == ID_xor || op == ID_not ||
+          op == ID_bitand || op == ID_bitor || op == ID_bitxor ||
+          op == ID_bitnot || op == ID_typecast || op == ID_if ||
+          op == ID_equal || op == ID_notequal))
+        throw errort().with_location(loc) << "unsupported binary event cone";
+      if(op != ID_symbol)
+        continue;
+      const auto id = it->get(ID_identifier);
+      if(!sources.insert(id).second)
+        throw errort().with_location(loc)
+          << "reconvergent clock input in --slang-multi-clock";
+      if(saved_inputs.count(id))
+        continue;
+      const auto writer = plan.writers.find({id, {0, 0}});
+      if(writer != plan.writers.end())
+      {
+        const auto &root = plan.processes[writer->second].clock_edge;
+        const auto source = view(view, root.operands().front(), false, loc);
+        if(
+          source.id() == ID_symbol &&
+          saved_inputs.count(source.get(ID_identifier)))
+        {
+          generated = true;
+          continue;
+        }
+      }
+      throw errort().with_location(loc)
+        << "event requires an acyclic binary primary-input cone or a "
+           "root register (feedback or deeper generated clock)";
+    }
+    if(sources.empty())
+      throw errort().with_location(loc) << "event requires a primary input";
+    return edges
+      .emplace(event, edgest{transition(event, old, level), generated})
+      .first->second;
   };
 
   std::vector<exprt> fires;
   for(const auto &process : plan.processes)
   {
-    const auto edge = [&](const exprt &event)
-    {
-      const auto &level = event.operands().front();
-      auto old = pre(pre, level, event.source_location());
-      // A reconvergent input could create a pulse during settlement.
-      // A1 models only the two settled levels, never such glitches.
-      std::set<irep_idt> sources;
-      for(auto it = old.depth_begin(); it != old.depth_end(); ++it)
-        if(
-          it->id() == ID_symbol &&
-          !sources.insert(it->get(ID_identifier)).second)
-          throw errort().with_location(event.source_location())
-            << "reconvergent clock input in --slang-multi-clock";
-      if(sources.empty())
-        throw errort().with_location(event.source_location())
-          << "event requires a primary input";
-      const auto now = typecast_exprt::conditional_cast(level, bool_typet{});
-      const auto before = typecast_exprt::conditional_cast(old, bool_typet{});
-      return event.id() == ID_posedge ? and_exprt{not_exprt{before}, now}
-                                      : and_exprt{before, not_exprt{now}};
-    };
-    exprt fire = edge(process.clock_edge);
+    exprt fire = edge(process.clock_edge).first;
     if(process.reset_edge)
     {
       const auto &reset = *process.reset_edge;
       const auto &level = reset.operands().front();
-      auto old = pre(pre, level, process.location);
+      auto old = view(view, level, false, process.location);
       if(
-        old.id() != ID_symbol ||
-        old ==
-          pre(pre, process.clock_edge.operands().front(), process.location))
+        old.id() != ID_symbol || !saved_inputs.count(old.get(ID_identifier)) ||
+        old == view(
+                 view,
+                 process.clock_edge.operands().front(),
+                 false,
+                 process.location))
         throw errort().with_location(process.location)
           << "asynchronous reset must be a distinct primary input";
-      fire = or_exprt{fire, edge(reset)};
+      fire = or_exprt{fire, edge(reset).first};
       exprt active = typecast_exprt::conditional_cast(level, bool_typet{});
       if(reset.id() == ID_negedge)
         active = not_exprt{active};
@@ -5699,21 +5772,108 @@ void verilog_rtl_buildert::lower_events()
     const auto &[id, slice] = target;
     auto &value = rtl.identifier_map.at(id).at(slice).value;
     auto hold = slice_of(ns.lookup(id).symbol_expr(), slice);
-    value = if_exprt{
-      fires[owner],
-      value,
-      typecast_exprt::conditional_cast(hold, value.type())};
+    first_writes[id].emplace(
+      slice,
+      if_exprt{
+        fires[owner],
+        value,
+        typecast_exprt::conditional_cast(hold, value.type())});
   }
-  for(auto &property : rtl.properties)
-    if(auto owner = plan.checks.find(property.identifier);
-       owner != plan.checks.end())
+
+  // Validate all sampling edges before calculating any second wave.
+  for(const auto &property : rtl.properties)
+    if(property.condition.id() == ID_verilog_clocked)
+      for(auto it = property.condition.unique_depth_begin();
+          it != property.condition.unique_depth_end();
+          ++it)
+        if(
+          it->id() == ID_verilog_clocked ||
+          it->id() == ID_verilog_sample_history)
+          edge(it->operands().front());
+  for(auto &[event, pair] : edges)
+    if(pair.generated)
     {
-      const auto &fire = fires[owner->second];
-      if(property.is_cover())
-        property.condition = and_exprt{fire, property.condition};
-      else
-        property.condition = verilog_implies_exprt{fire, property.condition};
+      const auto &level = event.operands().front();
+      pair.second = transition(
+        event, level, view(view, level, true, event.source_location()));
     }
+  for(const auto &[target, owner] : plan.writers)
+  {
+    const auto &[id, slice] = target;
+    auto &value = rtl.identifier_map.at(id).at(slice).value;
+    const auto &first = first_writes.at(id).at(slice);
+    const auto &process = plan.processes[owner];
+    const auto &pair = edges.at(process.clock_edge);
+    value =
+      pair.generated
+        ? if_exprt{pair.second, view(view, value, true, process.location), first}
+        : first;
+  }
+
+  for(auto &property : rtl.properties)
+  {
+    auto &condition = property.condition;
+    if(condition.id() == ID_verilog_clocked)
+    {
+      const auto &loc = condition.source_location();
+      auto &ops = condition.operands();
+      const auto &pair = edges.at(ops[0]);
+      const auto active = [&](exprt e)
+      {
+        return pair.generated
+                 ? if_exprt{pair.second, view(view, e, true, loc), e}
+                 : e;
+      };
+      auto sample = [&](auto &&self, exprt e) -> exprt
+      {
+        if(e.get_bool("#active_capture"))
+        {
+          e.remove("#active_capture");
+          return active(e);
+        }
+        if(e.id() == ID_verilog_sample_history)
+        {
+          auto &args = e.operands();
+          args[0] = edges.at(args[0]).fired();
+          args[1] = self(self, args[1]);
+          args[3] = self(self, args[3]);
+        }
+        else if(e.id() == ID_symbol || e.id() == ID_nondet_symbol)
+          return view(view, e, false, loc);
+        else
+          for(auto &op : e.operands())
+            op = self(self, op);
+        return e;
+      };
+      ops[0] = pair.fired();
+      if(auto guard = plan.active_guards.find(property.identifier);
+         guard != plan.active_guards.end())
+        ops[0] = and_exprt{ops[0], active(guard->second)};
+      ops[1] = sample(sample, ops[1]);
+    }
+    else if(auto owner = plan.checks.find(property.identifier);
+            owner != plan.checks.end())
+    {
+      const auto &process = plan.processes[owner->second];
+      const auto &pair = edges.at(process.clock_edge);
+      const auto check = [&](const exprt &fire, exprt body) -> exprt
+      {
+        if(property.is_cover())
+          return and_exprt{fire, body};
+        return verilog_implies_exprt{fire, body};
+      };
+      auto first = check(fires[owner->second], condition);
+      if(pair.generated)
+      {
+        auto second =
+          check(pair.second, view(view, condition, true, process.location));
+        condition = property.is_cover() ? exprt{or_exprt{first, second}}
+                                        : exprt{and_exprt{first, second}};
+      }
+      else
+        condition = first;
+    }
+  }
 }
 
 /*******************************************************************\
@@ -8014,7 +8174,10 @@ void verilog_rtlt::output(const namespacet &ns, std::ostream &out) const
     if(!property.label.empty())
       out << ' ' << property.label;
 
-    out << ": " << expr2verilog(property.condition, ns) << '\n';
+    if(property.condition.id() == ID_verilog_clocked)
+      out << ": " << property.source_condition.get("#source") << '\n';
+    else
+      out << ": " << expr2verilog(property.condition, ns) << '\n';
   }
 }
 
