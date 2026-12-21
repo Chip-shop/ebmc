@@ -504,14 +504,18 @@ exprt sva_lowerert::repeat_sequence(
   if(!range.max || !written || !written->selector || *range.max < range.min)
     ctx.gap(at, "unbounded or invalid repetition");
 
-  // The native star keeps the written bounds. It does not fold arbitrary
-  // expressions before expanding them into copies of the operand.
   auto count = [&](const syntax::ExpressionSyntax &expr, uint32_t n)
   {
+    // Use the elaborated count for constant arithmetic. check_sequence
+    // still charges each copy and rejects oversized expansions.
     if(
       expr.kind != syntax::SyntaxKind::IntegerLiteralExpression &&
       !parameterized_assertion(expr))
-      ctx.gap(at, "nonliteral repetition count");
+    {
+      if(expr.kind == syntax::SyntaxKind::IntegerVectorExpression)
+        ctx.gap(at, "nonliteral repetition count");
+      return from_integer(n, integer_typet{});
+    }
     return delay_bound(expr, n);
   };
   if(rep.kind != SequenceRepetition::Consecutive)
@@ -1386,7 +1390,9 @@ exprt sva_lowerert::property_condition(
     {
       return monitor &&
              (s.kind == SymbolKind::Variable || s.kind == SymbolKind::Net) &&
-             s.getParentScope()->asSymbol().kind == SymbolKind::InstanceBody &&
+             (s.getParentScope()->asSymbol().kind == SymbolKind::InstanceBody ||
+              (bound_input && s.getParentScope()->asSymbol().kind ==
+                                SymbolKind::GenerateBlock)) &&
              ctx.identifiers.contains(&s);
     };
     bool checking_wire = false;
@@ -1419,10 +1425,11 @@ exprt sva_lowerert::property_condition(
           !e.type->isFourState() || ctx.design.top_inputs.count(&e.symbol) ||
           (monitor && e.symbol.kind == SymbolKind::EnumValue &&
            folded_int(e)) ||
+          (bound_input && e.symbol.kind == SymbolKind::Parameter &&
+           folded_int(e)) ||
           (signal(e.symbol) &&
-           (ctx.symbols.lookup_ref(ctx.identifiers.at(&e.symbol)).is_output ||
-            (child_monitor &&
-             ctx.symbols.lookup_ref(ctx.identifiers.at(&e.symbol)).is_input))))
+           (bound_input ||
+            ctx.symbols.lookup_ref(ctx.identifiers.at(&e.symbol)).is_output)))
           return;
         if(
           (ctx.design.clocks || (monitor && bound_input)) && !checking_wire &&
@@ -1547,12 +1554,20 @@ exprt sva_lowerert::property_condition(
             s.value().type->isPredefinedInteger() ||
             (monitor && s.value().type->getCanonicalType().kind ==
                           SymbolKind::FixedSizeUnpackedArrayType);
-          if(!vec || !idx)
+          if(!vec)
             ok = false;
           else
           {
             const auto range = s.value().type->getFixedRange();
-            ok &= *idx >= range.lower() && *idx <= range.upper();
+            const auto &index = *s.selector().type;
+            // A dynamic select is safe when every possible binary index
+            // lies in the declared range, so no out-of-bounds X is read.
+            if(idx)
+              ok &= *idx >= range.lower() && *idx <= range.upper();
+            else
+              ok &= bound_input && !index.isSigned() &&
+                    index.getBitWidth() < 32 && range.lower() <= 0 &&
+                    (int64_t{1} << index.getBitWidth()) - 1 <= range.upper();
           }
         }
         s.value().visit(v);
