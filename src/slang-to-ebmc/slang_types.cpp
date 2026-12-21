@@ -4,6 +4,7 @@
 #include <slang/ast/types/NetType.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxPrinter.h>
+#include <verilog/aval_bval_encoding.h>
 #include <verilog/verilog_bits.h>
 
 #include "slang_expr.h"
@@ -27,6 +28,13 @@ size_t type_lowerert::tag_bits(const Type &type)
     return packed->tagBits;
   return std::max<size_t>(
     1, std::bit_width(c.as<UnpackedUnionType>().fields.size() - 1));
+}
+
+static typet integral_bits(const Type &c, bool four_state)
+{
+  auto bits = c.isSigned() ? typet{signedbv_typet{c.getBitWidth()}}
+                           : typet{unsignedbv_typet{c.getBitWidth()}};
+  return four_state && c.isFourState() ? make_four_valued(bits) : bits;
 }
 
 typet type_lowerert::type(
@@ -70,8 +78,8 @@ typet type_lowerert::type(
     alias = &aliased.getType();
   }
   const auto &c = t.getCanonicalType();
-  if(ctx.semantics.four_state && (c.isStruct() || c.isUnion() || c.isEnum()))
-    ctx.gap(at, "aggregate or enum with --four-state");
+  if(ctx.semantics.four_state && (c.isTaggedUnion() || c.isUnpackedUnion()))
+    ctx.gap(at, "tagged or unpacked union with --four-state");
   if(c.isString() && decl && decl->kind == SymbolKind::Parameter)
     return typet{ID_verilog_string};
   if(const auto *enumeration = c.as_if<EnumType>())
@@ -80,12 +88,16 @@ typet type_lowerert::type(
     if(found == ctx.identifiers.end())
       ctx.gap(at, "unregistered enum type");
     const auto &base = enumeration->baseType.getCanonicalType();
-    if(base.as_if<ScalarType>() && !ctx.semantics.multi_clock)
+    if(
+      base.as_if<ScalarType>() && !ctx.semantics.multi_clock &&
+      !ctx.semantics.four_state)
       ctx.recovery.widen(at, "scalar enum base");
     auto result = type(base, at, nullptr, false);
     if(const auto *vector = base.as_if<PackedArrayType>())
     {
-      if(result.id() != ID_signedbv && result.id() != ID_unsignedbv)
+      if(
+        result.id() != ID_signedbv && result.id() != ID_unsignedbv &&
+        !is_four_valued(result))
         ctx.gap(at, "multidimensional enum base");
       auto &v = to_verilog_vector_type(result);
       v.increasing(!vector->range.isDescending());
@@ -143,6 +155,10 @@ typet type_lowerert::type(
         std::swap(fields.front(), fields.back());
       }
     }
+    // A packed record is a single integral value. A four-state member
+    // makes the entire word four-state (1800-2017 7.2.1).
+    if(ctx.semantics.four_state && c.isIntegral())
+      return integral_bits(c, true);
     struct_union_typet result{
       c.isStruct() ? ID_struct : ID_union, std::move(fields)};
     if(c.isIntegral())
@@ -152,26 +168,20 @@ typet type_lowerert::type(
       ctx.recovery.widen(at, "signed packed aggregate");
       result.set(ID_signed, true);
     }
-    return storage ? make_two_valued(std::move(result)) : typet{result};
+    return storage && !ctx.semantics.four_state
+             ? make_two_valued(std::move(result))
+             : typet{result};
   }
   const auto *packed = c.as_if<PackedArrayType>();
   const auto *unpacked = c.as_if<FixedSizeUnpackedArrayType>();
-  if(ctx.semantics.four_state && packed && packed->elementType.isPackedArray())
-  {
-    // Slang retains the declared dimensions for each select. The storage
-    // itself is one homogeneous word in packing order.
-    if(!packed->elementType.getCanonicalType().isIntegral())
-      ctx.gap(at, "nonintegral packed array with --four-state");
-    auto word = c.isSigned() ? typet{signedbv_typet{c.getBitWidth()}}
-                             : typet{unsignedbv_typet{c.getBitWidth()}};
-    return c.isFourState() ? make_four_valued(word) : word;
-  }
   if(
     unpacked ||
     (packed &&
      (packed->elementType.isPackedArray() || packed->elementType.isStruct() ||
       packed->elementType.isEnum() || packed->elementType.isUnion())))
   {
+    if(!unpacked && ctx.semantics.four_state)
+      return integral_bits(c, true);
     const auto &element =
       unpacked ? unpacked->elementType : packed->elementType;
     const auto range = c.getFixedRange();
@@ -189,11 +199,7 @@ typet type_lowerert::type(
     ctx.gap(at, "type " + t.toString());
 
   const auto width = c.getBitWidth();
-  auto bits = c.isSigned() ? typet{signedbv_typet{width}}
-                           : typet{unsignedbv_typet{width}};
-  if(ctx.semantics.four_state && c.isFourState())
-    bits = c.isSigned() ? typet{verilog_signedbv_typet{width}}
-                        : typet{verilog_unsignedbv_typet{width}};
+  auto bits = integral_bits(c, ctx.semantics.four_state);
   const auto *written = target;
   using K = syntax::SyntaxKind;
   const auto keyword = written ? written->kind : K::Unknown;
@@ -479,7 +485,9 @@ std::optional<typet> type_lowerert::declaration_type(
       {
         if(it == ctx.design.enumerators.end())
           ctx.gap(member->sourceRange().start(), "unresolved enum range");
-        ctx.recovery.widen(member->sourceRange().start(), "ranged enumerator");
+        if(!ctx.semantics.four_state)
+          ctx.recovery.widen(
+            member->sourceRange().start(), "ranged enumerator");
         for(const auto *label : it->second)
           add_name(label->name);
       }
@@ -497,11 +505,13 @@ std::optional<typet> type_lowerert::declaration_type(
           // An enumerator not declared for this scope keeps the plain gap.
           if(it == ctx.design.enumerators.end())
             ctx.gap(member->sourceRange().start(), "enum initializer");
-          if(!ctx.semantics.multi_clock)
+          if(!ctx.semantics.multi_clock && !ctx.semantics.four_state)
             ctx.recovery.widen(
               member->sourceRange().start(), "enum initializer");
           const auto &evaluated = it->second.front()->getValue();
-          if(!evaluated.isInteger() || evaluated.integer().hasUnknown())
+          if(
+            !evaluated.isInteger() ||
+            (!ctx.semantics.four_state && evaluated.integer().hasUnknown()))
             ctx.gap(member->sourceRange().start(), "four-state enum value");
           exprt number{ID_constant};
           if(init.kind == syntax::SyntaxKind::IntegerVectorExpression)
@@ -579,7 +589,7 @@ std::optional<typet> type_lowerert::declaration_type(
         result = typet{ID_verilog_packed_array, std::move(result)};
         result.add(ID_range) = std::move(values);
       }
-      if(!ctx.semantics.multi_clock)
+      if(!ctx.semantics.multi_clock && !ctx.semantics.four_state)
         ctx.recovery.widen(
           written->sourceRange().start(), "packed array of typedef");
     }
@@ -621,7 +631,8 @@ std::optional<typet> type_lowerert::declaration_type(
         if(!name->dimensions.empty())
         {
           // The resolved field type already includes its unpacked ranges.
-          ctx.recovery.widen(name->sourceRange().start(), "field dimensions");
+          if(!ctx.semantics.four_state)
+            ctx.recovery.widen(name->sourceRange().start(), "field dimensions");
           return {};
         }
         verilog_declaratort d;
@@ -712,7 +723,8 @@ type_lowerert::evaluated_enum_base(const syntax::EnumTypeSyntax &spec) const
   const auto *vector = canonical.as_if<PackedArrayType>();
   if(!vector || !vector->elementType.getCanonicalType().as_if<ScalarType>())
     return {};
-  ctx.recovery.widen(spec.sourceRange().start(), "enum declaration");
+  if(!ctx.semantics.four_state)
+    ctx.recovery.widen(spec.sourceRange().start(), "enum declaration");
   typet raw{
     integer->kind == K::RegType   ? ID_reg
     : integer->kind == K::BitType ? ID_verilog_bit

@@ -1122,7 +1122,17 @@ verilog_rtl_buildert::constant_index(const exprt &expr, statet &state)
   // In persistent mode Slang marks checked static coordinates as
   // integers. Keep runtime selectors intact for one evaluation below.
   if(semantics.four_state && expr.type().id() != ID_integer)
+  {
+    // A binary loop counter can become constant after unrolling. A
+    // run-time or X/Z index must still go through the guarded store.
+    if(
+      expr.id() == ID_symbol &&
+      automatic_variables.count(expr.get(ID_identifier)) &&
+      (expr.type().id() == ID_signedbv || expr.type().id() == ID_unsignedbv))
+      return numeric_cast<mp_integer>(simplify_expr(
+        verilog_four_state_lowering(substitute(expr, state)), ns));
     return {};
+  }
   return constant_index(substitute(expr, state));
 }
 
@@ -1197,14 +1207,14 @@ Function: verilog_rtl_buildert::decompose_lhs
 std::optional<verilog_rtl_buildert::lhst>
 verilog_rtl_buildert::decompose_lhs(const exprt &lhs, statet &state)
 {
-  // Keep array writes as one typed store, never flatten an encoded element.
+  // Keep unpacked writes as typed stores, never flatten encoded fields.
   if(semantics.four_state)
   {
     const exprt *base = &lhs;
     while(!base->operands().empty())
     {
       base = &base->operands().front();
-      if(base->type().id() == ID_array)
+      if(base->type().id() == ID_array || base->type().id() == ID_struct)
         return {};
     }
   }
@@ -2483,7 +2493,8 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
 
     if(
       read_opt.has_value() &&
-      !(semantics.four_state && read_opt->symbol.type().id() == ID_array))
+      !(semantics.four_state && (read_opt->symbol.type().id() == ID_array ||
+                                 read_opt->symbol.type().id() == ID_struct)))
     {
       auto &symbol = read_opt->symbol;
       auto value_it = state.blocking_values.find(symbol.get_identifier());
@@ -5128,7 +5139,9 @@ void verilog_rtl_buildert::commit(
     // Cycle-local values are visible during the process, with no committed state.
     if(is_cycle_local(identifier))
       continue;
-    if(rtl.events && automatic_variables.count(identifier))
+    if(
+      (rtl.events || semantics.four_state) &&
+      automatic_variables.count(identifier))
     {
       // Each invocation initializes these locals. Their substituted
       // values (including captured NBA targets) never cross processes.
@@ -6345,7 +6358,23 @@ void verilog_rtl_buildert::net_assignment(
     return;
   }
 
-  assign_to(lhs, std::move(rhs), state, false, true);
+  // A continuous drive of a whole unpacked element has no old value.
+  // Retain the element as a typed slice until its siblings are collected.
+  if(
+    semantics.four_state && lhs.id() == ID_verilog_bit_select &&
+    lhs.operands().front().id() == ID_symbol &&
+    lhs.operands().front().type().id() == ID_array &&
+    lhs.operands().back().type().id() == ID_integer)
+  {
+    const auto part =
+      decompose(lhs, [this](const exprt &i) { return constant_index(i); });
+    if(!part)
+      throw errort{}.with_location(location) << "nonconstant array driver";
+    state.values[part->symbol.identifier()].emplace(
+      part->slice, std::move(rhs));
+  }
+  else
+    assign_to(lhs, std::move(rhs), state, false, true);
   for(auto &entry : state.values)
   {
     const auto &symbol = ns.lookup(entry.first);
@@ -6860,6 +6889,8 @@ void verilog_rtl_buildert::finish_net_drivers()
       if(
         !connected.count(id) && drivers.size() == 1 &&
         drivers.front().drive.slice == whole_slice(net.symbol_expr()) &&
+        (net.type.id() != ID_array ||
+         drivers.front().drive.value.type() == net.type) &&
         !is_tristate_switch(drivers.front().drive.value.id()) &&
         !implicit_drive(kind))
       {
@@ -6870,11 +6901,62 @@ void verilog_rtl_buildert::finish_net_drivers()
             kindt::WIRE, std::move(driver.drive.value), driver.location});
         continue;
       }
+      if(
+        !connected.count(id) && !implicit_drive(kind) &&
+        ::is_four_valued(net.type))
+        substitute_net_slices(id, drivers);
+      // Generated assignments and child outputs can each own a disjoint
+      // slice of a variable. Assemble only complete, single-driver words.
+      if(
+        ((kind.empty() && ::is_four_valued(net.type)) ||
+         ((kind.empty() || kind == ID_wire) && net.type.id() == ID_array)) &&
+        !connected.count(id) && !drivers.empty() &&
+        std::none_of(
+          drivers.begin(),
+          drivers.end(),
+          [](const auto &d) { return is_tristate_switch(d.drive.value.id()); }))
+      {
+        std::sort(
+          drivers.begin(),
+          drivers.end(),
+          [](const auto &a, const auto &b)
+          { return a.drive.slice < b.drive.slice; });
+        const auto whole = whole_slice(net.symbol_expr());
+        exprt::operandst values;
+        mp_integer next = 0;
+        for(const auto &driver : drivers)
+        {
+          const auto &slice = driver.drive.slice;
+          const auto &value = driver.drive.value;
+          if(
+            slice.lower != next ||
+            slice.width() != verilog_bits(value.type()) ||
+            (net.type.id() == ID_array &&
+             value.type() != to_array_type(net.type).element_type()))
+            break;
+          values.push_back(value);
+          next = slice.higher + 1;
+        }
+        if(values.size() == drivers.size() && next == whole.width())
+        {
+          exprt value;
+          if(net.type.id() == ID_array)
+            value = array_exprt{std::move(values), to_array_type(net.type)};
+          else
+          {
+            std::reverse(values.begin(), values.end());
+            value = concatenation_exprt{std::move(values), net.type};
+          }
+          rtl.identifier_map[id].emplace(
+            whole,
+            verilog_rtl_definitiont{
+              kindt::WIRE, std::move(value), net.location});
+          continue;
+        }
+      }
       if(kind.empty() || !::is_four_valued(net.type) || kind == ID_uwire)
         throw errort{}.with_location(net.location)
           << "unsupported resolution of " << id << " with --four-state";
-      if(!connected.count(id) && !implicit_drive(kind))
-        substitute_net_slices(id, drivers);
       auto &raw = rtl.resolved_nets[id];
       for(auto &d : drivers)
         raw.push_back(std::move(d.drive));

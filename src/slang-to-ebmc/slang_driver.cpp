@@ -262,6 +262,9 @@ static std::optional<verilog_elaborationt> elaborate(
     args.emplace_back("--allow-enum-literal-width-mismatch");
     args.emplace_back("--allow-use-before-declare");
   }
+  // Unpacked element accesses keep their bounds check in four-state RTL.
+  if(four_state)
+    args.emplace_back("-Wno-error=index-oob");
   // Slot zero establishes the initialized image before any FF edge.
   if(!strict || multi_clock)
     args.emplace_back("--allow-initial-always-ff-drivers");

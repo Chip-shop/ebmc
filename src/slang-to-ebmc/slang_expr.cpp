@@ -1586,6 +1586,25 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   {
     auto value = expression(access->value(), as_lvalue);
     if(
+      ctx.semantics.four_state && access->value().type->isIntegral() &&
+      access->member.kind == SymbolKind::Field)
+    {
+      const auto &field = access->member.as<FieldSymbol>();
+      const auto low = field.bitOffset;
+      const auto width = field.getType().getBitWidth();
+      auto type = types.type(field.getType(), at, &field, false);
+      // A two-state field of a mixed word consumes X/Z on a field read.
+      const auto storage =
+        is_four_valued(value) ? make_four_valued(type) : type;
+      auto slice = node(
+        ID_verilog_non_indexed_part_select,
+        storage,
+        {std::move(value),
+         from_integer(low + width - 1, integer_typet{}),
+         from_integer(low, integer_typet{})});
+      return as_lvalue ? slice : typecast_exprt::conditional_cast(slice, type);
+    }
+    if(
       (value.type().id() != ID_struct && value.type().id() != ID_union) ||
       access->member.kind != SymbolKind::Field)
       ctx.gap(at, "non-field member");
@@ -1665,13 +1684,16 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       return typecast_exprt::conditional_cast(parts.front(), t);
     return concatenation_exprt{std::move(parts), t};
   }
-  // Slang supplies the exact vector width for constant bit patterns
-  // and explicit casts of unbased fills, including inside replications.
+  // Slang supplies the exact vector width for constant patterns and
+  // fill casts. Fold parameter replications here too, so reset images
+  // such as {Stages{ResetValue}} retain both planes as a literal.
   const auto *p = pattern(e);
   const auto *cast = e.as_if<ConversionExpression>();
   if(
-    !as_lvalue && (t.id() == ID_unsignedbv || t.id() == ID_signedbv) &&
-    ((p && !has_effect(e, false)) ||
+    !as_lvalue &&
+    (t.id() == ID_unsignedbv || t.id() == ID_signedbv || is_four_valued(t)) &&
+    (((p || (ctx.semantics.four_state && e.as_if<ReplicationExpression>())) &&
+      !has_effect(e, false)) ||
      (cast && cast->conversionKind == ConversionKind::Explicit &&
       cast->operand().unwrapImplicitConversions().kind ==
         ExpressionKind::UnbasedUnsizedIntegerLiteral)))
@@ -1679,24 +1701,44 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     EvalContext eval(current.names.scope->asSymbol());
     const auto value = e.eval(eval);
     if(
-      value.isInteger() && !value.hasUnknown() &&
+      value.isInteger() && (is_four_valued(t) || !value.hasUnknown()) &&
       eval.getAllDiagnostics().empty())
       return types.literal(value.integer(), t, at);
   }
   if(p)
   {
+    const auto values = p->elements();
+    const auto *rep = e.as_if<ReplicatedAssignmentPatternExpression>();
+    const auto copies = rep ? integer_constant(rep->count()).value_or(0) : 1;
+    if(ctx.semantics.four_state && e.type->isIntegral() && !as_lvalue)
+    {
+      const bool reverse =
+        e.kind == ExpressionKind::StructuredAssignmentPattern &&
+        !e.type->isStruct() && e.type->getFixedRange().isDescending();
+      exprt::operandst parts;
+      size_t width = 0;
+      for(int64_t copy = 0; copy < copies; ++copy)
+        for(const auto *item : values)
+        {
+          auto part = expression(*item);
+          width += numeric_cast_v<size_t>(verilog_bits(part));
+          parts.push_back(std::move(part));
+        }
+      if(width != e.type->getBitWidth())
+        ctx.gap(at, "incomplete packed assignment pattern");
+      if(reverse)
+        std::reverse(parts.begin(), parts.end());
+      return node(ID_concatenation, t, std::move(parts));
+    }
     const bool record = t.id() == ID_struct;
     if(as_lvalue || (!record && t.id() != ID_array))
       ctx.gap(at, "assignment pattern type or target");
-    const auto values = p->elements();
     const auto count =
       record ? to_struct_type(t).components().size()
              : numeric_cast_v<size_t>(to_verilog_array_type(t).size_int());
-    const auto *rep = e.as_if<ReplicatedAssignmentPatternExpression>();
-    const auto copies = rep ? integer_constant(rep->count()).value_or(0) : 1;
     if(values.empty() || copies * values.size() != count)
       ctx.gap(at, "incomplete assignment pattern");
-    if(rep || !record)
+    if((rep || !record) && !ctx.semantics.four_state)
       ctx.recovery.widen(at, "expression " + std::string(toString(e.kind)));
     // Slang expands keyed arrays in ascending index order. EBMC stores
     // unpacked elements from the declared left bound, as for positional lists.
@@ -2212,7 +2254,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       test = boolean(std::move(test));
     if(is_four_valued(test) || is_four_valued(yes) || is_four_valued(no))
     {
-      if(enum_result || aggregate(t))
+      if((enum_result && !ctx.semantics.four_state) || aggregate(t))
         ctx.gap(at, "four-state conditional result");
       t = make_four_valued(t);
       const auto arm = [&](const Expression &source, const exprt &value)
@@ -2220,8 +2262,12 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
         const auto *scalar = extended_scalar(source, value);
         return typecast_exprt::conditional_cast(scalar ? *scalar : value, t);
       };
-      return node(
+      auto result = node(
         ID_if, t, {std::move(test), arm(c->left(), yes), arm(c->right(), no)});
+      if(enum_result)
+        return typecast_exprt::conditional_cast(
+          result, types.type(*e.type, at));
+      return result;
     }
     // Slang matches a scalar arm with a one-bit vector arm and keeps the type
     // of the first: give each arm the result type.
@@ -2329,7 +2375,15 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       ctx.recovery.widen(at, "packed record select");
       src = integral_operand(src);
     }
-    const auto index = integer_constant(s->selector());
+    auto index = integer_constant(s->selector(), ctx.semantics.four_state);
+    // Use the guarded select for an invalid packed index, too. Keep the
+    // original width and sign until the bounds check.
+    if(ctx.semantics.four_state && index && src.type().id() != ID_array)
+    {
+      const auto range = s->value().type->getFixedRange();
+      if(*index < range.lower() || *index > range.upper())
+        index.reset();
+    }
     auto selector = ctx.semantics.four_state && index
                       ? exprt{from_integer(*index, integer_typet{})}
                       : expression(s->selector());
@@ -2338,7 +2392,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     if(
       ctx.semantics.four_state && src.type().id() != ID_array &&
       s->value().type->getArrayElementType() &&
-      s->value().type->getArrayElementType()->isPackedArray())
+      !s->value().type->getArrayElementType()->isScalar())
     {
       const auto range = s->value().type->getFixedRange();
       const auto width = e.type->getBitWidth();
@@ -2363,7 +2417,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     if(src.type().id() == ID_array)
     {
       const auto &array = to_verilog_array_type(src.type());
-      if((ctx.semantics.four_state || array.is_packed()) && index)
+      if(array.is_packed() && index)
         check_index(s->value(), *index, at);
       auto element = array.element_type();
       auto selected = node(
@@ -2548,7 +2602,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     }
     if(
       ctx.semantics.four_state && s->value().type->getArrayElementType() &&
-      s->value().type->getArrayElementType()->isPackedArray())
+      !s->value().type->getArrayElementType()->isScalar())
     {
       const auto range = s->value().type->getFixedRange();
       const auto stride = s->value().type->getArrayElementType()->getBitWidth();
@@ -2648,7 +2702,10 @@ exprt expr_lowerert::assignment_value(
   }
   if(
     target.get(ID_C_verilog_type) == ID_verilog_enum &&
-    !same_layout(rhs.type(), target))
+    !same_layout(rhs.type(), target) &&
+    // A bit-based enum field in a mixed packed word has four-state storage.
+    !(ctx.semantics.four_state &&
+      same_layout(make_four_valued(rhs.type()), target)))
     ctx.gap(
       source.sourceRange.start(), "assignment between distinct enum types");
   if(aggregate(target) || aggregate(rhs.type()))
