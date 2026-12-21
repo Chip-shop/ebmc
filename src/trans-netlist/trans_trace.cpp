@@ -151,7 +151,14 @@ std::string
 trans_tracet::statet::assignmentt::value_string(const namespacet &ns) const
 {
   if(lhs.type().find("#verilog_source_type").is_not_nil())
-    return source_digits(source_type(lhs.type()), rhs);
+  {
+    const auto &type = source_type(lhs.type());
+    auto digits = source_digits(type, rhs);
+    if(type.get(ID_C_verilog_type) == ID_verilog_enum && digits != "?")
+      return from_expr(
+        ns, lhs.get(ID_identifier), constant_exprt{digits, type});
+    return digits;
+  }
   return rhs.is_nil() ? "?" : from_expr(ns, lhs.get(ID_identifier), rhs);
 }
 
@@ -717,7 +724,7 @@ void show_trans_state_vcd(
 
     if(symbol.type.find("#verilog_source_type").is_not_nil())
     {
-      const auto digits = a.value_string(ns);
+      const auto digits = source_digits(source_type(symbol.type), a.rhs);
       if(digits == "?")
         continue;
       if(digits.size() == 1)

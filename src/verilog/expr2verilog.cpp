@@ -19,6 +19,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/std_expr.h>
 #include <util/symbol.h>
 
+#include "aval_bval_encoding.h"
 #include "sva_expr.h"
 #include "verilog_expr.h"
 #include "verilog_typecheck_base.h"
@@ -1084,6 +1085,17 @@ expr2verilogt::resultt expr2verilogt::convert_extractbit(
   return {precedence, dest};
 }
 
+static std::optional<mp_integer> constant_integer(const exprt &expr)
+{
+  if(!expr.is_constant() || !is_four_valued(expr))
+    return numeric_cast<mp_integer>(expr);
+
+  const auto &bits = id2string(to_constant_expr(expr).get_value());
+  if(bits.find_first_not_of("01") != std::string::npos)
+    return {};
+  return binary2integer(bits, expr.type().id() == ID_verilog_signedbv);
+}
+
 /*******************************************************************\
 
 Function: expr2verilogt::convert_extractbits
@@ -1113,11 +1125,8 @@ expr2verilogt::resultt expr2verilogt::convert_extractbits(
 
   dest+='[';
 
-  if(src.index().is_constant())
-  {
-    auto index_int = numeric_cast_v<mp_integer>(to_constant_expr(src.index()));
-    dest += integer2string(index_int + width - 1);
-  }
+  if(auto index_int = constant_integer(src.index()))
+    dest += integer2string(*index_int + width - 1);
   else
   {
     dest += convert_rec(src.index()).s;
@@ -1309,8 +1318,7 @@ expr2verilogt::convert_constant(const constant_exprt &src)
 
   if(type.get(ID_C_verilog_type) == ID_verilog_enum)
   {
-    // Get the numerical value.
-    auto int_value = numeric_cast_v<mp_integer>(src);
+    const auto int_value = constant_integer(src);
 
     // Look up the enum type symbol.
     auto enum_type_identifier = type.get(ID_C_identifier);
@@ -1325,15 +1333,19 @@ expr2verilogt::convert_constant(const constant_exprt &src)
       DATA_INVARIANT(
         enum_symbol.value.id() == ID_constant,
         "enum name value must be constant");
-      auto enum_int_value =
-        numeric_cast_v<mp_integer>(to_constant_expr(enum_symbol.value));
-      if(enum_int_value == int_value)
+      const auto &value = to_constant_expr(enum_symbol.value);
+      // An X or Z must match the exact four-state pattern.
+      if(
+        int_value
+          ? constant_integer(value) == int_value
+          : is_four_valued(value) && value.get_value() == src.get_value())
         return {precedence, id2string(enum_symbol.display_name())};
     }
 
-    return {precedence, integer2string(int_value)};
+    if(int_value && !is_four_valued(type))
+      return {precedence, integer2string(*int_value)};
   }
-  else if(type.id() == ID_bool)
+  if(type.id() == ID_bool)
   {
     if(src.is_true())
       dest+='1';
