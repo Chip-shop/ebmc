@@ -455,33 +455,28 @@ void loweringt::declare_reset(
   const auto reset = timed ? async_reset(*timed) : std::nullopt;
   if(!reset || (design.clocks && design.clocks->data_use(reset->edge->expr)))
     return; // The clock-gate contract handles its own reset targets.
-  auto origin = design.input_origins.find(reset->reset);
-  if(
-    origin == design.input_origins.end() ||
-    !design.top_inputs.count(origin->second))
-    ctx.gap(p.location, "non-single-clock posedge");
-  auto &domain = design.process_clocks.at(current.names.module);
-  if(domain.reset_origin && domain.reset_origin != origin->second)
-    ctx.gap(p.location, "multiple async reset signals");
-  domain.reset_origin = origin->second;
-
   const auto reject = [&]
   { ctx.gap(p.location, "async-reset always_ff body not canonical"); };
-  const Statement *body = &timed->stmt;
-  while(const auto *block = body->as_if<BlockStatement>())
-  {
-    if(block->blockKind != StatementBlockKind::Sequential)
-      reject();
-    body = &block->body;
-    if(const auto *list = body->as_if<StatementList>())
-    {
-      if(list->list.size() != 1)
-        reject();
-      body = list->list.front();
-    }
-  }
-  if(body != reset->test || !reset->test->ifFalse)
+  if(!reset->canonical)
     reject();
+  std::set<const Symbol *> origins;
+  if(auto clk = design.input_origins.find(reset->clock);
+     clk != design.input_origins.end())
+    origins.insert(clk->second);
+  for(const auto *signal : reset->resets)
+  {
+    auto origin = design.input_origins.find(signal);
+    if(
+      origin == design.input_origins.end() ||
+      !design.top_inputs.count(origin->second) ||
+      !origins.insert(origin->second).second)
+      ctx.gap(p.location, "non-single-clock posedge");
+  }
+
+  // Every asynchronous arm must assign the same set of whole variables
+  // once. Collect all arms before changing ownership of any symbol.
+  std::map<const ValueSymbol *, lowering_contextt::reset_targett> targets;
+  std::size_t arm = 0;
   auto collect = [&](auto &&self, const Statement &stmt) -> void
   {
     if(const auto *block = stmt.as_if<BlockStatement>())
@@ -515,20 +510,32 @@ void loweringt::declare_reset(
       !constant.isInteger() || constant.integer().hasUnknown() ||
       !eval.getAllDiagnostics().empty())
       reject();
-    auto &q = ctx.symbols.get_writeable_ref(ctx.identifiers.at(&lhs->symbol));
+    auto &branches = targets[&lhs->symbol].branches;
+    if(branches.size() != arm)
+      reject();
+    branches.emplace_back(reset->tests[arm]->conditions[0].expr, &a->right());
+  };
+  for(const auto *test : reset->tests)
+  {
+    collect(collect, test->ifTrue);
+    ++arm;
+  }
+  for(auto &[symbol, target] : targets)
+  {
+    if(target.branches.size() != arm)
+      reject();
+    auto &q = ctx.symbols.get_writeable_ref(ctx.identifiers.at(symbol));
     if(!q.is_lvalue || design.declaration_attributes.contains(q.name))
       reject();
     q.is_lvalue = false;
     auto reg = current.named_symbol(
       ctx, "$async_reg$" + id2string(q.base_name), q.type, p.location);
     reg.is_lvalue = true;
-    ctx.reset_targets.emplace(
-      &lhs->symbol,
-      lowering_contextt::reset_targett{
-        &p, reset->test->conditions[0].expr, &a->right(), reg.name});
+    target.owner = &p;
+    target.backing = reg.name;
+    ctx.reset_targets.emplace(symbol, std::move(target));
     ctx.add(std::move(reg));
-  };
-  collect(collect, reset->test->ifTrue);
+  }
 }
 
 void loweringt::declare_latch(const ProceduralBlockSymbol &p)
@@ -609,12 +616,14 @@ void loweringt::declaration_item(const ValueSymbol &s)
     initializer = nullptr;
     verilog_module_itemt item{ID_continuous_assign};
     item.add_source_location() = symbol.location;
-    item.operands().push_back(equal_exprt{
-      symbol.symbol_expr(),
-      if_exprt{
-        boolean(exprs.expression(*target.condition)),
-        exprs.assignment_value(*target.value, symbol.type),
-        reg.symbol_expr()}});
+    exprt visible = reg.symbol_expr();
+    for(auto it = target.branches.rbegin(); it != target.branches.rend(); ++it)
+      visible = if_exprt{
+        boolean(exprs.expression(*it->first)),
+        exprs.assignment_value(*it->second, symbol.type),
+        std::move(visible)};
+    item.operands().push_back(
+      equal_exprt{symbol.symbol_expr(), std::move(visible)});
     current.items.module_items().push_back(std::move(item));
   }
   const auto *net = s.as_if<NetSymbol>();

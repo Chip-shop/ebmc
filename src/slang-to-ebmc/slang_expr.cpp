@@ -1284,6 +1284,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
           !writer || procedure.subroutine ||
           (writer != it->second.owner &&
            (writer->procedureKind != ProceduralBlockKind::Initial ||
+            ctx.design.timed_initials.contains(writer) ||
             writer->getParentScope()->getContainingInstance() !=
               ref->symbol.getParentScope())))
           ctx.gap(at, "outside write to async-reset variable");

@@ -69,9 +69,11 @@ struct temporal_hazardt
 
 struct async_resett
 {
-  const Symbol *clock, *reset;
+  const Symbol *clock;
   const SignalEventControl *edge;
-  const ConditionalStatement *test;
+  std::vector<const Symbol *> resets;
+  std::vector<const ConditionalStatement *> tests;
+  bool canonical = true;
 };
 
 struct clock_auditt
@@ -185,7 +187,7 @@ struct lowering_contextt
   struct reset_targett
   {
     const ProceduralBlockSymbol *owner;
-    const Expression *condition, *value;
+    std::vector<std::pair<const Expression *, const Expression *>> branches;
     irep_idt backing;
   };
   std::map<const Symbol *, reset_targett> reset_targets{};

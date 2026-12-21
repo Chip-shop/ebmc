@@ -1603,32 +1603,33 @@ const Symbol *edge_signal(const TimingControl &timing)
   return signal && signal->kind != SymbolKind::Parameter ? signal : nullptr;
 }
 
-// The signal a reset test reads: `r` (active high), or `!r`, `~r`, `r == 0`
-// (active low).
+// Match a one-bit edge test without stripping explicit casts or accepting
+// unknown comparison bits. Each inversion reverses the required polarity.
 const Symbol *reset_test(const Expression &e, bool active_high)
 {
-  if(active_high)
-    return e.kind == ExpressionKind::NamedValue ? e.getSymbolReference()
-                                                : nullptr;
   if(const auto *u = e.as_if<UnaryExpression>();
      u && (u->op == UnaryOperator::LogicalNot ||
            u->op == UnaryOperator::BitwiseNot))
-    return reset_test(u->operand(), true);
+    return reset_test(u->operand(), !active_high);
   if(const auto *b = e.as_if<BinaryExpression>();
      b && b->op == BinaryOperator::Equality)
   {
-    // `r == 0` or `r == 1'b0`: a known zero literal, both sides compared
-    // after implicit widening only (an explicit cast is not a reset test).
-    const auto *zero =
+    const auto *literal =
       b->right().unwrapImplicitConversions().as_if<IntegerLiteral>();
-    if(!zero)
+    if(!literal)
       return nullptr;
-    const SVInt value = zero->getValue();
-    if(value.hasUnknown() || value.getActiveBits() != 0)
+    const SVInt value = literal->getValue();
+    const auto &signal = b->left().unwrapImplicitConversions();
+    if(
+      value.hasUnknown() || value.getActiveBits() > 1 ||
+      (b->left().type->isSigned() && b->left().type->getBitWidth() > 1 &&
+       signal.type->isSigned() && value.getActiveBits()))
       return nullptr;
-    return reset_test(b->left().unwrapImplicitConversions(), true);
+    return reset_test(signal, active_high == (value.getActiveBits() == 1));
   }
-  return nullptr;
+  return active_high && e.kind == ExpressionKind::NamedValue
+           ? e.getSymbolReference()
+           : nullptr;
 }
 } // namespace
 
@@ -1647,46 +1648,76 @@ bool direct_input(const Symbol &signal)
   return false;
 }
 
-// An edge-triggered process with an asynchronous reset: exactly two plain
-// edges, the reset being the direct input that the leading if tests with the
-// edge's polarity, the other a posedge clock.
+// Consume each reset edge exactly once in if/else priority order. The
+// remaining edge must be the clock, regardless of sensitivity list order.
 std::optional<async_resett> async_reset(const TimedStatement &timed)
 {
   const auto *list = timed.timing.as_if<EventListControl>();
-  if(!list || list->events.size() != 2)
+  if(!list || list->events.size() < 2)
     return {};
-  const Statement *first = &timed.stmt;
-  while(const auto *block = first->as_if<BlockStatement>())
+  std::map<const Symbol *, const SignalEventControl *> pending;
+  for(const auto *event : list->events)
   {
-    first = &block->body;
-    if(const auto *items = first->as_if<StatementList>())
-    {
-      if(items->list.empty())
-        return {};
-      first = items->list.front();
-    }
-  }
-  const auto *test = first->as_if<ConditionalStatement>();
-  if(!test || test->conditions.size() != 1 || test->conditions[0].pattern)
-    return {};
-  for(std::size_t r = 0; r < 2; ++r)
-  {
-    const auto *reset = list->events[r]->as_if<SignalEventControl>();
-    const auto *clock = list->events[1 - r]->as_if<SignalEventControl>();
-    if(!reset || !clock)
-      return {};
-    const auto *rst = edge_signal(*reset), *clk = edge_signal(*clock);
-    if(!rst || !clk || rst == clk || clock->edge != EdgeKind::PosEdge)
-      continue;
+    const auto *signal = edge_signal(*event);
     if(
-      reset_test(*test->conditions[0].expr, reset->edge == EdgeKind::PosEdge) !=
-      rst)
-      continue;
-    if(direct_input(*rst))
-      return async_resett{clk, rst, clock, test};
-    return {};
+      !signal ||
+      !pending.emplace(signal, &event->as<SignalEventControl>()).second)
+      return {};
   }
-  return {};
+
+  async_resett result{};
+  const auto consume = [&](auto &&self, const Expression &condition) -> bool
+  {
+    if(const auto *b = condition.as_if<BinaryExpression>();
+       b && (b->op == BinaryOperator::LogicalOr ||
+             b->op == BinaryOperator::BinaryOr))
+      return self(self, b->left()) && self(self, b->right());
+    for(bool high : {true, false})
+    {
+      const auto *signal = reset_test(condition, high);
+      auto it = pending.find(signal);
+      if(
+        it != pending.end() && direct_input(*signal) &&
+        (it->second->edge == EdgeKind::PosEdge) == high)
+      {
+        result.resets.push_back(signal);
+        pending.erase(it);
+        return true;
+      }
+    }
+    return false;
+  };
+  const Statement *body = &timed.stmt;
+  while(pending.size() > 1)
+  {
+    if(!body)
+      return {};
+    while(const auto *block = body->as_if<BlockStatement>())
+    {
+      result.canonical &= block->blockKind == StatementBlockKind::Sequential;
+      body = &block->body;
+      if(const auto *items = body->as_if<StatementList>())
+      {
+        if(items->list.empty())
+          return {};
+        result.canonical &= items->list.size() == 1;
+        body = items->list.front();
+      }
+    }
+    const auto *test = body->as_if<ConditionalStatement>();
+    if(
+      !test || test->conditions.size() != 1 || test->conditions[0].pattern ||
+      !consume(consume, *test->conditions[0].expr))
+      return {};
+    result.tests.push_back(test);
+    body = test->ifFalse;
+  }
+  if(pending.empty() || pending.begin()->second->edge != EdgeKind::PosEdge)
+    return {};
+  result.clock = pending.begin()->first;
+  result.edge = pending.begin()->second;
+  result.canonical &= body != nullptr;
+  return result;
 }
 
 const Symbol *process_edge(const TimingControl &timing)
@@ -2142,7 +2173,10 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
     else
     {
       current.process_clock = ctx.design.canonical(process_edge(timed->timing));
-      guard = legacy_event(timed->timing, reset ? reset->reset : nullptr);
+      if(reset && reset->resets.size() != 1)
+        ctx.gap(at, "multiple async resets in legacy always");
+      guard =
+        legacy_event(timed->timing, reset ? reset->resets.front() : nullptr);
     }
     if(ff)
       current.process_clock = current.clock;
