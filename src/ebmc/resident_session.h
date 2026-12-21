@@ -61,6 +61,14 @@ struct resident_open_optionst
   /// Runs once on the elaborated model, before any check. Exceptions
   /// propagate.
   std::function<void(transition_systemt &)> prepare;
+
+  enum class clock_modet
+  {
+    auto_mode,
+    single,
+    multi
+  } slang_clock_mode = clock_modet::auto_mode;
+  bool slang_multi_clock = false; // legacy alias for multi
 };
 
 /// A module item appended before `endmodule` of a module

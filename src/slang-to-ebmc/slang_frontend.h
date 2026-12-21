@@ -8,10 +8,13 @@
 
 #include <set>
 
+// Resolve the legacy switch before choosing a model for this design.
+std::string slang_clock_mode(const cmdlinet &);
+
 // A native retry cannot enforce these explicit lowering policies.
 inline bool slang_requires_lowering(const cmdlinet &cmd)
 {
-  return cmd.isset("four-state") || cmd.isset("slang-multi-clock") ||
+  return cmd.isset("four-state") || slang_clock_mode(cmd) == "multi" ||
          cmd.isset("clock-aliases") || cmd.isset("clock-gate-contract") ||
          cmd.isset("clock-gate-start-reset") ||
          cmd.isset("slang-check-qualifiers") ||

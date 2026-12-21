@@ -463,9 +463,10 @@ transition_systemt verilog_ebmc_languaget::create_transition_system(
   {
     if(
       semantics.multi_clock &&
-      (cmdline.isset("trace") || cmdline.isset("numbered-trace") ||
-       cmdline.isset("waveform") || cmdline.isset("vcd") ||
-       cmdline.isset("json-result") || cmdline.isset("xml-ui")))
+      (elaboration || cmdline.isset("trace") ||
+       cmdline.isset("numbered-trace") || cmdline.isset("waveform") ||
+       cmdline.isset("vcd") || cmdline.isset("json-result") ||
+       cmdline.isset("xml-ui")))
       transition_system.slot_trace.emplace();
     transition_system.trans_expr = verilog_transition_relation(
       transition_system.symbol_table,

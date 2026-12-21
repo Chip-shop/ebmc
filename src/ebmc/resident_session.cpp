@@ -204,6 +204,13 @@ std::vector<std::string> arguments(const resident_open_optionst &options)
   add(result, "--initial-zero", options.initial_zero);
   if(options.verbosity.has_value())
     add(result, "--verbosity", std::to_string(*options.verbosity));
+  using clock_modet = resident_open_optionst::clock_modet;
+  if(options.slang_clock_mode != clock_modet::auto_mode)
+    result.insert(
+      result.end(),
+      {"--slang-clock-mode",
+       options.slang_clock_mode == clock_modet::single ? "single" : "multi"});
+  add(result, "--slang-multi-clock", options.slang_multi_clock);
   result.insert(result.end(), options.files.begin(), options.files.end());
   return result;
 }
@@ -418,6 +425,13 @@ try
       all_verilog = all_verilog && (ext == ".v" || ext == ".sv");
     }
 
+    if(
+      (cmdline.isset("slang-clock-mode") ||
+       cmdline.isset("slang-multi-clock")) &&
+      (!all_verilog || !cmdline.isset("frontend")))
+      return bad_request(
+        "clock mode requires Verilog input and a Slang frontend");
+
     if(config.set(cmdline))
       return bad_request("invalid configuration options");
 
@@ -463,6 +477,15 @@ try
     new_design->transition_system.main_symbol =
       &new_design->transition_system.symbol_table.lookup_ref(
         new_design->transition_system.main_symbol->name);
+    if(
+      new_design->elaboration && new_design->elaboration->semantics.multi_clock)
+    {
+      // The bound and trace options arrive with the later check request.
+      cmdline.set("slang-multi-clock");
+      check_verilog_semantics_options(cmdline, true);
+      if(!options.slang_multi_clock)
+        new_design->arguments.emplace_back("--slang-multi-clock");
+    }
     if(options.prepare)
       call_back(options.prepare, new_design->transition_system);
     if(new_design->elaboration.has_value())
@@ -580,6 +603,8 @@ resident_sessiont::run_check(
     if(request.expression.has_value())
       cmdline.set('p', *request.expression);
 
+    if(cmdline.isset("slang-multi-clock"))
+      check_verilog_semantics_options(cmdline, model != nullptr);
     auto transition_system = copy_model(design->transition_system);
 
     std::optional<verilog_injectiont> injection;

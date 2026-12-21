@@ -5,6 +5,7 @@
 #include <slang/syntax/AllSyntax.h>
 #include <verilog/sva_expr.h>
 
+#include "slang_clock.h"
 #include "slang_sva.h"
 
 #include <functional>
@@ -1007,7 +1008,14 @@ std::map<const Expression *, uint32_t> history_frames(const AssertionExpr &a)
 // allow-list sets `unrecognized` so callers fail closed.
 clock_auditt audit_clock_domains(Compilation &compilation)
 {
-  std::map<const Symbol *, const Symbol *> input_origins;
+  std::map<const Symbol *, const Symbol *> input_origins, aliases;
+  const auto alias = [&](const Symbol *to, const Expression &value)
+  {
+    const auto *source =
+      scalar_clock_signal(&value.unwrapImplicitConversions());
+    if(auto [it, fresh] = aliases.emplace(to, source); !fresh)
+      it->second = nullptr;
+  };
   auto origin_visitor = makeVisitor(
     [&](auto &v, const GenerateBlockSymbol &s)
     {
@@ -1030,11 +1038,27 @@ clock_auditt audit_clock_domains(Compilation &compilation)
               if(
                 const auto *ref = actual->unwrapImplicitConversions()
                                     .as_if<NamedValueExpression>())
+              {
                 if(auto it = input_origins.find(&ref->symbol);
                    it != input_origins.end())
                   input_origins.emplace(input, it->second);
+                else
+                  alias(input, *actual);
+              }
         }
       v.visitDefault(instance);
+    },
+    [&](auto &, const NetSymbol &net)
+    {
+      if(net.getType().getBitWidth() == 1 && net.getInitializer())
+        alias(&net, *net.getInitializer());
+    },
+    [&](auto &, const ContinuousAssignSymbol &assign)
+    {
+      if(const auto *a = assign.getAssignment().as_if<AssignmentExpression>();
+         a && !assign.getDelay() && !a->timingControl)
+        if(const auto *target = scalar_clock_signal(&a->left()))
+          alias(target, a->right());
     });
   for(const auto *top : compilation.getRoot().topInstances)
     top->visit(origin_visitor);
@@ -1049,17 +1073,26 @@ clock_auditt audit_clock_domains(Compilation &compilation)
     }
   };
   const auto record_edge =
-    [&](EdgeKind edge, const Symbol *sig, SourceLocation at, bool require_origin)
+    [&](EdgeKind edge, const Symbol *sig, SourceLocation at)
   {
-    if(!sig)
-    {
-      mark_unrecognized(at);
+    // Two distinct edges suffice for the model choice and its diagnostic.
+    if(result.clocks.size() == 2)
       return;
-    }
-    const auto it = input_origins.find(sig);
-    const Symbol *resolved = it != input_origins.end() ? it->second : sig;
-    if(require_origin && (edge != EdgeKind::PosEdge || it == input_origins.end()))
+    auto it = input_origins.find(sig);
+    if(edge != EdgeKind::PosEdge || it == input_origins.end())
       mark_unrecognized(at);
+    // Follow simple wires for detection only. A wire is still unrecognized
+    // for the stricter four-state cycle model and native retry checks.
+    std::set<const Symbol *> seen;
+    while(it == input_origins.end())
+    {
+      const auto link = aliases.find(sig);
+      if(link == aliases.end() || !link->second || !seen.insert(sig).second)
+        return;
+      sig = link->second;
+      it = input_origins.find(sig);
+    }
+    const auto *resolved = it->second;
     for(const auto &existing : result.clocks)
       if(existing.edge == edge && existing.symbol == resolved)
         return;
@@ -1067,25 +1100,15 @@ clock_auditt audit_clock_domains(Compilation &compilation)
   };
   const auto record_clock_event = [&](const TimingControl &timing)
   {
+    const auto at = timing.sourceRange.start();
     if(const auto *sig = process_edge(timing))
-    {
-      record_edge(EdgeKind::PosEdge, sig, timing.sourceRange.start(), true);
-      return;
-    }
-    mark_unrecognized(timing.sourceRange.start());
-    if(const auto *ev = timing.as_if<SignalEventControl>();
-       ev && ev->edge != EdgeKind::None)
-      record_edge(
-        ev->edge, ev->expr.getSymbolReference(), ev->sourceRange.start(), true);
-    else if(const auto *list = timing.as_if<EventListControl>())
-      for(const auto *item : list->events)
-        if(const auto *sev = item->as_if<SignalEventControl>();
-           sev && sev->edge != EdgeKind::None)
-          record_edge(
-            sev->edge,
-            sev->expr.getSymbolReference(),
-            sev->sourceRange.start(),
-            true);
+      record_edge(EdgeKind::PosEdge, sig, at);
+    else if(const auto *ev = timing.as_if<SignalEventControl>();
+            ev && ev->edge == EdgeKind::NegEdge && !ev->iffCondition &&
+            ev->expr.type->getBitWidth() == 1)
+      record_edge(ev->edge, ev->expr.getSymbolReference(), at);
+    else
+      mark_unrecognized(at);
   };
 
   std::set<const SubroutineSymbol *> visited_subs;
@@ -1097,10 +1120,10 @@ clock_auditt audit_clock_domains(Compilation &compilation)
     },
     [&](auto &v, const TimedStatement &s)
     {
-      if(const auto reset = async_reset(s))
+      if(const auto reset = async_reset(s, true))
       {
         record_edge(
-          EdgeKind::PosEdge, reset->clock, s.timing.sourceRange.start(), true);
+          reset->edge->edge, reset->clock, s.timing.sourceRange.start());
         s.stmt.visit(v);
         return;
       }
@@ -1111,33 +1134,16 @@ clock_auditt audit_clock_domains(Compilation &compilation)
     [&](auto &v, const Delay3Control &t) { v.visitDefault(t); },
     [&](auto &v, const SignalEventControl &ev)
     {
-      if(ev.edge == EdgeKind::None)
-      {
-        v.visitDefault(ev);
-        return;
-      }
-      if(const auto *sig = process_edge(ev))
-        record_edge(EdgeKind::PosEdge, sig, ev.sourceRange.start(), true);
-      else
-      {
-        mark_unrecognized(ev.sourceRange.start());
-        record_edge(
-          ev.edge, ev.expr.getSymbolReference(), ev.sourceRange.start(), true);
-      }
+      if(ev.edge != EdgeKind::None)
+        record_clock_event(ev);
       v.visitDefault(ev);
     },
-    [&](auto &v, const EventListControl &list)
+    [&](auto &, const EventListControl &list)
     {
-      bool all_level = true;
-      for(const auto *item : list.events)
-      {
-        const auto *sev = item->as_if<SignalEventControl>();
-        if(!sev || sev->edge != EdgeKind::None)
-          all_level = false;
-      }
-      if(!all_level)
+      // A matched asynchronous reset was consumed by the TimedStatement
+      // visitor. An unmatched list is not evidence of independent clocks.
+      if(!level_sensitive(list))
         mark_unrecognized(list.sourceRange.start());
-      v.visitDefault(list);
     },
     [&](auto &v, const std::derived_from<TimingControl> auto &t)
     {
@@ -1185,22 +1191,12 @@ clock_auditt audit_clock_domains(Compilation &compilation)
   for(const auto *top : compilation.getRoot().topInstances)
     top->visit(audit_visitor);
 
-  // Prefix opposite edges on the same signal name so labels stay distinct.
-  std::set<std::string> multi_edge_names;
-  for(std::size_t i = 0; i < result.clocks.size(); ++i)
-    for(std::size_t j = i + 1; j < result.clocks.size(); ++j)
-      if(
-        result.clocks[i].label == result.clocks[j].label &&
-        result.clocks[i].edge != result.clocks[j].edge)
-        multi_edge_names.insert(result.clocks[i].label);
-  for(auto &c : result.clocks)
-    if(multi_edge_names.count(c.label))
-    {
-      const char *prefix = c.edge == EdgeKind::PosEdge   ? "posedge "
-                           : c.edge == EdgeKind::NegEdge ? "negedge "
-                                                         : "edge ";
-      c.label = prefix + c.label;
-    }
+  if(
+    result.clocks.size() == 2 &&
+    result.clocks[0].symbol == result.clocks[1].symbol)
+    for(auto &clock : result.clocks)
+      clock.label.insert(
+        0, clock.edge == EdgeKind::PosEdge ? "posedge " : "negedge ");
   return result;
 }
 

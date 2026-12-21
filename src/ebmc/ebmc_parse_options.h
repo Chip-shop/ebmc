@@ -17,7 +17,8 @@ Author: Daniel Kroening, kroening@kroening.com
 #ifdef HAVE_SLANG
 #  define EBMC_FRONTEND_OPTION                                                 \
     "(frontend):(slang-default-clock):(clock-aliases)(slang-check-qualifiers)" \
-    "(slang-multi-clock)(clock-gate-contract):(clock-gate-start-reset)"        \
+    "(slang-clock-mode):(slang-multi-clock)"                                   \
+    "(clock-gate-contract):(clock-gate-start-reset)"                           \
     "(assert-diagnostic-tasks):(ignore-diagnostic-tasks)(four-state)"
 #else
 #  define EBMC_FRONTEND_OPTION "(slang-multi-clock)(four-state)"

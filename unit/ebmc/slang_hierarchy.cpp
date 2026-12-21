@@ -674,7 +674,8 @@ TEST_CASE(
   const char *argv[] = {
     "ebmc", "--top", "main", "--frontend", "slang-strict", path.c_str()};
   cmdlinet cmdline;
-  REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):"));
+  REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):(slang-clock-mode):"));
+  cmdline.set("slang-clock-mode", "single");
   null_message_handlert messages;
   try
   {
@@ -820,7 +821,8 @@ TEST_CASE(
   const char *argv[] = {
     "ebmc", "--top", "main", "--frontend", "slang-strict", path.c_str()};
   cmdlinet cmdline;
-  REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):"));
+  REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):(slang-clock-mode):"));
+  cmdline.set("slang-clock-mode", "single");
   null_message_handlert messages;
   try
   {
@@ -838,7 +840,9 @@ TEST_CASE(
   const char *relaxed[] = {
     "ebmc", "--top", "main", "--frontend", "slang", path.c_str()};
   cmdlinet relaxed_cmdline;
-  REQUIRE_FALSE(relaxed_cmdline.parse(6, relaxed, "(top):(frontend):"));
+  REQUIRE_FALSE(
+    relaxed_cmdline.parse(6, relaxed, "(top):(frontend):(slang-clock-mode):"));
+  relaxed_cmdline.set("slang-clock-mode", "single");
   const auto model = slang_elaborate(relaxed_cmdline, messages);
   REQUIRE(model.has_value());
   std::vector<std::string> outcomes;
@@ -1860,7 +1864,8 @@ TEST_CASE(
     CAPTURE(mode);
     const char *argv[] = {"ebmc", "--frontend", mode, path.c_str()};
     cmdlinet cmdline;
-    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):(slang-clock-mode):"));
+    cmdline.set("slang-clock-mode", "single");
     std::ostringstream output;
     stream_message_handlert messages{output};
     if(cmdline.get_value("frontend") == "slang-strict")
@@ -2448,6 +2453,46 @@ endmodule
     }
 }
 
+TEST_CASE("Resident Slang clock mode belongs to the design", "[ebmc][resident]")
+{
+  register_language(new_verilog_language);
+  format_hooks();
+  null_message_handlert messages;
+  temporary_filet fixture{"clocks", ".sv"};
+  std::ofstream(fixture()) << R"(
+module leaf(input wire clk, output bit q);
+  always_ff @(posedge clk) q <= !q;
+endmodule
+module main(input wire a, b);
+  bit x, y;
+  wire alias_b = b;
+  leaf u(a, x), v(alias_b, y);
+  equal: assert property (@(posedge a) x == y);
+endmodule
+)";
+  resident_open_optionst options;
+  options.files = {fixture()};
+  using mode = resident_open_optionst::clock_modet;
+  const auto open = [&]
+  {
+    return resident_sessiont::open(
+      options, messages, resident_sessiont::frontendt::SLANG_STRICT);
+  };
+  options.slang_clock_mode = mode::single;
+  CHECK(std::holds_alternative<resident_errort>(open()));
+  options.slang_clock_mode = GENERATE(mode::auto_mode, mode::multi);
+  auto session = std::get<std::unique_ptr<resident_sessiont>>(open());
+  resident_check_requestt request;
+  request.bound = 3;
+  request.trace = true;
+  auto result =
+    std::get<resident_check_resultt>(session->check(request, messages));
+  REQUIRE(result.exit_code == 10);
+  REQUIRE(result.properties.size() == 1);
+  REQUIRE(result.properties.front().witness_trace.has_value());
+  CHECK_FALSE(result.properties.front().witness_trace->slots.empty());
+}
+
 TEST_CASE("Resident slang injections use the open design", "[ebmc][resident]")
 {
   register_language(new_verilog_language);
@@ -2762,7 +2807,8 @@ static void require_property_gap(
     CAPTURE(frontend, prop, reason);
     const char *argv[] = {"ebmc", "--frontend", frontend, path.c_str()};
     cmdlinet cmdline;
-    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):(slang-clock-mode):"));
+    cmdline.set("slang-clock-mode", "single");
     std::ostringstream output;
     stream_message_handlert messages{output};
     if(cmdline.get_value("frontend") == "slang")
@@ -3244,7 +3290,9 @@ TEST_CASE(
     const char *argv[] = {
       "ebmc", "--top", "main", "--frontend", "slang-strict", path.c_str()};
     cmdlinet cmdline;
-    REQUIRE_FALSE(cmdline.parse(6, argv, "(top):(frontend):"));
+    REQUIRE_FALSE(
+      cmdline.parse(6, argv, "(top):(frontend):(slang-clock-mode):"));
+    cmdline.set("slang-clock-mode", "single");
     null_message_handlert messages;
     try
     {
@@ -3836,7 +3884,8 @@ TEST_CASE(
     std::ofstream(path) << sv;
     const char *argv[] = {"ebmc", "--frontend", "slang", path.c_str()};
     cmdlinet cmdline;
-    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):(slang-clock-mode):"));
+    cmdline.set("slang-clock-mode", "single");
     std::ostringstream output;
     stream_message_handlert messages{output};
     CAPTURE(sv, expect_retry, expected);

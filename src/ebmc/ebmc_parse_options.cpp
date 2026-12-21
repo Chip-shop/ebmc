@@ -15,6 +15,10 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/prefix.h>
 #include <util/string2int.h>
 
+#ifdef HAVE_SLANG
+#  include <slang-to-ebmc/slang_frontend.h>
+#endif
+
 #include <trans-netlist/compute_ct.h>
 #include <trans-netlist/ldg.h>
 #include <trans-netlist/smv_netlist.h>
@@ -213,6 +217,17 @@ int ebmc_parse_optionst::doit()
   try
   {
     expand_command_files(cmdline);
+#ifdef HAVE_SLANG
+    if(cmdline.isset("slang-clock-mode"))
+    {
+      if(slang_clock_mode(cmdline) == "multi")
+        cmdline.set("slang-multi-clock");
+      const auto frontend = cmdline.get_value("frontend");
+      if(frontend != "slang" && frontend != "slang-strict")
+        throw ebmc_errort{}.with_exit_code(2)
+          << "--slang-clock-mode requires --frontend slang or slang-strict";
+    }
+#endif
     check_verilog_semantics_options(cmdline);
 #ifdef HAVE_SLANG
     if(reject_slang_options(false))
@@ -680,10 +695,11 @@ void ebmc_parse_optionst::help()
     " {y--systemverilog}             \t force SystemVerilog instead of Verilog\n"
 #ifdef HAVE_SLANG
     " {y--frontend} {uebmc|slang|slang-strict}\t select the Verilog/SV frontend (default: ebmc)\n"
-    " {y--slang-multi-clock}\t explicit event slots with Slang, one top, word-level --bound N, SAT/SMT, immediate and deferred checks, deterministic clocked sequences and aborts, traces and inspection only\n"
-    " \t excludes other engines, exports, resident mode, -p, --reset, --cutpoint, --ignore-initial, --initial-zero, --undriven, --slang-default-clock, --clock-aliases and gate contracts\n"
+    " {y--slang-clock-mode} {uauto|single|multi}\t auto (default) uses cycles for a single clock and event slots for multiple clocks or mixed edges. Force cycles with single or slots with multi.\n"
+    " {y--slang-multi-clock}\t alias for --slang-clock-mode multi. Event slots with Slang, one top, word-level --bound N, SAT/SMT, immediate and deferred checks, deterministic clocked sequences and aborts, traces and inspection only\n"
+    " \t excludes other engines, exports, resident injection, -p, --reset, --cutpoint, --ignore-initial, --initial-zero, --undriven, --slang-default-clock, --clock-aliases and gate contracts\n"
     " {y--four-state}\t preserve X/Z in integral storage, operators, selects and sampled history with Slang and one top\n"
-    " \t requires word-level --bound N for SAT/SMT checks. Supports traces and inspection. Same exclusions as --slang-multi-clock. Combine with --slang-multi-clock for explicit four-state edges.\n"
+    " \t requires word-level --bound N for SAT/SMT checks. Supports traces and inspection. Same exclusions as --slang-multi-clock. Automatic clock selection also applies with --four-state.\n"
     " {y--clock-aliases}\t prove scalar clock aliases in the slang frontend\n"
     " {y--clock-gate-contract} {ufile}\t check and model a Coral clock gate contract (implies --clock-aliases)\n"
     " {y--clock-gate-start-reset}\t require initial reset under the gate contract\n"

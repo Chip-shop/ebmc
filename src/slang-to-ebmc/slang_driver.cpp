@@ -182,6 +182,23 @@ default_clock_applies(Compilation &compilation, const std::string &name)
   return witnesses > 0;
 }
 
+std::string slang_clock_mode(const cmdlinet &cmd)
+{
+  const auto mode = cmd.value_opt("slang-clock-mode").value_or("auto");
+  if(
+    cmd.isset("slang-clock-mode") &&
+    (cmd.get_values("slang-clock-mode").size() != 1 ||
+     (mode != "auto" && mode != "single" && mode != "multi")))
+    throw ebmc_errort{}.with_exit_code(2)
+      << "--slang-clock-mode expects auto, single or multi";
+  if(!cmd.isset("slang-multi-clock"))
+    return mode;
+  if(mode == "single")
+    throw ebmc_errort{}.with_exit_code(2)
+      << "--slang-multi-clock conflicts with --slang-clock-mode single";
+  return "multi";
+}
+
 // INJECT: the top module that gets the default clocking, in the one retry. That
 // run returns nothing on any error or gap, and the original run resumes at its
 // AssertionNoClock site: the outcome is exactly the one without the option.
@@ -190,21 +207,21 @@ static std::optional<verilog_elaborationt> elaborate(
   message_handlert &handler,
   const std::optional<std::string> &inject)
 {
-  const bool required = slang_requires_lowering(cmdline);
-  const bool multi_clock = cmdline.isset("slang-multi-clock");
+  const auto mode = slang_clock_mode(cmdline);
+  const bool force_multi = mode == "multi";
+  const auto *open = dynamic_cast<const slang_open_cmdlinet *>(&cmdline);
   const bool four_state = cmdline.isset("four-state");
   if(
-    (multi_clock || four_state) &&
+    (force_multi || four_state) &&
     (inject || cmdline.args.empty() ||
      (cmdline.get_value("frontend") != "slang" &&
       cmdline.get_value("frontend") != "slang-strict") ||
      cmdline.isset("slang-default-clock") || cmdline.isset("clock-aliases") ||
-     cmdline.isset("clock-gate-contract") ||
-     dynamic_cast<const slang_open_cmdlinet *>(&cmdline) ||
+     cmdline.isset("clock-gate-contract") || (open && four_state) ||
      cmdline.get_values("top").size() + cmdline.get_values("module").size() >
        1))
     throw ebmc_errort{}.with_exit_code(2)
-      << (multi_clock ? "--slang-multi-clock" : "--four-state")
+      << (force_multi ? "--slang-multi-clock" : "--four-state")
       << " requires Slang, one top and no clock options";
   if(
     cmdline.isset("clock-gate-start-reset") &&
@@ -265,9 +282,6 @@ static std::optional<verilog_elaborationt> elaborate(
   // Unpacked element accesses keep their bounds check in four-state RTL.
   if(four_state)
     args.emplace_back("-Wno-error=index-oob");
-  // Slot zero establishes the initialized image before any FF edge.
-  if(!strict || multi_clock)
-    args.emplace_back("--allow-initial-always-ff-drivers");
   const auto append = [&](const auto &values, const char *option)
   {
     for(const auto &value : values)
@@ -383,6 +397,27 @@ static std::optional<verilog_elaborationt> elaborate(
     return code == diag::MaxGenerateStepsExceeded || is_enum_range(code) ||
            (oob_read && (code == diag::IndexOOB || code == diag::RangeOOB));
   };
+  // Decide before driver analysis and any native retry. Alias proofs and
+  // gate contracts have their own single-clock validation.
+  clock_auditt audit;
+  if(
+    !force_multi && !compilation->hasFatalErrors() &&
+    compilation->getRoot().topInstances.size() == 1 &&
+    !cmdline.isset("clock-aliases") && !cmdline.isset("clock-gate-contract"))
+    audit = audit_clock_domains(*compilation);
+  const bool detected = mode == "auto" && audit.clocks.size() > 1;
+  const bool multi_clock = force_multi || detected;
+  const bool required = multi_clock || slang_requires_lowering(cmdline);
+  if(detected)
+    message.status() << "slang frontend: multiple clock edges ("
+                     << audit.clocks[0].label << ", " << audit.clocks[1].label
+                     << "), using event-slot mode" << messaget::eom;
+  // Slot zero establishes the initialized image before any FF edge.
+  if(!strict || multi_clock)
+    driver.options
+      .analysisFlags[analysis::AnalysisFlags::AllowInitialAlwaysFFDrivers] =
+      true;
+
   // A native retry drops event controls too. Check the clocks after
   // existing errors and retry hazards, before either frontend can proceed.
   auto check_edges = [&](analysis::AnalysisManager &am)
@@ -645,18 +680,14 @@ static std::optional<verilog_elaborationt> elaborate(
     verilog_elaborationt result;
     result.semantics.multi_clock = multi_clock;
     result.semantics.four_state = four_state;
-    if(four_state && !multi_clock)
-    {
-      const auto audit = audit_clock_domains(*compilation);
-      if(!audit.single_clock())
-        throw lowering_gapt{
-          location(
-            driver.sourceManager,
-            audit.unrecognized ? audit.unrecognized_at
-                               : audit.clocks.back().location),
-          "mixed or derived clocks with --four-state without "
-          "--slang-multi-clock"};
-    }
+    if(four_state && !multi_clock && !audit.single_clock())
+      throw lowering_gapt{
+        location(
+          driver.sourceManager,
+          audit.unrecognized ? audit.unrecognized_at
+                             : audit.clocks.back().location),
+        "mixed or derived clocks with --four-state without "
+        "--slang-multi-clock"};
     // Native parsing interns module identifiers in source order. Irep maps
     // use that order when printing the elaborated bind targets.
     for(const auto &tree : compilation->getSyntaxTrees())
@@ -671,7 +702,6 @@ static std::optional<verilog_elaborationt> elaborate(
     result.top_standard = result.transition_standard =
       is_sv ? verilog_standardt::SV2023 : verilog_standardt::V2005_SMV;
 
-    const auto *open = dynamic_cast<const slang_open_cmdlinet *>(&cmdline);
     slang_scopest scopes;
     result.symbol_table = loweringt::run(
       driver,
@@ -684,7 +714,12 @@ static std::optional<verilog_elaborationt> elaborate(
       cmdline,
       analysis,
       result,
-      open ? &scopes : nullptr);
+      open && !multi_clock ? &scopes : nullptr);
+    // A module-local cycle check can miss different origins in siblings.
+    if(!multi_clock && strict && audit.clocks.size() > 1)
+      throw lowering_gapt{
+        location(driver.sourceManager, audit.clocks[1].location),
+        "non-single-clock posedge"};
     check_edges(analysis);
     if(result.clock_gate)
       message.status() << "coral-w4-env1-env2.v1 ENV1 "
