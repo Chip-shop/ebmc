@@ -12,7 +12,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "ebmc_properties.h"
 #include "transition_system.h"
 
-void check_verilog_semantics_options(const cmdlinet &);
+void check_verilog_semantics_options(const cmdlinet &, bool inspection = false);
 
 class property_checker_resultt
 {

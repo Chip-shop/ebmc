@@ -1,6 +1,6 @@
 CORE
 history-child.sv
---frontend slang-strict --show-symbol-table
+--frontend slang-strict --show-symbol-table --slang-clock-mode single
 slang frontend: sampled history across instances not supported
 ^EXIT=2$
 ^SIGNAL=0$

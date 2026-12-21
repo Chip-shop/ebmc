@@ -139,7 +139,22 @@ std::optional<transition_systemt> ebmc_languagest::transition_system()
     auto language = verilog_ebmc_languaget{cmdline, message_handler};
 #ifdef HAVE_SLANG
     if(frontend == "slang" || frontend == "slang-strict")
-      language.typed_frontend = slang_elaborate;
+      language.typed_frontend =
+        [](const cmdlinet &cmd, message_handlert &handler)
+      {
+        auto design = slang_elaborate(cmd, handler);
+        // Automatic selection must enforce the slot engine restrictions
+        // before any inspection output or transition system construction.
+        if(
+          design && design->semantics.multi_clock &&
+          !cmd.isset("slang-multi-clock"))
+        {
+          auto effective = cmd;
+          effective.set("slang-multi-clock");
+          check_verilog_semantics_options(effective);
+        }
+        return design;
+      };
 #endif
     return language.transition_system();
   }

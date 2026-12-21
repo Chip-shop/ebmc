@@ -1,6 +1,6 @@
 CORE
 hier-multiclk.sv
---frontend slang-strict --top main --bound 5
+--frontend slang-strict --top main --bound 5 --slang-clock-mode single
 slang frontend: property Assert not supported
 ^EXIT=2$
 ^SIGNAL=0$

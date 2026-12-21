@@ -1,6 +1,6 @@
 CORE
 unclocked-two-clocks.sv
---frontend slang --slang-default-clock clk1 --bound 5
+--frontend slang --slang-default-clock clk1 --bound 5 --slang-clock-mode single
 ^file .*unclocked-two-clocks.sv line 7 column \d+: slang frontend: property without a clocking event \(AssertionNoClock\); using --frontend ebmc for this design$
 ^EXIT=0$
 ^SIGNAL=0$

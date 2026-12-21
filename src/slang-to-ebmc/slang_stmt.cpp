@@ -1749,7 +1749,8 @@ bool direct_input(const Symbol &signal)
 
 // Consume each reset edge exactly once in if/else priority order. The
 // remaining edge must be the clock, regardless of sensitivity list order.
-std::optional<async_resett> async_reset(const TimedStatement &timed)
+std::optional<async_resett>
+async_reset(const TimedStatement &timed, bool allow_negedge)
 {
   const auto *list = timed.timing.as_if<EventListControl>();
   if(!list || list->events.size() < 2)
@@ -1811,7 +1812,9 @@ std::optional<async_resett> async_reset(const TimedStatement &timed)
     result.tests.push_back(test);
     body = test->ifFalse;
   }
-  if(pending.empty() || pending.begin()->second->edge != EdgeKind::PosEdge)
+  if(
+    pending.empty() ||
+    (!allow_negedge && pending.begin()->second->edge != EdgeKind::PosEdge))
     return {};
   result.clock = pending.begin()->first;
   result.edge = pending.begin()->second;

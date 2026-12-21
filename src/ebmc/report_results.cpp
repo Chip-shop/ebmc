@@ -216,7 +216,8 @@ void report_results(
       if(property.has_witness_trace())
       {
         if(
-          (cmdline.isset("four-state") || cmdline.isset("slang-multi-clock")) &&
+          (cmdline.isset("four-state") ||
+           !property.witness_trace->slots.empty()) &&
           cmdline.get_value("vcd") == "-")
         {
           messaget message(message_handler);

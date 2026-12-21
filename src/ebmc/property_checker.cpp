@@ -43,7 +43,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <limits>
 #include <set>
 
-void check_verilog_semantics_options(const cmdlinet &cmdline)
+void check_verilog_semantics_options(const cmdlinet &cmdline, bool inspection)
 {
   const bool multi_clock = cmdline.isset("slang-multi-clock");
   const bool four_state = cmdline.isset("four-state");
@@ -57,6 +57,7 @@ void check_verilog_semantics_options(const cmdlinet &cmdline)
   // Fail closed before engine dispatch or output creation.
   static const std::set<std::string> allowed{
     "slang-multi-clock",
+    "slang-clock-mode",
     "slang-check-qualifiers",
     "four-state",
     "frontend",
@@ -123,7 +124,7 @@ void check_verilog_semantics_options(const cmdlinet &cmdline)
       throw ebmc_errort{}.with_exit_code(2) << "expected one valid --bound N";
   }
   else if(
-    !cmdline.isset("show-rtl") && !cmdline.isset("show-trans") &&
+    !inspection && !cmdline.isset("show-rtl") && !cmdline.isset("show-trans") &&
     !cmdline.isset("show-properties") && !cmdline.isset("show-symbol-table") &&
     !cmdline.isset("show-module-hierarchy") &&
     !cmdline.isset("json-properties"))
