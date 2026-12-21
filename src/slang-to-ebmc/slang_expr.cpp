@@ -5,6 +5,7 @@
 #include <util/mathematical_types.h>
 
 #include <slang/ast/EvalContext.h>
+#include <slang/diagnostics/ExpressionsDiags.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxPrinter.h>
 #include <verilog/aval_bval_encoding.h>
@@ -308,7 +309,8 @@ exprt expr_lowerert::aggregate_conversion(
   {
     if(target.get(ID_C_verilog_type) != ID_verilog_unpacked_array)
       ctx.gap(at, "array kind or direction conversion");
-    ctx.recovery.widen(at, "unpacked array direction conversion");
+    if(!ctx.semantics.four_state)
+      ctx.recovery.widen(at, "unpacked array direction conversion");
   }
   if(
     (target.id() == ID_struct && !target.get_bool(ID_packed)) ||
@@ -569,6 +571,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
     return it->second;
   }
   const bool past = name == "$past";
+  const bool four = ctx.semantics.four_state;
   // Separate instance bodies require a verified shared sampling clock.
   if(!samples.edge && !samples.shared)
     ctx.gap(at, "sampled history across instances");
@@ -599,7 +602,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   if(*depth > 4096)
     ctx.gap(at, "$past depth exceeds 4096 cycles");
 
-  // Procedural guards and four-state inputs still require proven history.
+  // In binary mode some operands still require proven warm history.
   const auto *operand = args[0];
   while(const auto *wrapper = operand->as_if<CallExpression>())
   {
@@ -617,7 +620,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   std::optional<exprt> cold;
   const auto *ref = input.as_if<NamedValueExpression>();
   if(
-    past && samples.active && ref && !ctx.reset_targets.empty() &&
+    !four && past && samples.active && ref && !ctx.reset_targets.empty() &&
     (ctx.reset_targets.contains(&ref->symbol) ||
      ctx.design.top_inputs.contains(&ref->symbol)))
   {
@@ -638,7 +641,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
         nondet_symbol_exprt{id2string(symbol.name) + "::cold", symbol.type};
   }
   if(
-    (samples.edge ? !past : explicit_clock || gated) && ref &&
+    !four && (samples.edge ? !past : explicit_clock || gated) && ref &&
     input.type->isFourState() && ctx.design.top_inputs.contains(&ref->symbol))
   {
     // A binary input differs from its pre-simulation X on the first tick.
@@ -655,14 +658,14 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
       cold = name == "$rose" ? lsb : not_exprt{lsb};
     }
   }
-  if(!samples.edge && gated && input.type->isFourState() && !cold)
+  if(!four && !samples.edge && gated && input.type->isFourState() && !cold)
     ctx.gap(at, "unknown gated sample default");
   const bool rose = samples.monitor && name == "$rose" && ref &&
                     ctx.design.top_inputs.contains(&ref->symbol) &&
                     input.type->isFourState() && input.type->getBitWidth() == 1;
   bool unknown = false;
   if(
-    !samples.edge &&
+    !four && !samples.edge &&
     (!samples.active || (input.type->isFourState() && !cold && !rose)))
   {
     const auto frame = samples.frames.find(&call);
@@ -694,14 +697,14 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
     if(cold)
       cold = integral_operand(*cold);
   }
-  if(aggregate(value.type()) || is_four_valued(value))
+  if(aggregate(value.type()) || (!four && is_four_valued(value)))
     ctx.gap(at, "aggregate or four-state sample");
   // IEEE 1800 16.5.1: evaluate the expression with each static variable
   // at its declaration default. Slang handles casts, selects and widths.
   // Keep the native zero history for zero defaults and warm-only samples.
   const auto frame = samples.frames.find(&call);
   if(
-    samples.edge ||
+    four || samples.edge ||
     (!input.type->isFourState() && !cold &&
      (gated || frame == samples.frames.end() || frame->second < *depth)))
   {
@@ -746,17 +749,31 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
       }));
     const auto *hier = source->as_if<HierarchicalValueExpression>();
     const auto def = hier ? initial(hier->symbol) : source->eval(eval);
-    if(!def.isInteger() || !eval.getAllDiagnostics().empty())
+    // A declaration-default index may itself be X or out of bounds.
+    // Slang reports that select even when it returns the typed default.
+    const auto &diagnostics = eval.getAllDiagnostics();
+    if(
+      !def.isInteger() || std::any_of(
+                            diagnostics.begin(),
+                            diagnostics.end(),
+                            [four](const Diagnostic &d)
+                            {
+                              return !four ||
+                                     (d.code != diag::IndexValueInvalid &&
+                                      d.code != diag::IndexOOB &&
+                                      d.code != diag::RangeOOB);
+                            }))
       ctx.gap(at, "nonconstant cold sample");
-    if(def.integer().hasUnknown() && !cold)
+    if(!four && def.integer().hasUnknown() && !cold)
       ctx.gap(
         at,
         samples.edge ? "unknown cold sample in binary mode"
                      : "nonconstant cold sample");
-    if(samples.edge)
+    if(four || samples.edge)
     {
-      auto edge = *samples.edge;
-      if(explicit_clock)
+      // The implicit common clock takes one sample every frame.
+      exprt edge = samples.edge ? *samples.edge : true_exprt{};
+      if(explicit_clock && samples.edge)
       {
         const auto &clock =
           call.arguments().back()->as<ClockingEventExpression>();
@@ -764,7 +781,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
       }
       if(gated && has_effect(*args[2], false))
         ctx.gap(at, "effectful sample gate");
-      auto gate = gated ? boolean(expression(*args[2])) : true_exprt{};
+      auto gate = gated ? boolean(expression(*args[2]), four) : true_exprt{};
       auto result = node(
         ID_verilog_sample_history,
         past ? value.type() : bool_typet{},
@@ -1117,6 +1134,31 @@ static const AssignmentPatternExpressionBase *pattern(const Expression &e)
   return e.as_if<ReplicatedAssignmentPatternExpression>();
 }
 
+// A multidimensional packed value is stored as a flat vector. Locate
+// the element nearest the right bound, then select toward higher bits.
+// Leave room for unsigned conversion, the displacement and scaling.
+static exprt packed_start(
+  exprt index,
+  ConstantRange range,
+  size_t stride,
+  size_t count,
+  bool up)
+{
+  const auto bits = numeric_cast_v<size_t>(verilog_bits(index));
+  const typet wide =
+    signedbv_typet{std::max<size_t>(bits, 32) + 2 + address_bits(stride + 1)};
+  const typet type = is_four_valued(index) ? make_four_valued(wide) : wide;
+  const auto number = [&](int64_t n)
+  { return typecast_exprt::conditional_cast(from_integer(n, wide), type); };
+  auto start = typecast_exprt::conditional_cast(index, type);
+  const auto right = number(range.right);
+  exprt pos = range.isDescending() ? minus_exprt{start, right}
+                                   : minus_exprt{right, start};
+  if(up != range.isDescending() && count > 1)
+    pos = minus_exprt{pos, number(count - 1)};
+  return mult_exprt{pos, number(stride)};
+}
+
 // Dynamic selects use the declared coordinates retained on the IR vector.
 static bool
 dynamic_select(const typet &src, ConstantRange range, const typet &index)
@@ -1304,7 +1346,9 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       const auto name = invocation->getSubroutineName();
       if(name == "$isunknown" || name == "$countones")
         return bit_vector_call(*invocation);
-      if(name != "$signed" && name != "$unsigned")
+      if(
+        name != "$signed" && name != "$unsigned" &&
+        system_function(name) != system_functiont::sampled)
         ctx.gap(at, "system call with --four-state");
     }
     const auto function = invocation->isSystemCall()
@@ -1784,9 +1828,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
   if(const auto *b = e.as_if<BinaryExpression>())
   {
     using B = BinaryOperator;
-    if(
-      ctx.semantics.four_state &&
-      (b->op == B::Divide || b->op == B::Mod || b->op == B::Power))
+    if(ctx.semantics.four_state && b->op == B::Power)
       ctx.gap(at, "four-state binary operator " + std::string(toString(b->op)));
     // Fold string comparisons before lowering either operand. Strings have
     // no runtime storage in the transition system.
@@ -1829,6 +1871,16 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       ctx.gap(at, "binary operator " + std::string(toString(b->op)));
     auto lhs = expression(b->left());
     auto rhs = expression(b->right());
+    if(ctx.semantics.four_state && (id == ID_div || id == ID_mod))
+    {
+      // Even two binary operands can produce X. Coerce only the result.
+      const auto word = make_four_valued(t);
+      return node(
+        id,
+        word,
+        {typecast_exprt::conditional_cast(lhs, word),
+         typecast_exprt::conditional_cast(rhs, word)});
+    }
     if(is_four_valued(lhs) || is_four_valued(rhs))
     {
       // A distance and a logical operand are self-determined. In particular
@@ -2155,21 +2207,26 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       src = integral_operand(src);
     }
     const auto index = integer_constant(s->selector());
-    if(ctx.semantics.four_state && !index)
-      ctx.gap(at, "dynamic select with --four-state");
-    auto selector = ctx.semantics.four_state
+    auto selector = ctx.semantics.four_state && index
                       ? exprt{from_integer(*index, integer_typet{})}
                       : expression(s->selector());
-    if(is_four_valued(selector))
+    if(!ctx.semantics.four_state && is_four_valued(selector))
       ctx.gap(at, "four-state select index");
     if(
-      ctx.semantics.four_state && is_four_valued(src) &&
+      ctx.semantics.four_state && src.type().id() != ID_array &&
       s->value().type->getArrayElementType() &&
       s->value().type->getArrayElementType()->isPackedArray())
     {
-      check_index(s->value(), *index, at);
       const auto range = s->value().type->getFixedRange();
       const auto width = e.type->getBitWidth();
+      if(!index)
+        return node(
+          ID_verilog_indexed_part_select_plus,
+          t,
+          {std::move(src),
+           packed_start(selector, range, width, 1, true),
+           from_integer(width, integer_typet{})});
+      check_index(s->value(), *index, at);
       const auto low = (range.isDescending() ? *index - range.lower()
                                              : range.upper() - *index) *
                        width;
@@ -2188,7 +2245,9 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       auto element = array.element_type();
       auto selected = node(
         ID_verilog_bit_select, element, {std::move(src), std::move(selector)});
-      if(!index && !as_lvalue && e.type->isFourState())
+      if(
+        !ctx.semantics.four_state && !index && !as_lvalue &&
+        e.type->isFourState())
         selected.set("#free_x_read", true);
       // A packed select can be unsigned even when storage is signed.
       if(
@@ -2203,7 +2262,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     if(types.type(*s->value().type, at).id() == ID_array)
       ctx.gap(at, "element select on a flattened array expression");
     const auto range = s->value().type->getFixedRange();
-    if(!index && !procedure.loop_depth)
+    if(!ctx.semantics.four_state && !index && !procedure.loop_depth)
     {
       if(
         (as_lvalue && !procedure.process && !procedure.subroutine) ||
@@ -2226,7 +2285,9 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
                             : typet{bool_typet{}};
     auto selected = node(
       ID_verilog_bit_select, element, {std::move(src), std::move(selector)});
-    if(!index && !as_lvalue && e.type->isFourState())
+    if(
+      !ctx.semantics.four_state && !index && !as_lvalue &&
+      e.type->isFourState())
       selected.set("#free_x_read", true);
     return selected;
   }
@@ -2239,10 +2300,6 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
                 ? ID_verilog_indexed_part_select_plus
                 : ID_verilog_indexed_part_select_minus;
     auto src = expression(s->value(), as_lvalue);
-    if(
-      ctx.semantics.four_state && s->value().type->getArrayElementType() &&
-      s->value().type->getArrayElementType()->isPackedArray())
-      ctx.gap(at, "indexed part select with --four-state");
     if(!ctx.semantics.four_state && is_four_valued(src))
       ctx.gap(at, "four-state part select");
     if(src.type().id() == ID_struct || src.type().id() == ID_union)
@@ -2256,7 +2313,17 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     if(src.type().id() == ID_array)
     {
       if(ctx.semantics.four_state)
-        ctx.gap(at, "array slice with --four-state");
+      {
+        if(to_verilog_array_type(src.type()).is_packed())
+          ctx.gap(at, "packed array slice with --four-state");
+        if(kind != RangeSelectionKind::Simple && !integer_constant(s->left()))
+          return node(
+            id,
+            t,
+            {std::move(src),
+             expression(s->left()),
+             from_integer(right, integer_typet{})});
+      }
       auto left = part_select_bound(s->left());
       check_index(s->value(), left, at);
       const auto &array = to_verilog_array_type(src.type());
@@ -2339,10 +2406,10 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
             left = from_integer(*base, integer_typet{});
         }
       }
+      else if(ctx.semantics.four_state)
+        left = expression(s->left());
       else
       {
-        if(ctx.semantics.four_state)
-          ctx.gap(at, "indexed part select with --four-state");
         left = expression(s->left());
         if(!dynamic_select(src.type(), range, left.type()))
           ctx.gap(at, "indexed part-select base or layout");
@@ -2351,6 +2418,28 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
         if(left.type().id() == ID_bool)
           left = typecast_exprt{std::move(left), unsignedbv_typet{1}};
         ctx.recovery.widen(at, "nonconstant or oversized part-select bound");
+      }
+    }
+    if(
+      ctx.semantics.four_state && s->value().type->getArrayElementType() &&
+      s->value().type->getArrayElementType()->isPackedArray())
+    {
+      const auto range = s->value().type->getFixedRange();
+      const auto stride = s->value().type->getArrayElementType()->getBitWidth();
+      const auto width = e.type->getBitWidth();
+      if(id == ID_verilog_non_indexed_part_select)
+      {
+        right = range.isDescending()
+                  ? (right - range.lower()) * stride
+                  : (range.upper() - right + 1) * stride - width;
+        left = from_integer(right + width - 1, integer_typet{});
+      }
+      else
+      {
+        left = packed_start(
+          left, range, stride, right, kind == RangeSelectionKind::IndexedUp);
+        id = ID_verilog_indexed_part_select_plus;
+        right = width;
       }
     }
     typet result = unsignedbv_typet{e.type->getBitWidth()};
@@ -2364,7 +2453,8 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       std::move(result),
       {std::move(src), std::move(left), from_integer(right, integer_typet{})});
     if(
-      !as_lvalue && kind != RangeSelectionKind::Simple &&
+      !ctx.semantics.four_state && !as_lvalue &&
+      kind != RangeSelectionKind::Simple &&
       !select.operands()[1].is_constant() && e.type->isFourState())
       select.set("#free_x_read", true);
     if(local && kind != RangeSelectionKind::Simple)

@@ -1654,7 +1654,8 @@ void verilog_transition_relationt::lower_clocked_predicates(verilog_rtlt &rtl)
   for(auto &property : rtl.properties)
   {
     auto &condition = property.condition;
-    if(condition.id() != ID_verilog_clocked)
+    const bool clocked = condition.id() == ID_verilog_clocked;
+    if(!clocked && !semantics.four_state)
       continue;
     condition.visit_post(
       [&](exprt &sample)
@@ -1683,17 +1684,34 @@ void verilog_transition_relationt::lower_clocked_predicates(verilog_rtlt &rtl)
           }
         }
         auto prior = chain[depth - 1];
+        // The stage is encoded, but its use here still belongs to the
+        // source expression, e.g. a select or cast applied to $past.
+        if(semantics.four_state)
+          prior.type() = args[1].type();
         const auto kind = sample.get(ID_function);
         if(kind == "$past")
           sample = prior;
         else
         {
           const auto value = args[1];
-          // In binary mode ordinary equality is case equality.
+          // Equality after encoding compares both planes.
           if(kind == "$stable")
             sample = equal_exprt{value, prior};
           else if(kind == "$changed")
             sample = notequal_exprt{value, prior};
+          else if(semantics.four_state && ::is_four_valued(value))
+          {
+            // Sampled edges require a definite current 1 (or 0).
+            const auto match = [&](const exprt &v)
+            {
+              const verilog_unsignedbv_typet bit{1};
+              return binary_predicate_exprt{
+                extractbits_exprt{v, 0, bit},
+                ID_verilog_case_equality,
+                constant_exprt{kind == "$rose" ? "1" : "0", bit}};
+            };
+            sample = and_exprt{match(value), not_exprt{match(prior)}};
+          }
           else
           {
             const auto lsb = [](const exprt &v) -> exprt
@@ -1704,8 +1722,11 @@ void verilog_transition_relationt::lower_clocked_predicates(verilog_rtlt &rtl)
           }
         }
       });
-    condition = compile_attempt(property);
-    property.is_sequence = false; // Already a completed Boolean hit.
+    if(clocked)
+    {
+      condition = compile_attempt(property);
+      property.is_sequence = false; // Already a completed Boolean hit.
+    }
   }
 }
 
@@ -1730,7 +1751,10 @@ void verilog_transition_relationt::convert_properties(const verilog_rtlt &rtl)
     using contextt = verilog_rtl_propertyt::contextt;
 
     // The comment shows the property in source-level form.
-    if(property.source_condition.id() == ID_verilog_clocked)
+    if(
+      property.source_condition.id() == ID_verilog_clocked ||
+      (semantics.four_state &&
+       !property.source_condition.get("#source").empty()))
       symbol.location.set_comment(property.source_condition.get("#source"));
     else
     {
@@ -1884,7 +1908,7 @@ transt verilog_transition_relationt::convert(
   convert_definitions(rtl, trans);
   convert_initial_values(rtl, trans);
   convert_constraints(rtl, trans);
-  if(semantics.multi_clock)
+  if(semantics.multi_clock || semantics.four_state)
     lower_clocked_predicates(rtl);
   convert_properties(rtl);
   for(auto &[stage, update, initial] : gated_history)

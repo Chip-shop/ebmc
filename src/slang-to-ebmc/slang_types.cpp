@@ -156,16 +156,15 @@ typet type_lowerert::type(
   }
   const auto *packed = c.as_if<PackedArrayType>();
   const auto *unpacked = c.as_if<FixedSizeUnpackedArrayType>();
-  if(
-    ctx.semantics.four_state && packed && packed->elementType.isPackedArray() &&
-    c.isFourState())
+  if(ctx.semantics.four_state && packed && packed->elementType.isPackedArray())
   {
     // Slang retains the declared dimensions for each select. The storage
     // itself is one homogeneous word in packing order.
     if(!packed->elementType.getCanonicalType().isIntegral())
       ctx.gap(at, "nonintegral packed array with --four-state");
-    return c.isSigned() ? typet{verilog_signedbv_typet{c.getBitWidth()}}
-                        : typet{verilog_unsignedbv_typet{c.getBitWidth()}};
+    auto word = c.isSigned() ? typet{signedbv_typet{c.getBitWidth()}}
+                             : typet{unsignedbv_typet{c.getBitWidth()}};
+    return c.isFourState() ? make_four_valued(word) : word;
   }
   if(
     unpacked || (packed && (packed->elementType.isPackedArray() ||

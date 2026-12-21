@@ -193,9 +193,6 @@ static std::optional<verilog_elaborationt> elaborate(
   const bool required = slang_requires_lowering(cmdline);
   const bool multi_clock = cmdline.isset("slang-multi-clock");
   const bool four_state = cmdline.isset("four-state");
-  if(multi_clock && four_state)
-    throw ebmc_errort{}.with_exit_code(2)
-      << "--slang-multi-clock and --four-state cannot be combined";
   if(
     (multi_clock || four_state) &&
     (inject || cmdline.args.empty() ||
@@ -640,7 +637,7 @@ static std::optional<verilog_elaborationt> elaborate(
     verilog_elaborationt result;
     result.semantics.multi_clock = multi_clock;
     result.semantics.four_state = four_state;
-    if(result.semantics.four_state)
+    if(four_state && !multi_clock)
     {
       const auto audit = audit_clock_domains(*compilation);
       if(!audit.single_clock())

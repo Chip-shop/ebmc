@@ -1084,7 +1084,7 @@ exprt sva_lowerert::clocked_predicate(
         samples.edge = nullptr;
         samples.control = false;
       });
-    return boolean(exprs.expression(e));
+    return boolean(exprs.expression(e), ctx.semantics.four_state);
   };
 
   exprt first = nil_exprt{}, last = nil_exprt{};
@@ -1800,7 +1800,7 @@ exprt sva_lowerert::property_condition(
           sampled = true;
           return;
         }
-        if(dual || cover)
+        if(dual || (cover && !ctx.semantics.four_state))
           ctx.gap(at, "sampled cover or dual");
         sampled = true;
       }
@@ -1891,6 +1891,12 @@ exprt sva_lowerert::property_condition(
     ctx.gap(at, "conflicting sampling event");
   if(clock && !current.process_clock)
     current.clock = clock;
+  if(ctx.semantics.four_state && sampled && a.propertySpec.syntax)
+  {
+    auto source = a.propertySpec.syntax->toString();
+    std::replace(source.begin(), source.end(), '\n', ' ');
+    result.set("#source", source);
+  }
   return result;
 }
 

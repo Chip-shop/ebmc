@@ -1111,6 +1111,10 @@ Function: verilog_rtl_buildert::constant_index
 std::optional<mp_integer>
 verilog_rtl_buildert::constant_index(const exprt &expr, statet &state)
 {
+  // In persistent mode Slang marks checked static coordinates as
+  // integers. Keep runtime selectors intact for one evaluation below.
+  if(semantics.four_state && expr.type().id() != ID_integer)
+    return {};
   return constant_index(substitute(expr, state));
 }
 
@@ -1186,10 +1190,16 @@ std::optional<verilog_rtl_buildert::lhst>
 verilog_rtl_buildert::decompose_lhs(const exprt &lhs, statet &state)
 {
   // Keep array writes as one typed store, never flatten an encoded element.
-  if(
-    semantics.four_state && lhs.id() == ID_verilog_bit_select &&
-    to_verilog_bit_select_expr(lhs).src().type().id() == ID_array)
-    return {};
+  if(semantics.four_state)
+  {
+    const exprt *base = &lhs;
+    while(!base->operands().empty())
+    {
+      base = &base->operands().front();
+      if(base->type().id() == ID_array)
+        return {};
+    }
+  }
   return decompose(
     lhs,
     [this, &state](const exprt &expr) { return constant_index(expr, state); });
@@ -1635,6 +1645,24 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
   {
     return loweredt{to_symbol_expr(lhs), std::move(rhs)};
   }
+  if(
+    semantics.four_state && (lhs.id() == ID_verilog_bit_select ||
+                             lhs.id() == ID_verilog_non_indexed_part_select ||
+                             lhs.id() == ID_verilog_indexed_part_select_plus ||
+                             lhs.id() == ID_verilog_indexed_part_select_minus))
+  {
+    // Keep the declared coordinate until both planes are available.
+    // A fixed slice inside a dynamic element starts at its numeric low.
+    const auto &src = lhs.operands().front();
+    const bool fixed = lhs.id() == ID_verilog_non_indexed_part_select;
+    auto index = substitute(lhs.operands()[fixed ? 2 : 1], state);
+    auto update = with_exprt{
+      read_lhs(src, state, blocking), std::move(index), std::move(rhs)};
+    update.set(
+      ID_statement, fixed ? ID_verilog_indexed_part_select_plus : lhs.id());
+    update.type() = src.type();
+    return lower_lhs(src, std::move(update), state, blocking);
+  }
   else if(lhs.id() == ID_verilog_bit_select)
   {
     // an array element or a bit of a vector; turn
@@ -1653,22 +1681,6 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
     // The with-expression uses the internal index, whereas the Verilog
     // index follows the declared range. Map the Verilog index to the
     // internal index, mirroring the read side (verilog_lowering.cpp).
-    if(semantics.four_state && src.type().id() == ID_array)
-    {
-      const auto &array = to_verilog_array_type(src.type());
-      auto position =
-        numeric_cast_v<mp_integer>(to_constant_expr(index)) - array.offset();
-      if(array.is_unpacked() && !array.increasing())
-        position = array.size_int() - 1 - position;
-      return lower_lhs(
-        src,
-        with_exprt{
-          old_value,
-          from_integer(position, array.index_type()),
-          std::move(rhs)},
-        state,
-        blocking);
-    }
     if(src.type().id() == ID_array)
     {
       auto &array_type = to_verilog_array_type(src.type());
@@ -3295,12 +3307,6 @@ void verilog_rtl_buildert::assign_to(
   {
     auto whole = whole_slice(lhs_opt->symbol);
     auto slice = lhs_opt->slice;
-    if(
-      semantics.four_state && lhs_opt->symbol.type().id() == ID_array &&
-      !(slice == whole))
-      throw errort{}.with_location(
-        ns.lookup(lhs_opt->symbol.get_identifier()).location)
-        << "array element slice write with --four-state";
 
     // Bits outside of the symbol are ignored (1800-2017 11.5.1).
     if(slice.lower < whole.lower || slice.higher > whole.higher)
@@ -5519,7 +5525,11 @@ void verilog_rtl_buildert::build_reset_values(
       const auto &assign = to_verilog_assign(statement);
       auto lhs = decompose_lhs(assign.lhs(), reset);
       auto value = fold_and_simplify(assign.rhs());
-      if(lhs && value.is_constant() && !has_unknown_literal(assign.rhs()))
+      if(
+        lhs &&
+        (semantics.four_state
+           ? simplify_expr(verilog_four_state_lowering(value), ns).is_constant()
+           : value.is_constant() && !has_unknown_literal(assign.rhs())))
       {
         assign_to(assign.lhs(), std::move(value), reset, false);
         return;
@@ -5618,6 +5628,8 @@ void verilog_rtl_buildert::lower_events()
       throw errort().with_location(input.location)
         << "previous level symbol already exists for " << input.name;
     saved_inputs.insert(p.name);
+    if(semantics.four_state)
+      rtl.variables.insert(p.name);
     const auto bit = whole_slice(input.symbol_expr());
     rtl.initial_values[p.name].emplace(bit, input.symbol_expr());
     rtl.identifier_map[p.name].emplace(
@@ -5683,8 +5695,24 @@ void verilog_rtl_buildert::lower_events()
     return e;
   };
 
-  const auto transition = [](const exprt &event, exprt from, exprt to)
+  const auto known_level = [](const exprt &level, bool high)
   {
+    return binary_predicate_exprt{
+      level,
+      ID_verilog_case_equality,
+      constant_exprt{high ? "1" : "0", level.type()}};
+  };
+  const auto transition = [&](const exprt &event, exprt from, exprt to) -> exprt
+  {
+    if(semantics.four_state && ::is_four_valued(to))
+    {
+      // IEEE 1800 9.4.2. For a rise, leave 0 or enter 1.
+      // Neither term holds for X <-> Z. Reverse the roles for a fall.
+      const bool rise = event.id() == ID_posedge;
+      return or_exprt{
+        and_exprt{known_level(from, !rise), not_exprt{known_level(to, !rise)}},
+        and_exprt{not_exprt{known_level(from, rise)}, known_level(to, rise)}};
+    }
     auto before = typecast_exprt::conditional_cast(from, bool_typet{});
     auto now = typecast_exprt::conditional_cast(to, bool_typet{});
     return event.id() == ID_posedge ? and_exprt{not_exprt{before}, now}
@@ -5752,6 +5780,15 @@ void verilog_rtl_buildert::lower_events()
         << "event requires an acyclic binary primary-input cone or a "
            "root register (feedback or deeper generated clock)";
     }
+    // A four-state gate can rise twice in one slot (0 -> X -> 1).
+    if(
+      generated && semantics.four_state && ::is_four_valued(level) &&
+      std::any_of(
+        sources.begin(),
+        sources.end(),
+        [&](const irep_idt &id) { return saved_inputs.count(id); }))
+      throw errort().with_location(loc)
+        << "four-state generated clock may fire twice";
     if(sources.empty())
       throw errort().with_location(loc) << "event requires a primary input";
     return edges
@@ -5777,12 +5814,17 @@ void verilog_rtl_buildert::lower_events()
           << "asynchronous reset must be a distinct primary input";
       fire = or_exprt{fire, edge(reset).first};
       exprt active = typecast_exprt::conditional_cast(level, bool_typet{});
-      if(reset.id() == ID_negedge)
+      if(semantics.four_state && ::is_four_valued(level))
+        active = known_level(level, reset.id() == ID_posedge);
+      else if(reset.id() == ID_negedge)
         active = not_exprt{active};
       for(const auto &[id, values] : process.reset_values)
       {
         const auto q = ns.lookup(id).symbol_expr();
         auto &initial = rtl.initial_values[id];
+        if(semantics.four_state && initial.empty())
+          initial.emplace(
+            whole_slice(q), *verilog_default_initializer(q.type(), true));
         for(const auto &[slice, value] : values)
         {
           auto prior =
