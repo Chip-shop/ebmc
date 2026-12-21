@@ -5,6 +5,10 @@ two-state.sv
 ^\[main\.part\].*: PROVED up to bound 2$
 ^\[main\.div\].*: PROVED up to bound 2$
 ^\[main\.mod\].*: PROVED up to bound 2$
+^\[main\.lane_sel\].*: PROVED up to bound 2$
+^\[main\.locals\].*: PROVED up to bound 2$
+^\[main\.free_part\].*: REFUTED$
+^\[main\.free_mod\].*: REFUTED$
 ^\[main\.inv\].*: PROVED up to bound 2$
 ^\[main\.udp\].*: PROVED up to bound 2$
 ^\[main\.valid\].*: PROVED up to bound 2$

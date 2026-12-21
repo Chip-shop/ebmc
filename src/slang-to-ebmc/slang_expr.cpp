@@ -188,6 +188,8 @@ static void zero_unknown_result(exprt &value, const lowering_contextt &ctx)
     const auto it = ctx.udp_ones.find(to_symbol_expr(*op).identifier());
     if(it != ctx.udp_ones.end())
       *op = it->second;
+    else
+      op->set("#zero_x_read", true); // Resolve a blocking capture in RTL.
   }
 }
 
