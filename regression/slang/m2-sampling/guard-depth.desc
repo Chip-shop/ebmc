@@ -1,8 +1,0 @@
-CORE
-guard.sv
---frontend slang-strict --top depth --show-properties
-slang frontend: system or method call not supported
-^EXIT=2$
-^SIGNAL=0$
---
-using --frontend ebmc

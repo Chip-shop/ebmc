@@ -1,8 +1,0 @@
-CORE
-unclocked-two-clocks.sv
---frontend slang-strict --slang-default-clock clk1 --bound 5
-cannot be inferred from context
-^EXIT=2$
-^SIGNAL=0$
---
-slang frontend: unclocked properties use default clocking

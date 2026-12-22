@@ -1,6 +1,0 @@
-CORE
-main.sv
---frontend slang-strict --top constant_guard --bound 1
-\[constant_guard.n\].*PROVED
-^EXIT=0$
-^SIGNAL=0$

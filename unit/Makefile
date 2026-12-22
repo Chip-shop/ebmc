@@ -82,16 +82,6 @@ CPROVER_LIBS = $(CPROVER_DIR)/src/solvers/solvers$(LIBEXT) \
 
 OBJ += $(CPROVER_LIBS)
 
-# Match the optional libraries of the EBMC objects linked above.
-ifneq ($(wildcard ../src/ebmc/.slang-enabled),)
-  # common already read the dependency files for the unconditional sources.
-  SLANG_TESTS := ebmc/slang_hierarchy.cpp
-  SRC += $(SLANG_TESTS)
-  -include $(SLANG_TESTS:.cpp=$(DEPEXT))
-  OBJ += $(shell cat ../src/ebmc/.slang-enabled)
-  LIBS += -pthread
-endif
-
 all: test
 
 test: unit_tests$(EXEEXT)

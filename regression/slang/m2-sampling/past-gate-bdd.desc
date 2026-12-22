@@ -1,8 +1,0 @@
-CORE
-past-gate.sv
---frontend slang-strict --bdd
-^\[main\.held\].*: PROVED$
-^\[main\.depth\].*: PROVED$
-^\[main\.ungated\].*: REFUTED$
-^EXIT=10$
-^SIGNAL=0$

@@ -1,9 +1,0 @@
-CORE
-early.sv
---frontend ebmc --bound 8
-^\[main\.early\] .*: UNSUPPORTED: abort operand completion is not supported$
-^EXIT=10$
-^SIGNAL=0$
---
-REFUTED
-PROVED

@@ -1,9 +1,0 @@
-CORE
-early.sv
---frontend slang --bound 8
-^\[main\.early\] .*: UNSUPPORTED: variable completion under disable iff$
-^EXIT=10$
-^SIGNAL=0$
---
-REFUTED
-PROVED

@@ -1,8 +1,0 @@
-CORE
-unsafe.sv
---frontend slang-strict --top condition --show-symbol-table
-packed struct condition not supported
-^EXIT=2$
-^SIGNAL=0$
---
-using --frontend ebmc

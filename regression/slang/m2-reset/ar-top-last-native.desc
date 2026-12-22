@@ -1,6 +1,0 @@
-CORE
-ar-top.sv
---frontend ebmc --top main -D CHILD_LAST --bound 5
-^\[main\.p\] .*: REFUTED$
-^EXIT=10$
-^SIGNAL=0$

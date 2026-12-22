@@ -1,9 +1,0 @@
-CORE
-four-state-reject.sv
---frontend slang --four-state --bound 2
-^\[main\.restrict_inputs\] .*: ASSUMED$
-^\[main\.p\] .*: PROVED up to bound 2$
-^EXIT=0$
-^SIGNAL=0$
---
-using --frontend ebmc

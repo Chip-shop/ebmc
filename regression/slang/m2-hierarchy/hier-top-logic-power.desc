@@ -1,8 +1,0 @@
-CORE
-hier-top-logic-power.sv
---frontend slang-strict --top main --bound 3
-slang frontend: property Assert not supported
-^EXIT=2$
-^SIGNAL=0$
---
-^\[

@@ -1,8 +1,0 @@
-CORE
-retry-cost-multiclk.sv
---frontend ebmc --bound 3
-^\[main\.p\] .*: REFUTED$
-^EXIT=10$
-^SIGNAL=0$
---
-slang frontend

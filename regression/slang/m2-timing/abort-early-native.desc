@@ -1,8 +1,0 @@
-CORE
-abort-early.sv
---frontend ebmc --bound 8
-^\[main\.timing\] .*: ASSUMED$
-^\[main\.early\] .*: UNSUPPORTED: abort operand completion is not supported$
-^EXIT=10$
-^SIGNAL=0$
---

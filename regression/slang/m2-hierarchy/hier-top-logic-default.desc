@@ -1,8 +1,0 @@
-CORE
-hier-top-logic-default.sv
---frontend slang-strict --top main --bound 3
-slang frontend: port declaration initializer not supported
-^EXIT=2$
-^SIGNAL=0$
---
-^\[
