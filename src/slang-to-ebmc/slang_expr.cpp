@@ -2006,6 +2006,9 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     const auto id = unary_id(u->op);
     if(id == ID_nil || OpInfo::isLValue(u->op))
       ctx.gap(at, "unary operator " + std::string(toString(u->op)));
+    // A reduction takes a vector, also of a scalar.
+    if(value.is_boolean())
+      value = typecast_exprt{std::move(value), unsignedbv_typet{1}};
     return node(id, std::move(t), {std::move(value)});
   }
   if(const auto *inside = e.as_if<InsideExpression>())

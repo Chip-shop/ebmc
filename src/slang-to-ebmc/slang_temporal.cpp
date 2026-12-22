@@ -1032,9 +1032,12 @@ clock_auditt audit_clock_domains(Compilation &compilation)
   };
   std::set<const Symbol *> roots;
   std::map<const Symbol *, linkt> links;
+  // References that only connect or drive a signal do not observe it.
+  std::set<const Expression *> connections;
   const auto link = [&](const Symbol *to, const Expression *value, bool input)
   {
     const auto *ref = value ? &value->unwrapImplicitConversions() : nullptr;
+    connections.insert(ref);
     const linkt from{
       scalar_clock_signal(ref),
       input && ref && ref->kind == ExpressionKind::NamedValue};
@@ -1043,6 +1046,7 @@ clock_auditt audit_clock_domains(Compilation &compilation)
   };
   const auto drive = [&](const Expression &target, const Expression *value)
   {
+    connections.insert(&target);
     if(const auto *signal = scalar_clock_signal(&target))
       return link(signal, value, false);
     target.visit(makeVisitor(
@@ -1080,6 +1084,7 @@ clock_auditt audit_clock_domains(Compilation &compilation)
              net && scalar && port->direction == ArgumentDirection::Out &&
              signal->as_if<ValueSymbol>())
           {
+            connections.insert(actual);
             if(auto [it, fresh] = links.emplace(net, linkt{signal, false});
                !fresh)
               it->second = {};
@@ -1187,6 +1192,12 @@ clock_auditt audit_clock_domains(Compilation &compilation)
       mark_unrecognized(at);
   };
 
+  std::vector<std::pair<const Symbol *, SourceLocation>> reads;
+  const auto read = [&](const ValueExpressionBase &e)
+  {
+    if(!connections.count(&e))
+      reads.emplace_back(&e.symbol, e.sourceRange.start());
+  };
   std::set<const SubroutineSymbol *> visited_subs;
   auto audit_visitor = makeVisitor(
     [&](auto &v, const GenerateBlockSymbol &s)
@@ -1218,10 +1229,14 @@ clock_auditt audit_clock_domains(Compilation &compilation)
     [&](auto &v, const Delay3Control &t) { v.visitDefault(t); },
     [&](auto &v, const SignalEventControl &ev)
     {
-      if(ev.edge != EdgeKind::None)
-        record_clock_event(ev);
-      v.visitDefault(ev);
+      if(ev.edge == EdgeKind::None)
+        return v.visitDefault(ev);
+      record_clock_event(ev);
+      if(ev.iffCondition)
+        ev.iffCondition->visit(v);
     },
+    [&](auto &, const NamedValueExpression &e) { read(e); },
+    [&](auto &, const HierarchicalValueExpression &e) { read(e); },
     [&](auto &, const EventListControl &list)
     {
       // A matched asynchronous reset was consumed by the TimedStatement
@@ -1276,6 +1291,17 @@ clock_auditt audit_clock_domains(Compilation &compilation)
     });
   for(const auto *top : compilation.getRoot().topInstances)
     top->visit(audit_visitor);
+
+  // A cycle has no level of its own clock: the value before the edge, seen
+  // by a sampled property, differs from the value after it.
+  if(result.domain() == clock_auditt::domaint::single && !result.clocks.empty())
+    for(const auto &[signal, at] : reads)
+      if(resolve(signal).first == result.clocks.front().symbol)
+      {
+        mark_unresolved(
+          at, "clock " + signal->getHierarchicalPath() + " read as data");
+        break;
+      }
 
   if(
     result.clocks.size() == 2 &&
