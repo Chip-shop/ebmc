@@ -83,6 +83,9 @@ struct async_resett
   std::vector<const Symbol *> resets;
   std::vector<const ConditionalStatement *> tests;
   bool canonical = true;
+  // The reset test covers the whole body, and repeating a reset arm at the
+  // next clock edge stores the same constants again.
+  bool governed = true;
 };
 
 // The clock domains of an elaborated design. The cycle model is sound only
