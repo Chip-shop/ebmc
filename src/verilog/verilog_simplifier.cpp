@@ -39,6 +39,8 @@ countones(const constant_exprt &expr, const namespacet &ns)
       bitand_exprt{aval(encoded), bitnot_exprt{bval(encoded)}},
       unsignedbv_typet{width}};
   }
+  else if(operand.type().id() == ID_bool)
+    operand = typecast_exprt{operand, unsignedbv_typet{1}};
 
   // lower to popcount and try simplifier
   auto simplified =
