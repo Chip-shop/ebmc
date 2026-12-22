@@ -28,6 +28,7 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include "cutpoints.h"
 #include "top_level_modules.h"
+#include "typed_frontend.h"
 #include "verilog_bind.h"
 #include "verilog_elaborate_compilation_unit.h"
 #include "verilog_language.h"
@@ -40,7 +41,6 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "verilog_types.h"
 
 #include <fstream>
-#include <functional>
 #include <iostream>
 #include <unordered_set>
 
@@ -861,6 +861,8 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
   auto typed = typed_frontend == nullptr
                  ? std::optional<verilog_elaborationt>{}
                  : typed_frontend(cmdline, message_handler);
+  if(typed)
+    validate_elaboration(*typed);
 
   if(
     !typed &&

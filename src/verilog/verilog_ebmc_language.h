@@ -20,6 +20,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "verilog_rtl.h"
 
 #include <filesystem>
+#include <functional>
 #include <iosfwd>
 #include <map>
 #include <optional>
@@ -63,11 +64,12 @@ struct verilog_elaborationt
 class verilog_ebmc_languaget : public ebmc_languaget
 {
 public:
-  // An empty result requests a fresh native parse and elaboration.
-  using elaboratort = std::optional<verilog_elaborationt> (*)(
-    const cmdlinet &,
-    message_handlert &);
-  elaboratort typed_frontend = nullptr;
+  /// Elaborates the design in place of the native front end, usually
+  /// typed_frontendt::elaborate(). An empty result requests a fresh native
+  /// parse and elaboration.
+  using elaboratort = std::function<
+    std::optional<verilog_elaborationt>(const cmdlinet &, message_handlert &)>;
+  elaboratort typed_frontend;
 
   /// When set, transition_system() stores the type-checked hierarchy
   /// here, for a design with a single top-level module.

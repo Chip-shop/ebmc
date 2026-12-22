@@ -5,6 +5,7 @@ SRC = aval_bval_encoding.cpp \
       flex_interface.cpp \
       sva_expr.cpp \
       top_level_modules.cpp \
+      typed_frontend.cpp \
       typename.cpp \
       verilog_bind.cpp \
       verilog_bits.cpp \
