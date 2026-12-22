@@ -30,6 +30,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "sva_expr.h"
 #include "verilog_bits.h"
 #include "verilog_expr.h"
+#include "verilog_frontend_attrs.h"
 #include "verilog_initializer.h"
 #include "verilog_lowering.h"
 #include "verilog_rtl.h"
@@ -1435,7 +1436,7 @@ void verilog_transition_relationt::convert_initial_values(
         continue;
 
       // an explicit (* anyconst *) keeps its free initial value
-      if(!symbol.type.get("#verilog_any").empty())
+      if(!formal_choice(symbol.type).empty())
         continue;
 
       auto initializer_opt = verilog_default_initializer(symbol.type);
@@ -1758,8 +1759,8 @@ void verilog_transition_relationt::convert_properties(const verilog_rtlt &rtl)
     if(
       property.source_condition.id() == ID_verilog_clocked ||
       (semantics.four_state &&
-       !property.source_condition.get("#source").empty()))
-      symbol.location.set_comment(property.source_condition.get("#source"));
+       !property_source(property.source_condition).empty()))
+      symbol.location.set_comment(property_source(property.source_condition));
     else
     {
       exprt cond_for_comment = property.source_condition;

@@ -10,6 +10,7 @@
 #include <slang/syntax/SyntaxNode.h>
 #include <slang/util/ScopeGuard.h>
 #include <verilog/verilog_expr.h>
+#include <verilog/verilog_frontend_attrs.h>
 #include <verilog/verilog_typecheck_base.h>
 #include <verilog/verilog_types.h>
 

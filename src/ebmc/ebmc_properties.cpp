@@ -13,6 +13,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <langapi/mode.h>
 #include <temporal-logic/normalize_property.h>
 #include <verilog/sva_expr.h>
+#include <verilog/verilog_frontend_attrs.h>
 
 #include "ebmc_error.h"
 
@@ -90,13 +91,13 @@ ebmc_propertiest ebmc_propertiest::from_transition_system(
         id2string(symbol.location.get_comment());
 
 #ifdef HAVE_SLANG
-      if(const auto &reason = symbol.type.get("#slang_unsupported");
+      if(const auto &reason = unsupported_property(symbol.type);
          !reason.empty())
       {
         auto &property = properties.properties.back();
-        if(symbol.type.get_bool("#slang_assumption"))
+        if(is_unsupported_assumption(symbol.type))
           property.original_expr = sva_assume_exprt{nil_exprt{}};
-        property.original_expr.set("#slang_unsupported", reason);
+        set_unsupported_property(property.original_expr, reason);
         property.description = "unsupported " + id2string(reason);
         property.unsupported(id2string(reason));
         continue;
@@ -162,7 +163,7 @@ void ebmc_propertiest::select_property(
           if(p.is_assumption())
             break;
 #ifdef HAVE_SLANG
-          if(const auto &reason = p.original_expr.get("#slang_unsupported");
+          if(const auto &reason = unsupported_property(p.original_expr);
              !reason.empty())
             p.unsupported(id2string(reason));
           else

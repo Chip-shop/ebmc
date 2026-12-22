@@ -20,6 +20,7 @@ Author: Daniel Kroening, kroening@cs.cmu.edu
 #include <util/std_expr.h>
 
 #include "verilog_expr.h"
+#include "verilog_frontend_attrs.h"
 #include "verilog_parser.h"
 
 #define PARSER (*verilog_parser_ptr)
@@ -2300,7 +2301,7 @@ net_port_type:
           add_as_subtype(stack_type($3), stack_type($2));
           $$ = $3;
           if(net_kind != ID_nil && net_kind != ID_wire)
-            stack_type($$).set("#net_kind", net_kind);
+            set_net_kind(stack_type($$), net_kind);
         }
         | TOK_INTERCONNECT
         {

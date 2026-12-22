@@ -47,7 +47,7 @@ void expr_lowerert::constant_call_spelling(
     {
       if(prior == stmt)
       {
-        value.set("#verilog_value", spelling(*ret->expr));
+        set_literal_spelling(value, spelling(*ret->expr));
         break;
       }
       if(prior->eval(eval) != Statement::EvalResult::Success)

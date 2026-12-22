@@ -193,7 +193,7 @@ void loweringt::mark_any(
       any = name;
   }
   if(!any.empty())
-    symbol.type.set("#verilog_any", any);
+    set_formal_choice(symbol.type, any);
 }
 
 bool loweringt::plain_nonansi_output(std::string_view name) const
@@ -237,7 +237,7 @@ void loweringt::declare(
     if(ctx.semantics.four_state && net->netType.netKind == NetType::TriReg)
       ctx.gap(at, "trireg with --four-state");
     if(ctx.semantics.four_state && net->netType.netKind == NetType::Wire)
-      result.type.set("#net_kind", ID_wire);
+      set_net_kind(result.type, ID_wire);
     else if(net->netType.netKind != NetType::Wire)
     {
       static const std::map<NetType::NetKind, irep_idt> kinds = {
@@ -269,7 +269,7 @@ void loweringt::declare(
         ctx.gap(at, "net port " + std::string(s.name));
       if(supported_output && !ctx.semantics.four_state)
         ctx.recovery.widen(at, "wired or supply net");
-      result.type.set("#net_kind", kind->second);
+      set_net_kind(result.type, kind->second);
     }
   }
   if(net && net->isImplicit && !ctx.semantics.four_state)
@@ -286,9 +286,9 @@ void loweringt::declare(
     // A free checker variable can take a fresh value at every sample.
     if(
       s.getInitializer() || aggregate(result.type) ||
-      !result.type.get("#verilog_any").empty())
+      !formal_choice(result.type).empty())
       ctx.gap(at, "initialized, aggregate or attributed checker free variable");
-    result.type.set("#verilog_any", "anyseq");
+    set_formal_choice(result.type, "anyseq");
   }
   if(port)
   {
@@ -325,7 +325,7 @@ void loweringt::declare(
       : result.is_input ? ID_input
                         : ID_output);
   }
-  if(ctx.semantics.four_state && !result.type.get("#verilog_any").empty())
+  if(ctx.semantics.four_state && !formal_choice(result.type).empty())
     ctx.gap(at, "formal choice with --four-state");
   if(const auto *p = s.as_if<ParameterSymbol>())
   {
@@ -357,19 +357,19 @@ void loweringt::declare(
       if(
         keep_spelling && !text.empty() &&
         convert_integral_literal(id2string(text)).type() == result.type)
-        result.value.set("#verilog_value", text);
+        set_literal_spelling(result.value, text);
     };
     if(init && init->kind == ExpressionKind::IntegerLiteral && init->syntax)
       set_spelling(exprs.spelling(*init));
     else if(init && init->kind == ExpressionKind::Call)
     {
       exprs.constant_call_spelling(init->as<CallExpression>(), result.value);
-      const auto text = result.value.get("#verilog_value");
+      const auto text = literal_spelling(result.value);
       if(
         !text.empty() &&
         (!keep_spelling ||
          convert_integral_literal(id2string(text)).type() != result.type))
-        result.value.remove("#verilog_value");
+        clear_literal_spelling(result.value);
     }
     else if(init && init->as_if<ValueExpressionBase>())
     {
@@ -385,7 +385,7 @@ void loweringt::declare(
       {
         const auto &original = ctx.symbols.lookup_ref(found->second);
         if(original.is_macro)
-          set_spelling(original.value.get("#verilog_value"));
+          set_spelling(literal_spelling(original.value));
       }
     }
   }
@@ -877,7 +877,7 @@ void loweringt::declaration_item(const ValueSymbol &s)
 
   const auto *parent = s.getSyntax()->parent.get();
   const bool port = symbol.is_input || symbol.is_output;
-  const auto kind = symbol.type.get("#net_kind");
+  const auto kind = net_kind(symbol.type);
   // A supply declaration also creates its constant driver, even on a port.
   if(kind == ID_supply0 || kind == ID_supply1)
     return declaration(
@@ -1391,7 +1391,7 @@ static exprt net_binding(const expr_lowerert &exprs, const Expression &ref)
   const auto &root = base == &ref ? value : value.operands().front();
   if(
     root.id() != ID_symbol || aggregate(root.type()) ||
-    !root.type().get("#verilog_any").empty())
+    !formal_choice(root.type()).empty())
     exprs.ctx.gap(at, "aggregate or attributed net binding");
   return value;
 }
@@ -1635,7 +1635,7 @@ void loweringt::declare_enum(
       !entry.value().get_bool("#slang_evaluated") &&
       convert_integral_literal(id2string(entry.value().get(ID_value))).type() ==
         base)
-      symbol.value.set("#verilog_value", entry.value().get(ID_value));
+      set_literal_spelling(symbol.value, entry.value().get(ID_value));
     entry.identifier(symbol.name);
     ctx.identifiers.emplace(&member, symbol.name);
     ctx.add(std::move(symbol));

@@ -186,15 +186,15 @@ static void zero_unknown_result(exprt &value, const lowering_contextt &ctx)
   auto *op = &value;
   while(op->id() == ID_typecast)
     op = &to_typecast_expr(*op).op();
-  if(op->get_bool("#free_x_read"))
-    op->set("#zero_x_read", true);
+  if(is_free_x_read(*op))
+    set_zero_x_read(*op);
   else if(op->id() == ID_symbol)
   {
     const auto it = ctx.udp_ones.find(to_symbol_expr(*op).identifier());
     if(it != ctx.udp_ones.end())
       *op = it->second;
     else
-      op->set("#zero_x_read", true); // Resolve a blocking capture in RTL.
+      set_zero_x_read(*op); // Resolve a blocking capture in RTL.
   }
 }
 
@@ -438,7 +438,7 @@ exprt expr_lowerert::enum_method(const CallExpression &call) const
   verilog_bit_select_exprt lookup{
     array_exprt{std::move(values), table}, std::move(selected), result};
   if(type.isFourState)
-    lookup.set("#free_x_read", true);
+    set_free_x_read(lookup);
   return lookup;
 }
 
@@ -1844,7 +1844,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
         value.getBitWidth());
     if(value.hasUnknown() && !is_four_valued(result))
       ctx.gap(at, "unknown literal conversion");
-    result.set("#verilog_value", text);
+    set_literal_spelling(result, text);
     return result;
   }
   if(const auto *c = cast)
@@ -2146,7 +2146,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       rhs = boolean(std::move(rhs));
       auto result = node(id, bool_typet{}, {std::move(lhs), std::move(rhs)});
       // Scalar bitwise & and | also use ID_and and ID_or.
-      result.set("#verilog_short_circuit", true);
+      set_short_circuit(result);
       return result;
     }
     const bool equality = id == ID_equal || id == ID_notequal ||
@@ -2189,7 +2189,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     {
       auto result = node(id, type, {std::move(left), std::move(right)});
       if((id == ID_div || id == ID_mod) && e.type->isFourState())
-        result.set("#free_x_read", true);
+        set_free_x_read(result);
       return result;
     };
     // Scalar arithmetic, shifts and bitwise operators wrap around in one
@@ -2495,7 +2495,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       if(
         !ctx.semantics.four_state && !index && !as_lvalue &&
         e.type->isFourState())
-        selected.set("#free_x_read", true);
+        set_free_x_read(selected);
       // A packed select can be unsigned even when storage is signed.
       if(
         !as_lvalue && !e.type->isSigned() &&
@@ -2535,7 +2535,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
     if(
       !ctx.semantics.four_state && !index && !as_lvalue &&
       e.type->isFourState())
-      selected.set("#free_x_read", true);
+      set_free_x_read(selected);
     return selected;
   }
   if(const auto *s = e.as_if<RangeSelectExpression>())
@@ -2706,7 +2706,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       !ctx.semantics.four_state && !as_lvalue &&
       kind != RangeSelectionKind::Simple &&
       !select.operands()[1].is_constant() && e.type->isFourState())
-      select.set("#free_x_read", true);
+      set_free_x_read(select);
     if(local && kind != RangeSelectionKind::Simple)
     {
       // Indexed writes must keep the coordinate system of the local.

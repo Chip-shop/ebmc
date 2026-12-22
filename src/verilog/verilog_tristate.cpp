@@ -18,6 +18,7 @@ Module: Verilog net resolution and charge storage (IEEE 1800, 6.6 and 28)
 
 #include "aval_bval_encoding.h"
 #include "verilog_bits.h"
+#include "verilog_frontend_attrs.h"
 #include "verilog_lowering.h"
 #include "verilog_rtl.h"
 #include "verilog_types.h"
@@ -859,7 +860,7 @@ struct physical_nett
 
   void include(const symbolt &net)
   {
-    const auto kind = net.type.get("#net_kind");
+    const auto kind = net_kind(net.type);
     supply0 |= kind == ID_supply0;
     supply1 |= kind == ID_supply1;
     pull0 |= kind == ID_tri0;
@@ -1044,7 +1045,7 @@ void verilog_resolve_nets(
     const auto width = width_of(net.symbol_expr());
     if(!rtl.merging_nets.count(entry.first))
       continue;
-    const auto kind = net.type.get("#net_kind");
+    const auto kind = net_kind(net.type);
     if(
       entry.second.empty() && !connected.count(entry.first) &&
       (kind == ID_tri0 || kind == ID_tri1))
@@ -1338,7 +1339,7 @@ void verilog_resolve_nets(
           net, true, d.value, numeric_cast_v<std::size_t>(d.slice.width())),
         d.slice,
         width));
-    const auto kind = net.type.get("#net_kind");
+    const auto kind = net_kind(net.type);
     auto drive = simplify_expr(resolve(drives, width, kind), ns);
     drive.type() = encoded_type(width);
     if(connected.count(entry.first) && !drives.empty() && !drive.is_constant())
