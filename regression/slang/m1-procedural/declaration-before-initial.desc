@@ -1,7 +1,0 @@
-CORE
-../../verilog/initial/declaration-before-initial.sv
---frontend slang-strict --bound 3
-^\[main\.correct\].*: PROVED up to bound 3$
-^\[main\.wrong\].*: REFUTED$
-^EXIT=10$
-^SIGNAL=0$

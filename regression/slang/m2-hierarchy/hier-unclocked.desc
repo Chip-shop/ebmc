@@ -1,8 +1,0 @@
-CORE
-hier-unclocked.sv
---frontend slang-strict --top main --bound 5
-has no explicit clocking event
-^EXIT=2$
-^SIGNAL=0$
---
-^\[

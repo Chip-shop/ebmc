@@ -1,8 +1,0 @@
-CORE
-invalid-operators.sv
---frontend slang-strict --top selector --show-symbol-table
-array case selector not supported
-^EXIT=2$
-^SIGNAL=0$
---
-using --frontend ebmc

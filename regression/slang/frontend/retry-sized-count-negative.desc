@@ -1,8 +1,0 @@
-CORE
-retry-sized-count-negative.sv
---frontend slang --bound 5
-value must be positive
-^EXIT=2$
-^SIGNAL=0$
---
-using --frontend ebmc

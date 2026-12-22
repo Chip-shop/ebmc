@@ -1,6 +1,0 @@
-CORE
-main.sv
---frontend slang --resident-worker
---resident-worker takes only --resident-encoding and --frontend
-^EXIT=1$
-^SIGNAL=0$

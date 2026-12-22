@@ -1,8 +1,0 @@
-CORE
-checker-level.sv
---frontend slang-strict --bound 4
-slang frontend: checker always without a single posedge not supported
-^EXIT=2$
-^SIGNAL=0$
---
-using --frontend ebmc

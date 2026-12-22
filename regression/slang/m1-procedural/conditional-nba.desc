@@ -1,8 +1,0 @@
-CORE
-../../verilog/assignments/conditional-nba.sv
---frontend slang-strict --bound 3
-^\[main\.correct\].*: PROVED up to bound 3$
-^\[main\.wrong\].*: REFUTED$
-^\[main\.taken\].*: PROVED up to bound 3$
-^EXIT=10$
-^SIGNAL=0$

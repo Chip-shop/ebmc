@@ -1,6 +1,0 @@
-CORE
-udp-unsupported.sv
---frontend slang-strict
-slang frontend: nonbinary UDP output not supported
-^EXIT=2$
-^SIGNAL=0$

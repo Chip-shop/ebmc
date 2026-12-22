@@ -54,29 +54,9 @@ for word-level BMC, k-induction, random traces, and AIG BMC. MiniSAT is
 the default. New IC3 uses its bundled MiniSAT for the search. An alternate
 SAT backend can still be used when EBMC checks a witness after the search.
 
-### Optional slang frontend
+### Other Verilog front ends
 
-Use a separate checkout of slang v11.0.0, a C++20 compiler and CMake.
-From the EBMC repository root, apply the compatibility patch once and build
-the typed frontend into EBMC.
-
-    git -C "$SLANG_SOURCE" apply "$PWD/src/slang-to-ebmc/slang-v11-plena.patch"
-    make -C src SLANG=1 SLANG_SOURCE="$SLANG_SOURCE" CMAKE_ARGS=-DCMAKE_BUILD_TYPE=Release ebmc.dir
-    src/ebmc/ebmc --frontend slang --top top --bound 20 design.sv
-
-Use `--frontend slang-strict` for strict diagnostics. Both modes accept
-`--clock-aliases` to verify a single rising-edge clock domain through
-scalar connections. A Coral v1 contract implies alias checking and
-constrains test enable low and reset assertions to at least two low samples.
-Add `--clock-gate-start-reset` to require reset at the first sample. Omit
-`--reset`, `--cutpoint` and `-p` when using a contract.
-
-    cd regression/slang/clock-contract
-    ../../../src/ebmc/ebmc --frontend slang --top gated --clock-gate-contract gated.contract \
-      --clock-gate-start-reset --bound 8 --property gated.p_initial_two gated.sv
-
-Use `--assert-diagnostic-tasks warning,error` to check procedural calls
-as assertions. Select either name or both. This option and
-`--ignore-diagnostic-tasks` discard informational and unselected warning
-messages while preserving supported argument writes. An unselected
-procedural error is rejected.
+EBMC contains one Verilog front end. A program that links EBMC can add
+others: implement `typed_frontendt` (`src/verilog/typed_frontend.h`), pass
+the object to `register_typed_frontend()`, then call `ebmc_main()`
+(`src/ebmc/ebmc_parse_options.h`). `--frontend` selects one of them.

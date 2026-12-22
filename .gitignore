@@ -18,7 +18,6 @@ src/**/*.a
 src/**/*.d
 src/**/*.o
 src/ebmc/ebmc
-src/ebmc/.slang-enabled
 src/hw-cbmc/hw-cbmc
 src/vlindex/vlindex
 unit/**/*.d

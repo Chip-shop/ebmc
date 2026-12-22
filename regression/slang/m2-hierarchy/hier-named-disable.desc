@@ -1,8 +1,0 @@
-CORE
-hier-named-disable.sv
---frontend slang-strict --top main --bound 5
-^\[main\.assert\.1\].*: REFUTED$
-^EXIT=10$
-^SIGNAL=0$
---
-UNSUPPORTED

@@ -1,6 +1,0 @@
-CORE
-default.sv
---frontend slang-strict --bound 2
-^\[main\.check\].*: PROVED up to bound 2$
-^EXIT=0$
-^SIGNAL=0$

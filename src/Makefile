@@ -45,11 +45,3 @@ $(patsubst %, %_clean, $(DIRS)):
 .PHONY: cprover_clean
 cprover_clean:
 	$(MAKE) $(MAKEARGS) -C $(CPROVER_DIR) clean
-
-ifeq ($(SLANG),1)
-SLANG_SOURCE_ARG = $(if $(SLANG_SOURCE),SLANG_SOURCE="$(abspath $(SLANG_SOURCE))")
-.PHONY: slang-ebmc.dir
-ebmc.dir: slang-ebmc.dir
-slang-ebmc.dir:
-	$(MAKE) -C slang-to-ebmc $(SLANG_SOURCE_ARG)
-endif

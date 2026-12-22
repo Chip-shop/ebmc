@@ -1,8 +1,0 @@
-CORE
-../../verilog/tristate/unsupported.sv
---frontend slang-strict -DCHARGE --show-symbol-table
-delayed or strength-qualified net not supported
-^EXIT=2$
-^SIGNAL=0$
---
-using --frontend ebmc

@@ -1,2 +1,0 @@
---frontend slang
---warn-implicit-nets

@@ -1,8 +1,0 @@
-CORE
-main.sv
---frontend slang-strict -D PROCEDURAL_LOOP --bound 3
-^\[main\.check_y\].*: PROVED up to bound 3$
-^EXIT=0$
-^SIGNAL=0$
---
-using --frontend ebmc

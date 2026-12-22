@@ -1,6 +1,0 @@
-CORE
-ar-hier.sv
---frontend ebmc --top main --bound 5
-^\[main\.c\.p\] .*: REFUTED$
-^EXIT=10$
-^SIGNAL=0$
