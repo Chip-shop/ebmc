@@ -9,7 +9,6 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "ebmc_solver_factory.h"
 
 #include <util/arith_tools.h>
-#include <util/expr_iterator.h>
 
 #include <solvers/flattening/boolbv.h>
 #include <solvers/prop/prop.h>
@@ -27,34 +26,27 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "show_formula_solver.h"
 #include "solver_child_limit.h"
 
-#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <unordered_map>
 
 exprt finite_arrays(const exprt &expr)
 {
-  const auto constant_array = [](const exprt &e)
-  {
-    return e.id() == ID_array_of && e.type().find(ID_size).id() == ID_constant;
-  };
-  if(std::none_of(
-       expr.unique_depth_begin(), expr.unique_depth_end(), constant_array))
-    return expr;
-
-  // Rewrite each shared subexpression once.
-  std::unordered_map<exprt, exprt, irep_hash> done;
+  // Visit each shared node once, by identity: this runs on every constraint.
+  // An expression without a constant array comes back as the same node.
+  std::unordered_map<const void *, exprt> done;
   const auto rewrite = [&](auto &&self, const exprt &e) -> exprt
   {
     if(e.operands().empty())
       return e;
-    if(const auto it = done.find(e); it != done.end())
+    if(const auto it = done.find(&e.read()); it != done.end())
       return it->second;
     auto result = e;
     for(std::size_t i = 0; i < e.operands().size(); ++i)
-      if(auto op = self(self, e.operands()[i]); op != e.operands()[i])
+      if(auto op = self(self, e.operands()[i]);
+         &op.read() != &e.operands()[i].read())
         result.operands()[i] = std::move(op);
-    if(constant_array(e))
+    if(e.id() == ID_array_of && e.type().find(ID_size).id() == ID_constant)
     {
       const auto &array = to_array_type(e.type());
       const auto size =
@@ -62,7 +54,7 @@ exprt finite_arrays(const exprt &expr)
       result = array_exprt{
         exprt::operandst(size, to_array_of_expr(result).what()), array};
     }
-    return done.emplace(e, std::move(result)).first->second;
+    return done.emplace(&e.read(), std::move(result)).first->second;
   };
   return rewrite(rewrite, expr);
 }
