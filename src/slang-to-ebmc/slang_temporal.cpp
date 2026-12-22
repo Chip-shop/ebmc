@@ -1003,20 +1003,54 @@ std::map<const Expression *, uint32_t> history_frames(const AssertionExpr &a)
   return frames;
 }
 
-// Audit every timing control and clocking event across the elaborated design
-// with an allow-list of recognized single-clock forms. Anything outside the
-// allow-list sets `unrecognized` so callers fail closed.
+void clock_auditt::require_single(const SourceManager &sources) const
+{
+  if(domain() == domaint::single)
+    return;
+  const auto at =
+    location(sources, unresolved ? unresolved->first : clocks[1].location);
+  throw ebmc_errort{}.with_exit_code(2).with_location(at)
+    << "slang frontend: "
+    << (unresolved ? unresolved->second +
+                       " requires a verified pass-through, --slang-clock-mode "
+                       "multi or --clock-gate-contract"
+                   : "non-single-clock posedge not supported");
+}
+
+// Audit every timing control and clocking event across the elaborated design.
+// The cycle model ticks every process in every frame, so an edge that cannot
+// be traced to a top-level scalar input sets `unresolved`, never "no clock".
+// `unrecognized` is the stricter allow-list of the four-state cycle model.
 clock_auditt audit_clock_domains(Compilation &compilation)
 {
-  std::map<const Symbol *, const Symbol *> input_origins, aliases;
-  const auto alias = [&](const Symbol *to, const Expression &value)
+  // The only driver of a signal, if that is another scalar signal. A null
+  // source marks any other driver, or more than one.
+  struct linkt
   {
-    const auto *source =
-      scalar_clock_signal(&value.unwrapImplicitConversions());
-    if(auto [it, fresh] = aliases.emplace(to, source); !fresh)
-      it->second = nullptr;
+    const Symbol *source;
+    bool port;
   };
-  auto origin_visitor = makeVisitor(
+  std::set<const Symbol *> roots;
+  std::map<const Symbol *, linkt> links;
+  const auto link = [&](const Symbol *to, const Expression *value, bool input)
+  {
+    const auto *ref = value ? &value->unwrapImplicitConversions() : nullptr;
+    const linkt from{
+      scalar_clock_signal(ref),
+      input && ref && ref->kind == ExpressionKind::NamedValue};
+    if(auto [it, fresh] = links.emplace(to, from); !fresh)
+      it->second = {};
+  };
+  const auto drive = [&](const Expression &target, const Expression *value)
+  {
+    if(const auto *signal = scalar_clock_signal(&target))
+      return link(signal, value, false);
+    target.visit(makeVisitor(
+      [&](auto &, const NamedValueExpression &e) { links[&e.symbol] = {}; },
+      [&](auto &, const HierarchicalValueExpression &e)
+      { links[&e.symbol] = {}; }));
+  };
+  auto link_visitor = makeVisitor(
     [&](auto &v, const GenerateBlockSymbol &s)
     {
       if(!s.isUninstantiated)
@@ -1025,43 +1059,79 @@ clock_auditt audit_clock_domains(Compilation &compilation)
     [&](auto &v, const InstanceSymbol &instance)
     {
       for(const auto *p : instance.body.getPortList())
-        if(const auto *port = p->as_if<PortSymbol>();
-           port && port->internalSymbol &&
-           port->direction == ArgumentDirection::In &&
-           port->getType().getBitWidth() == 1)
+      {
+        const auto *port = p->as_if<PortSymbol>();
+        const auto *signal = port ? port->internalSymbol : nullptr;
+        const bool scalar = signal && port->getType().getBitWidth() == 1;
+        if(instance.isTopLevel())
         {
-          const auto *input = port->internalSymbol;
-          if(instance.isTopLevel())
-            input_origins.emplace(input, input);
-          else if(const auto *binding = instance.getPortConnection(*port))
-            if(const auto *actual = binding->getExpression())
-              if(
-                const auto *ref = actual->unwrapImplicitConversions()
-                                    .as_if<NamedValueExpression>())
-              {
-                if(auto it = input_origins.find(&ref->symbol);
-                   it != input_origins.end())
-                  input_origins.emplace(input, it->second);
-                else
-                  alias(input, *actual);
-              }
+          if(scalar && port->direction == ArgumentDirection::In)
+            roots.insert(signal);
+          continue;
         }
+        const auto *binding =
+          port ? instance.getPortConnection(*port) : nullptr;
+        const auto *actual = binding ? port_expression(*binding) : nullptr;
+        if(!actual)
+          continue;
+        if(port->direction != ArgumentDirection::In)
+        {
+          if(const auto *net = scalar_clock_signal(actual);
+             net && scalar && port->direction == ArgumentDirection::Out &&
+             signal->as_if<ValueSymbol>())
+          {
+            if(auto [it, fresh] = links.emplace(net, linkt{signal, false});
+               !fresh)
+              it->second = {};
+          }
+          else
+            drive(*actual, nullptr);
+        }
+        else if(scalar)
+          link(signal, actual, true);
+      }
       v.visitDefault(instance);
+    },
+    [&](auto &, const PrimitiveInstanceSymbol &gate)
+    {
+      for(const auto *e : gate.getPortConnections())
+        if(e)
+          if(const auto *a = e->as_if<AssignmentExpression>())
+            drive(a->left(), nullptr);
     },
     [&](auto &, const NetSymbol &net)
     {
-      if(net.getType().getBitWidth() == 1 && net.getInitializer())
-        alias(&net, *net.getInitializer());
+      if(net.getInitializer())
+        link(&net, net.getInitializer(), false);
     },
     [&](auto &, const ContinuousAssignSymbol &assign)
     {
-      if(const auto *a = assign.getAssignment().as_if<AssignmentExpression>();
-         a && !assign.getDelay() && !a->timingControl)
-        if(const auto *target = scalar_clock_signal(&a->left()))
-          alias(target, a->right());
+      if(const auto *a = assign.getAssignment().as_if<AssignmentExpression>())
+        drive(
+          a->left(),
+          assign.getDelay() || a->timingControl ? nullptr : &a->right());
     });
   for(const auto *top : compilation.getRoot().topInstances)
-    top->visit(origin_visitor);
+    top->visit(link_visitor);
+
+  // Follow single drivers to a top-level input that has no driver itself.
+  // The flag tells whether every step is an input port connection.
+  const auto resolve =
+    [&](const Symbol *signal) -> std::pair<const Symbol *, bool>
+  {
+    bool ports = true;
+    for(std::set<const Symbol *> seen; signal && seen.insert(signal).second;)
+    {
+      const auto it = links.find(signal);
+      if(it == links.end())
+        return {roots.count(signal) ? signal : nullptr, ports};
+      if(roots.count(signal))
+        break;
+      ports &= it->second.port;
+      signal = it->second.source;
+    }
+    return {nullptr, false};
+  };
 
   clock_auditt result;
   const auto mark_unrecognized = [&](SourceLocation at)
@@ -1072,41 +1142,47 @@ clock_auditt audit_clock_domains(Compilation &compilation)
       result.unrecognized_at = at;
     }
   };
+  const auto mark_unresolved = [&](SourceLocation at, std::string why)
+  {
+    mark_unrecognized(at);
+    if(!result.unresolved)
+      result.unresolved.emplace(at, std::move(why));
+  };
   const auto record_edge =
     [&](EdgeKind edge, const Symbol *sig, SourceLocation at)
   {
-    // Two distinct edges suffice for the model choice and its diagnostic.
-    if(result.clocks.size() == 2)
-      return;
-    auto it = input_origins.find(sig);
-    if(edge != EdgeKind::PosEdge || it == input_origins.end())
+    const auto [root, ports] = resolve(sig);
+    if(!root)
+      return mark_unresolved(
+        at,
+        sig ? "derived clock " + sig->getHierarchicalPath()
+            : "derived clock expression");
+    if(edge != EdgeKind::PosEdge || !ports)
       mark_unrecognized(at);
-    // Follow simple wires for detection only. A wire is still unrecognized
-    // for the stricter four-state cycle model and native retry checks.
-    std::set<const Symbol *> seen;
-    while(it == input_origins.end())
-    {
-      const auto link = aliases.find(sig);
-      if(link == aliases.end() || !link->second || !seen.insert(sig).second)
-        return;
-      sig = link->second;
-      it = input_origins.find(sig);
-    }
-    const auto *resolved = it->second;
     for(const auto &existing : result.clocks)
-      if(existing.edge == edge && existing.symbol == resolved)
+      if(existing.edge == edge && existing.symbol == root)
         return;
-    result.clocks.push_back({edge, resolved, std::string(resolved->name), at});
+    // Two distinct edges suffice for the model choice and its diagnostic.
+    if(result.clocks.size() < 2)
+      result.clocks.push_back({edge, root, std::string(root->name), at});
   };
   const auto record_clock_event = [&](const TimingControl &timing)
   {
     const auto at = timing.sourceRange.start();
+    const auto *ev = timing.as_if<SignalEventControl>();
     if(const auto *sig = process_edge(timing))
       record_edge(EdgeKind::PosEdge, sig, at);
-    else if(const auto *ev = timing.as_if<SignalEventControl>();
-            ev && ev->edge == EdgeKind::NegEdge && !ev->iffCondition &&
-            ev->expr.type->getBitWidth() == 1)
-      record_edge(ev->edge, ev->expr.getSymbolReference(), at);
+    else if(
+      ev && ev->edge == EdgeKind::NegEdge && !ev->iffCondition &&
+      ev->expr.type->getBitWidth() == 1)
+      record_edge(
+        ev->edge,
+        scalar_clock_signal(&ev->expr.unwrapImplicitConversions()),
+        at);
+    else if(ev && (ev->iffCondition || ev->edge == EdgeKind::BothEdges))
+      mark_unresolved(at, "qualified or dual-edge clock");
+    else if(ev && ev->edge != EdgeKind::None)
+      mark_unresolved(at, "derived clock expression");
     else
       mark_unrecognized(at);
   };
@@ -1120,14 +1196,18 @@ clock_auditt audit_clock_domains(Compilation &compilation)
     },
     [&](auto &v, const TimedStatement &s)
     {
-      if(const auto reset = async_reset(s, true))
-      {
-        record_edge(
-          reset->edge->edge, reset->clock, s.timing.sourceRange.start());
-        s.stmt.visit(v);
-        return;
-      }
-      v.visitDefault(s);
+      const auto reset = async_reset(s, true);
+      if(!reset)
+        return v.visitDefault(s);
+      const auto at = s.timing.sourceRange.start();
+      record_edge(reset->edge->edge, reset->clock, at);
+      // The reset itself can only change with the inputs of a cycle.
+      for(const auto *signal : reset->resets)
+        if(const auto [root, ports] = resolve(signal);
+           !root || !ports || root == resolve(reset->clock).first)
+          mark_unresolved(
+            at, "derived asynchronous reset " + signal->getHierarchicalPath());
+      s.stmt.visit(v);
     },
     [&](auto &, const ImplicitEventControl &) {},
     [&](auto &v, const DelayControl &t) { v.visitDefault(t); },
@@ -1141,9 +1221,11 @@ clock_auditt audit_clock_domains(Compilation &compilation)
     [&](auto &, const EventListControl &list)
     {
       // A matched asynchronous reset was consumed by the TimedStatement
-      // visitor. An unmatched list is not evidence of independent clocks.
+      // visitor. Any other list with an edge has no single clock.
       if(!level_sensitive(list))
-        mark_unrecognized(list.sourceRange.start());
+        mark_unresolved(
+          list.sourceRange.start(),
+          "event list without a matching asynchronous reset test");
     },
     [&](auto &v, const std::derived_from<TimingControl> auto &t)
     {

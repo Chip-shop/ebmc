@@ -27,10 +27,19 @@ namespace slang_to_ebmc
 using namespace slang;
 using namespace slang::ast;
 
+// Native EBMC can check a design with unsupported syntax. It drops the edge
+// of every process, so it must never retry a clock, reset or sampling gap.
+enum class gap_kindt
+{
+  syntax,
+  timing
+};
+
 struct lowering_gapt
 {
   source_locationt location;
   std::string construct;
+  gap_kindt kind = gap_kindt::syntax;
 };
 
 source_locationt location(const SourceManager &sources, SourceLocation loc);
@@ -76,8 +85,16 @@ struct async_resett
   bool canonical = true;
 };
 
+// The clock domains of an elaborated design. The cycle model is sound only
+// for `single`: there, every edge is proven to be the same edge of one input.
 struct clock_auditt
 {
+  enum class domaint
+  {
+    single,
+    multiple,
+    unresolved
+  };
   struct clockt
   {
     EdgeKind edge = EdgeKind::PosEdge;
@@ -86,8 +103,18 @@ struct clock_auditt
     SourceLocation location;
   };
   std::vector<clockt> clocks;
+  // An event without a proven top-level input edge, and why.
+  std::optional<std::pair<SourceLocation, std::string>> unresolved;
   bool unrecognized = false;
   SourceLocation unrecognized_at;
+  domaint domain() const
+  {
+    return unresolved           ? domaint::unresolved
+           : clocks.size() <= 1 ? domaint::single
+                                : domaint::multiple;
+  }
+  // Reject a design that the cycle model or native EBMC cannot represent.
+  void require_single(const SourceManager &) const;
   bool single_clock() const
   {
     return !unrecognized && clocks.size() <= 1;
@@ -153,6 +180,7 @@ struct recovery_statet
 {
   const bool strict;
   bool four_state = false;
+  bool inject = false; // The run with an injected default clock.
   std::vector<lowering_gapt> property_gaps{};
   // Report each construct once per source site, even across instances.
   // Retry still depends on the first widening in traversal order.
@@ -199,7 +227,14 @@ struct lowering_contextt
   using reset_elementst = std::map<std::optional<int64_t>, reset_targett>;
   std::map<const Symbol *, reset_elementst> reset_targets{};
 
-  [[noreturn]] void gap(SourceLocation at, std::string what) const;
+  [[noreturn]] void gap(
+    SourceLocation at,
+    std::string what,
+    gap_kindt kind = gap_kindt::syntax) const;
+  [[noreturn]] void timing_gap(SourceLocation at, std::string what) const
+  {
+    gap(at, std::move(what), gap_kindt::timing);
+  }
   void add(symbolt symbol);
   void check_attributes(const Symbol &s) const;
 };

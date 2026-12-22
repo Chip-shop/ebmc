@@ -798,6 +798,22 @@ TEST_CASE(
   }
 }
 
+// A design whose clocks are not proven to be one is never sent to native.
+static void require_clock_error(const cmdlinet &cmdline, const char *reason)
+{
+  null_message_handlert messages;
+  try
+  {
+    slang_elaborate(cmdline, messages);
+    FAIL("relaxed mode accepted an unproven clock");
+  }
+  catch(const ebmc_errort &error)
+  {
+    CHECK(error.exit_code() == 2);
+    CHECK(error.what().find(reason) != std::string::npos);
+  }
+}
+
 TEST_CASE(
   "A second clock in the inventory keeps an eligible property a gap",
   "[ebmc][verilog]")
@@ -836,34 +852,14 @@ TEST_CASE(
     CHECK(error.exit_code() == 2);
     CHECK(line == "2");
   }
-  // Relaxed: each property's own outcome. p itself must keep a gap.
+  // Relaxed: neither the cycle model nor native tells the clocks apart.
   const char *relaxed[] = {
     "ebmc", "--top", "main", "--frontend", "slang", path.c_str()};
   cmdlinet relaxed_cmdline;
   REQUIRE_FALSE(
     relaxed_cmdline.parse(6, relaxed, "(top):(frontend):(slang-clock-mode):"));
   relaxed_cmdline.set("slang-clock-mode", "single");
-  const auto model = slang_elaborate(relaxed_cmdline, messages);
-  REQUIRE(model.has_value());
-  std::vector<std::string> outcomes;
-  std::string p_gap = "missing";
-  for(const auto &entry : model->symbol_table.symbols)
-    if(entry.second.is_property)
-    {
-      const auto gap = id2string(entry.second.type.get("#slang_unsupported"));
-      outcomes.push_back(
-        id2string(entry.second.base_name) + "=" +
-        (gap.empty() ? std::string("lowered") : gap));
-      if(entry.second.base_name == "p")
-        p_gap = gap;
-    }
-  std::sort(outcomes.begin(), outcomes.end());
-  std::string list;
-  for(const auto &o : outcomes)
-    list += o + "; ";
-  WARN("gaps: " << list);
-  CHECK(p_gap != "missing");
-  CHECK_FALSE(p_gap.empty());
+  require_clock_error(relaxed_cmdline, "non-single-clock posedge");
 }
 
 TEST_CASE("Unrelated properties do not prevent safe retries", "[ebmc][verilog]")
@@ -1888,8 +1884,12 @@ TEST_CASE(
       }
       continue;
     }
-    const auto model = slang_elaborate(cmdline, messages);
-    CHECK(model.has_value() == (reason != "non-single-clock posedge"));
+    if(reason == "non-single-clock posedge")
+    {
+      require_clock_error(cmdline, "clock");
+      continue;
+    }
+    CHECK(slang_elaborate(cmdline, messages).has_value());
     if(!reason.empty())
       CHECK(output.str().find(reason) != std::string::npos);
     else
@@ -2026,7 +2026,8 @@ TEST_CASE(
     CAPTURE(mode);
     const char *argv[] = {"ebmc", "--frontend", mode, path.c_str()};
     cmdlinet cmdline;
-    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
+    REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):(slang-clock-mode):"));
+    cmdline.set("slang-clock-mode", "single");
     std::ostringstream output;
     stream_message_handlert messages{output};
     const std::string reason = !shape.lowered ? "statement Timed"
@@ -2053,6 +2054,12 @@ TEST_CASE(
             error.what().find(shape.strict.empty() ? reason : shape.strict) !=
             std::string::npos);
       }
+      continue;
+    }
+    const std::string name = shape.name;
+    if(name == "comb-clock" || name == "alias-event" || name == "coerced-clock")
+    {
+      require_clock_error(cmdline, "derived clock");
       continue;
     }
     const auto model = slang_elaborate(cmdline, messages);
@@ -2797,7 +2804,8 @@ endmodule
 static void require_property_gap(
   const std::string &source,
   const std::string &prop,
-  const char *reason)
+  const char *reason,
+  bool two_clocks = false)
 {
   temporary_filet fixture{"prop-gap", ".sv"};
   const auto path = fixture();
@@ -2811,7 +2819,9 @@ static void require_property_gap(
     cmdline.set("slang-clock-mode", "single");
     std::ostringstream output;
     stream_message_handlert messages{output};
-    if(cmdline.get_value("frontend") == "slang")
+    if(two_clocks && cmdline.get_value("frontend") == "slang")
+      require_clock_error(cmdline, "non-single-clock posedge");
+    else if(cmdline.get_value("frontend") == "slang")
     {
       const auto model = slang_elaborate(cmdline, messages);
       REQUIRE(model.has_value());
@@ -2857,7 +2867,8 @@ module main(input bit clk1, clk2, a);
 endmodule
 )",
     "c",
-    "conflicting named assertion clock");
+    "conflicting named assertion clock",
+    true);
   require_property_gap(
     R"(
 module main(input bit clk1, clk2, a, b);
@@ -2866,7 +2877,8 @@ module main(input bit clk1, clk2, a, b);
 endmodule
 )",
     "c",
-    "property Assert");
+    "property Assert",
+    true);
 }
 
 TEST_CASE("Parameter literal spelling drops across conversions", "[ebmc][verilog]")

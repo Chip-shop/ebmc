@@ -750,7 +750,7 @@ expr_lowerert::call(const CallExpression &expr, bool as_statement) const
       if(
         output && formal.get_bool(ID_input) &&
         ctx.reset_targets.contains(actual.getSymbolReference()))
-        ctx.gap(at, "inout argument writes async-reset variable");
+        ctx.timing_gap(at, "inout argument writes async-reset variable");
       auto target = expression(actual, !formal.get_bool(ID_input));
       if(!same_layout(target.type(), formal.type()))
         ctx.gap(at, "output conversion");

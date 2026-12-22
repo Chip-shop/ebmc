@@ -553,7 +553,7 @@ exprt expr_lowerert::sampling_edge(const TimingControl &control) const
     (event->edge != EdgeKind::PosEdge && event->edge != EdgeKind::NegEdge) ||
     event->iffCondition || event->expr.type->getBitWidth() != 1 ||
     has_effect(event->expr, false))
-    ctx.gap(at, "expected a scalar unqualified edge");
+    ctx.timing_gap(at, "expected a scalar unqualified edge");
   auto level = expression(event->expr);
   if(const auto *source = ctx.design.event_clocks->event_source(event->expr))
     level = ctx.symbols.lookup_ref(ctx.identifiers.at(source)).symbol_expr();
@@ -569,14 +569,14 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
 {
   const auto at = call.sourceRange.start();
   if(ctx.semantics.multi_clock && !samples.edge)
-    ctx.gap(at, "sampled history outside a clocked predicate");
+    ctx.timing_gap(at, "sampled history outside a clocked predicate");
   const auto name = call.getSubroutineName();
   // Concurrent assertion operands already denote the current sampled
   // frame. There is no history register for $sampled (16.9.3).
   if(name == "$sampled")
   {
     if((!samples.active && !samples.edge) || call.arguments().size() != 1)
-      ctx.gap(at, "unclocked or malformed $sampled");
+      ctx.timing_gap(at, "unclocked or malformed $sampled");
     auto value = expression(*call.arguments().front());
     if(samples.control)
     {
@@ -599,17 +599,17 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   const bool four = ctx.semantics.four_state;
   // Separate instance bodies require a verified shared sampling clock.
   if(!samples.edge && !samples.shared)
-    ctx.gap(at, "sampled history across instances");
+    ctx.timing_gap(at, "sampled history across instances");
   auto args = call.arguments();
   // In explicit slots, a legal argument event belongs only to this call.
   const bool explicit_clock =
     args.back()->kind == ExpressionKind::ClockingEvent;
   if(samples.control && !explicit_clock)
-    ctx.gap(at, "unclocked history in assertion control");
+    ctx.timing_gap(at, "unclocked history in assertion control");
   if(explicit_clock)
   {
     if(!samples.active && !samples.edge)
-      ctx.gap(at, "explicit sampling clock outside an assertion");
+      ctx.timing_gap(at, "explicit sampling clock outside an assertion");
     args = args.first(args.size() - 1);
   }
   const auto present = [&](size_t i)
@@ -618,7 +618,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   // With no explicit event the gate advances on the verified assertion
   // clock. Procedural history alone cannot establish this event.
   if(gated && !samples.active && !samples.edge)
-    ctx.gap(at, "sample gate outside a clocked assertion");
+    ctx.timing_gap(at, "sample gate outside a clocked assertion");
 
   const auto depth =
     present(1) ? integer_constant(*args[1]) : std::optional<int64_t>{1};
@@ -639,7 +639,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   }
   const auto &input = *operand;
   if(!input.type->isIntegral())
-    ctx.gap(at, "non-two-state sample");
+    ctx.timing_gap(at, "non-two-state sample");
   // The observable async-reset wire has no declaration initializer of its
   // own. For cold history use the declared default, never the reset mux.
   std::optional<exprt> cold;
@@ -658,7 +658,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
       if(
         aggregate(symbol.type) || !value.isInteger() ||
         value.integer().hasUnknown() || !eval.getAllDiagnostics().empty())
-        ctx.gap(at, "nonconstant cold sample");
+        ctx.timing_gap(at, "nonconstant cold sample");
       cold = types.literal(value.integer(), symbol.type, at);
     }
     else if(input.type->isFourState())
@@ -684,7 +684,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
     }
   }
   if(!four && !samples.edge && gated && input.type->isFourState() && !cold)
-    ctx.gap(at, "unknown gated sample default");
+    ctx.timing_gap(at, "unknown gated sample default");
   const bool rose = samples.monitor && name == "$rose" && ref &&
                     ctx.design.top_inputs.contains(&ref->symbol) &&
                     input.type->isFourState() && input.type->getBitWidth() == 1;
@@ -701,7 +701,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
       // No declaration default exists for a sampled monitor expression.
       // Keep the old guard for procedural history and direct signal reads.
       if(!samples.monitor || !past || ref)
-        ctx.gap(at, "non-two-state sample");
+        ctx.timing_gap(at, "non-two-state sample");
       unknown = true;
     }
   }
@@ -723,7 +723,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
       cold = integral_operand(*cold);
   }
   if(aggregate(value.type()) || (!four && is_four_valued(value)))
-    ctx.gap(at, "aggregate or four-state sample");
+    ctx.timing_gap(at, "aggregate or four-state sample");
   // IEEE 1800 16.5.1: evaluate the expression with each static variable
   // at its declaration default. Slang handles casts, selects and widths.
   // Keep the native zero history for zero defaults and warm-only samples.
@@ -745,13 +745,13 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
           throw verilog_injection_unsupportedt{
             "nonconstant cold sample of " + std::string(var->name)};
         if(var->lifetime != VariableLifetime::Static)
-          ctx.gap(at, "automatic cold sample");
+          ctx.timing_gap(at, "automatic cold sample");
         if(const auto *init = var->getInitializer())
         {
           EvalContext constants(var->getParentScope()->asSymbol());
           auto result = init->eval(constants);
           if(!result || !constants.getAllDiagnostics().empty())
-            ctx.gap(at, "nonconstant cold sample");
+            ctx.timing_gap(at, "nonconstant cold sample");
           return result;
         }
       }
@@ -788,7 +788,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
                                       d.code != diag::IndexOOB &&
                                       d.code != diag::RangeOOB);
                             }))
-      ctx.gap(at, "nonconstant cold sample");
+      ctx.timing_gap(at, "nonconstant cold sample");
     if(!four && def.integer().hasUnknown() && !cold)
       ctx.gap(
         at,
@@ -1538,7 +1538,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
                !ctx.design.same_clock(
                  samples.active,
                  ctx.design.canonical(process_edge(block.getEvent())))))
-        ctx.gap(at, "clocking variable outside its sampling event");
+        ctx.timing_gap(at, "clocking variable outside its sampling event");
       return expression(*input->getInitializer());
     }
     // A modport view has no storage. Follow the bound expression even for
@@ -1615,7 +1615,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
             ctx.design.timed_initials.contains(writer) ||
             writer->getParentScope()->getContainingInstance() !=
               ref->symbol.getParentScope()->getContainingInstance())))
-          ctx.gap(at, "outside write to async-reset variable");
+          ctx.timing_gap(at, "outside write to async-reset variable");
         return ctx.symbols.lookup_ref(whole->second.backing).symbol_expr();
       }
     return ctx.symbols.lookup_ref(found->second).symbol_expr();
@@ -2422,7 +2422,7 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
           lane == it->second.end() || procedure.subroutine ||
           has_effect(s->selector(), false, &ctx.design) ||
           lane->second.owner != procedure.process)
-          ctx.gap(at, "outside write to async-reset element");
+          ctx.timing_gap(at, "outside write to async-reset element");
         return ctx.symbols.lookup_ref(lane->second.backing).symbol_expr();
       }
     auto src = expression(s->value(), as_lvalue);

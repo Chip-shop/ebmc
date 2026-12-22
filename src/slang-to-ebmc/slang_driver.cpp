@@ -35,10 +35,12 @@ source_locationt location(const SourceManager &sources, SourceLocation loc)
   return result;
 }
 
-[[noreturn]] void
-lowering_contextt::gap(SourceLocation at, std::string what) const
+[[noreturn]] void lowering_contextt::gap(
+  SourceLocation at,
+  std::string what,
+  gap_kindt kind) const
 {
-  throw lowering_gapt{location(sources, at), std::move(what)};
+  throw lowering_gapt{location(sources, at), std::move(what), kind};
 }
 } // namespace slang_to_ebmc
 
@@ -402,16 +404,27 @@ static std::optional<verilog_elaborationt> elaborate(
   clock_auditt audit;
   if(
     !force_multi && !compilation->hasFatalErrors() &&
-    compilation->getRoot().topInstances.size() == 1 &&
     !cmdline.isset("clock-aliases") && !cmdline.isset("clock-gate-contract"))
     audit = audit_clock_domains(*compilation);
-  const bool detected = mode == "auto" && audit.clocks.size() > 1;
+  const bool detected = mode == "auto" &&
+                        audit.domain() != clock_auditt::domaint::single &&
+                        compilation->getRoot().topInstances.size() == 1;
   const bool multi_clock = force_multi || detected;
   const bool required = multi_clock || slang_requires_lowering(cmdline);
   if(detected)
-    message.status() << "slang frontend: multiple clock edges ("
-                     << audit.clocks[0].label << ", " << audit.clocks[1].label
-                     << "), using event-slot mode" << messaget::eom;
+  {
+    auto &status = message.status();
+    if(audit.clocks.size() > 1)
+      status << "slang frontend: multiple clock edges ("
+             << audit.clocks[0].label << ", " << audit.clocks[1].label << ')';
+    else
+    {
+      status.source_location =
+        location(driver.sourceManager, audit.unresolved->first);
+      status << "slang frontend: " << audit.unresolved->second;
+    }
+    status << ", using event-slot mode" << messaget::eom;
+  }
   // Slot zero establishes the initialized image before any FF edge.
   if(!strict || multi_clock)
     driver.options
@@ -420,13 +433,10 @@ static std::optional<verilog_elaborationt> elaborate(
 
   // A native retry drops event controls too. Check the clocks after
   // existing errors and retry hazards, before either frontend can proceed.
-  auto check_edges = [&](analysis::AnalysisManager &am)
+  const auto check_edges = [&]
   {
-    if(
-      !multi_clock && !cmdline.isset("clock-aliases") &&
-      !cmdline.isset("clock-gate-contract"))
-      for(const auto *top : compilation->getRoot().topInstances)
-        clock_linkst(am, *top).check_derived(*top, driver.sourceManager);
+    if(!multi_clock)
+      audit.require_single(driver.sourceManager);
   };
   // Classify by the driver's effective severity: slang counts issued errors
   // by default severity, which misses the promoted out-of-range warnings.
@@ -557,11 +567,28 @@ static std::optional<verilog_elaborationt> elaborate(
         other |= !clockless_invariant(d, *compilation) &&
                  driver.diagEngine.getSeverity(d.code, d.location) >=
                    DiagnosticSeverity::Error;
-      if(!other)
-        check_edges(analysis);
     }
     if(!other && (limit || oob || enum_range))
     {
+      if(limit)
+      {
+        // Native elaborates the iterations beyond the limit as well, so
+        // audit their clocks too.
+        driver.options.maxGenerateSteps = 1u << 20;
+        const auto full = driver.createCompilation();
+        const auto &rest = full->getAllDiagnostics();
+        if(std::any_of(
+             rest.begin(),
+             rest.end(),
+             [](const Diagnostic &d)
+             { return d.code == diag::MaxGenerateStepsExceeded; }))
+          throw ebmc_errort{}.with_exit_code(2).with_location(
+            location(driver.sourceManager, limit))
+            << "slang frontend: generate loop beyond the clock audit not "
+               "supported";
+        audit = audit_clock_domains(*full);
+      }
+      check_edges();
       check_assertion_bindings(
         *compilation,
         driver.sourceManager,
@@ -649,7 +676,7 @@ static std::optional<verilog_elaborationt> elaborate(
     {
       check_assertion_bindings(
         *compilation, driver.sourceManager, assertion_checkt::retry, message);
-      check_edges(analysis);
+      check_edges();
       const auto warnings = driver.textDiagClient->getString();
       if(!warnings.empty())
         message.warning() << warnings << messaget::eom;
@@ -716,11 +743,7 @@ static std::optional<verilog_elaborationt> elaborate(
       result,
       open && !multi_clock ? &scopes : nullptr);
     // A module-local cycle check can miss different origins in siblings.
-    if(!multi_clock && strict && audit.clocks.size() > 1)
-      throw lowering_gapt{
-        location(driver.sourceManager, audit.clocks[1].location),
-        "non-single-clock posedge"};
-    check_edges(analysis);
+    check_edges();
     if(result.clock_gate)
       message.status() << "coral-w4-env1-env2.v1 ENV1 "
                        << result.clock_gate->test << "=0 | ENV2 "
@@ -747,12 +770,13 @@ static std::optional<verilog_elaborationt> elaborate(
   {
     if(inject)
       return {};
-    if(strict || required)
+    // Native would check the design without the clock that was rejected here.
+    if(strict || required || e.kind == gap_kindt::timing)
       throw ebmc_errort{}.with_exit_code(2).with_location(e.location)
         << "slang frontend: " << e.construct << " not supported";
     check_assertion_bindings(
       *compilation, driver.sourceManager, assertion_checkt::retry, message);
-    check_edges(analysis);
+    check_edges();
     auto &warning = message.warning();
     warning.source_location = e.location;
     warning << "slang frontend: " << e.construct << " at "

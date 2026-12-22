@@ -1,12 +1,9 @@
 CORE
 default-clock-event.sv
---frontend slang --slang-default-clock clk -D IFF --bound 5
-^file .*default-clock-event.sv line 15 column \d+: slang frontend: property without a clocking event \(AssertionNoClock\); using --frontend ebmc for this design$
-^file .*default-clock-event.sv line 13: syntax error, unexpected iff
-^EXIT=1$
+--frontend slang --slang-default-clock clk -D IFF --bound 5 --slang-clock-mode single
+^file default-clock-event\.sv line \d+ column \d+: error: slang frontend: qualified or dual-edge clock requires .*$
+^EXIT=2$
 ^SIGNAL=0$
 --
-slang frontend: unclocked properties use default clocking
---
-Today's exact output: the native parser has no iff in an event control, so the
-fallback ends in its parse error. The row pins that the option vetoes the iff.
+using --frontend ebmc
+^\[.*: (PROVED|REFUTED)

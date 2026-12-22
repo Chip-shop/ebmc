@@ -1506,7 +1506,7 @@ const SignalEventControl &module_contextt::posedge(
   if(
     !signal || signal->kind == SymbolKind::Parameter ||
     (clock && !ctx.design.same_clock(clock, ctx.design.canonical(signal))))
-    ctx.gap(timing.sourceRange.start(), "non-single-clock posedge");
+    ctx.timing_gap(timing.sourceRange.start(), "non-single-clock posedge");
   return *event;
 }
 
@@ -1516,18 +1516,19 @@ exprt statement_lowerert::event_term(
 {
   const auto *event = timing.as_if<SignalEventControl>();
   if(!event)
-    ctx.gap(
+    ctx.timing_gap(
       timing.sourceRange.start(),
       "timing control " + std::string(toString(timing.kind)));
   if(event->iffCondition || event->edge == EdgeKind::BothEdges)
-    ctx.gap(timing.sourceRange.start(), "qualified sensitivity event");
+    ctx.timing_gap(timing.sourceRange.start(), "qualified sensitivity event");
 
   if(const auto *clock = process_edge(timing);
      ctx.design.clocks && clock && clock != reset)
   {
     // A gated edge must have been lowered with its enable by gated_statement.
     if(ctx.design.clocks->data_use(event->expr))
-      ctx.gap(timing.sourceRange.start(), "unsupported gated clock event");
+      ctx.timing_gap(
+        timing.sourceRange.start(), "unsupported gated clock event");
     const auto *source = ctx.design.canonical(clock);
     return node(
       ID_posedge,
@@ -2074,7 +2075,7 @@ void statement_lowerert::timed_initial(
   if(
     !sva.shared_clock(clock) ||
     !ctx.design.top_inputs.count(ctx.design.input_origins.at(clock)))
-    ctx.gap(p.location, "unverified initial process clock");
+    ctx.timing_gap(p.location, "unverified initial process clock");
   current.clock = clock;
   const auto loc = location(ctx.sources, p.location);
   const auto temp = [&](const typet &type)
@@ -2262,7 +2263,7 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
       !process_edge(timed->timing) && !(ff && async_reset(*timed)))
       ctx.gap(at, "non-primary or asynchronous event with --four-state");
     if(legacy && current.names.in_checker() && !process_edge(timed->timing))
-      ctx.gap(at, "checker always without a single posedge");
+      ctx.timing_gap(at, "checker always without a single posedge");
     if(ctx.design.clocks)
       if(auto gated = ctx.design.clocks->gated_statement(*this, p, *timed))
       {
@@ -2290,7 +2291,8 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
     else if(reset_clock && current.reset_domain(ctx.design, reset_clock))
     {
       if(current.clock && current.clock != reset_clock)
-        ctx.gap(timed->timing.sourceRange.start(), "non-single-clock posedge");
+        ctx.timing_gap(
+          timed->timing.sourceRange.start(), "non-single-clock posedge");
       current.clock = reset_clock;
       guard = node(ID_verilog_event, bool_typet{}, {event_term(*reset->edge)});
     }
@@ -2305,7 +2307,7 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
     {
       current.process_clock = ctx.design.canonical(process_edge(timed->timing));
       if(reset && reset->resets.size() != 1)
-        ctx.gap(at, "multiple async resets in legacy always");
+        ctx.timing_gap(at, "multiple async resets in legacy always");
       guard =
         legacy_event(timed->timing, reset ? reset->resets.front() : nullptr);
     }

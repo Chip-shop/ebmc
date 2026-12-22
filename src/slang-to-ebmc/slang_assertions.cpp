@@ -900,7 +900,7 @@ exprt sva_lowerert::named_call(
     ctx.gap(at, "recursive named assertion");
   if(
     (clock || !body.as_if<SimpleAssertionExpr>()) && !assertions.samples.active)
-    ctx.gap(at, "unverified named assertion clock");
+    ctx.timing_gap(at, "unverified named assertion clock");
   if(call.symbol.kind == SymbolKind::AssertionPort)
   {
     if(sequence && !call.type->isSequenceType())
