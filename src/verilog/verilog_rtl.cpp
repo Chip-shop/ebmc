@@ -1088,11 +1088,18 @@ exprt verilog_rtl_buildert::bind_value(
 
   // A module wire has one value per cycle. A local assertion variable
   // can have a different value for each overlapping sequence match.
-  if(std::any_of(
-       value.unique_depth_begin(),
-       value.unique_depth_end(),
-       [](const exprt &op) { return op.id() == ID_sva_local; }))
-    return value;
+  std::unordered_set<exprt, irep_hash> visited;
+  std::vector<const exprt *> pending{&value};
+  while(!pending.empty())
+  {
+    const exprt &op = *pending.back();
+    pending.pop_back();
+    if(op.id() == ID_sva_local)
+      return value;
+    if(visited.insert(op).second)
+      for(const auto &sub : op.operands())
+        pending.push_back(&sub);
+  }
 
   auto existing = auxiliary_wires.find(value);
   if(existing != auxiliary_wires.end())
