@@ -30,6 +30,7 @@ SRC += ebmc/bdd_model_checker.cpp \
        verilog/indexed_part_select.cpp \
        verilog/parameter_port_kind.cpp \
        verilog/preprocessor.cpp \
+       verilog/typed_frontend.cpp \
        verilog/typename.cpp \
        verilog/verilog_constant_folding.cpp \
        verilog/verilog_expr.cpp \
