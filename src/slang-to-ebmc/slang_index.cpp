@@ -230,11 +230,9 @@ void design_indext::index_process(
       {
         auto &domain = process_clocks[module];
         const auto reset = async_reset(*stmt);
-        const auto *signal =
-          clocks ? clocks->process_clock(*stmt)
-          : reset && p.procedureKind == ProceduralBlockKind::AlwaysFF
-            ? reset->clock
-            : process_edge(stmt->timing);
+        const auto *signal = clocks  ? clocks->process_clock(*stmt)
+                             : reset ? reset->clock
+                                     : process_edge(stmt->timing);
         if(!signal || (domain.signal && !same_clock(domain.signal, signal)))
           domain.mixed = true;
         else

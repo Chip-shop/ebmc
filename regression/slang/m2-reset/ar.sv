@@ -1,4 +1,4 @@
-// Canonical always_ff has immediate reset visibility. Legacy always keeps both edges.
+// A canonical process has immediate reset visibility, also as a legacy always.
 `ifdef LEGACY
 `define FF always
 `else

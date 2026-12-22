@@ -305,7 +305,7 @@ verilog_statementt statement_lowerert::while_loop(
   return result;
 }
 
-static std::pair<const ValueSymbol *, const Expression *>
+std::pair<const ValueSymbol *, const Expression *>
 loop_initializer(const ForLoopStatement &loop)
 {
   if(loop.loopVars.size() == 1)
@@ -1510,9 +1510,7 @@ const SignalEventControl &module_contextt::posedge(
   return *event;
 }
 
-exprt statement_lowerert::event_term(
-  const TimingControl &timing,
-  const Symbol *reset) const
+exprt statement_lowerert::event_term(const TimingControl &timing) const
 {
   const auto *event = timing.as_if<SignalEventControl>();
   if(!event)
@@ -1522,8 +1520,7 @@ exprt statement_lowerert::event_term(
   if(event->iffCondition || event->edge == EdgeKind::BothEdges)
     ctx.timing_gap(timing.sourceRange.start(), "qualified sensitivity event");
 
-  if(const auto *clock = process_edge(timing);
-     ctx.design.clocks && clock && clock != reset)
+  if(const auto *clock = process_edge(timing); ctx.design.clocks && clock)
   {
     // A gated edge must have been lowered with its enable by gated_statement.
     if(ctx.design.clocks->data_use(event->expr))
@@ -1629,9 +1626,7 @@ verilog_statementt statement_lowerert::timed_body(const TimedStatement &timed)
   return statement(timed.stmt, true);
 }
 
-exprt statement_lowerert::legacy_event(
-  const TimingControl &timing,
-  const Symbol *reset) const
+exprt statement_lowerert::legacy_event(const TimingControl &timing) const
 {
   if(timing.kind == TimingControlKind::ImplicitEvent)
     return typecast_exprt{exprt{ID_verilog_star_event, typet{}}, bool_typet{}};
@@ -1642,7 +1637,7 @@ exprt statement_lowerert::legacy_event(
   if(const auto *list = timing.as_if<EventListControl>())
   {
     for(const auto *event : list->events)
-      terms.push_back(event_term(*event, reset));
+      terms.push_back(event_term(*event));
   }
   else
     terms.push_back(event_term(timing));
@@ -2298,7 +2293,7 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
     if(
       ctx.semantics.four_state && !ctx.semantics.multi_clock &&
       timed->timing.kind != TimingControlKind::ImplicitEvent &&
-      !process_edge(timed->timing) && !(ff && async_reset(*timed)))
+      !process_edge(timed->timing) && !async_reset(*timed))
       ctx.gap(at, "non-primary or asynchronous event with --four-state");
     if(legacy && current.names.in_checker() && !process_edge(timed->timing))
       ctx.timing_gap(at, "checker always without a single posedge");
@@ -2311,11 +2306,10 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
         return;
       }
     exprt guard;
-    const auto reset = !ctx.semantics.multi_clock && (ff || ctx.design.clocks)
-                         ? async_reset(*timed)
-                         : std::nullopt;
+    const auto reset =
+      ctx.semantics.multi_clock ? std::nullopt : async_reset(*timed);
     const auto *reset_clock =
-      ff && reset ? ctx.design.canonical(reset->clock) : nullptr;
+      reset ? ctx.design.canonical(reset->clock) : nullptr;
     if(ctx.semantics.multi_clock)
     {
       if(!ff && level_sensitive(timed->timing))
@@ -2334,7 +2328,7 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
       current.clock = reset_clock;
       guard = node(ID_verilog_event, bool_typet{}, {event_term(*reset->edge)});
     }
-    else if(ff)
+    else if(ff || reset)
     {
       current.posedge(ctx, timed->timing);
       current.clock = ctx.design.canonical(process_edge(timed->timing));
@@ -2344,13 +2338,13 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
     else
     {
       current.process_clock = ctx.design.canonical(process_edge(timed->timing));
-      if(reset && reset->resets.size() != 1)
-        ctx.timing_gap(at, "multiple async resets in legacy always");
-      guard =
-        legacy_event(timed->timing, reset ? reset->resets.front() : nullptr);
+      guard = legacy_event(timed->timing);
     }
-    if(ff)
+    if(ff || reset)
+    {
+      item.id(ID_verilog_always_ff);
       current.process_clock = current.clock;
+    }
     verilog_statementt event_guard{ID_event_guard};
     if(current.process_clock && process_edge(timed->timing))
       sva.guard_history(timed->stmt);
