@@ -2067,6 +2067,13 @@ exprt expr_lowerert::expression(const Expression &e, bool as_lvalue) const
       ctx.gap(at, "binary operator " + std::string(toString(b->op)));
     auto lhs = expression(b->left());
     auto rhs = expression(b->right());
+    // A shift distance is always unsigned (IEEE 1800-2017 11.4.10). The
+    // solver would take a negative constant as zero.
+    if(
+      (id == ID_shl || id == ID_lshr || id == ID_ashr) &&
+      rhs.type().id() == ID_signedbv)
+      rhs = typecast_exprt{
+        rhs, unsignedbv_typet{to_signedbv_type(rhs.type()).width()}};
     if(ctx.semantics.four_state && (id == ID_div || id == ID_mod))
     {
       // Even two binary operands can produce X. Coerce only the result.

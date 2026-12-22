@@ -2009,8 +2009,13 @@ exprt verilog_lowering_node(exprt expr)
   {
     if(is_four_valued(node.type()))
       return aval_bval(to_shift_expr(expr));
-    else
-      return expr;
+
+    // The distance is always unsigned (IEEE 1800-2017 11.4.10).
+    auto &distance = to_shift_expr(expr).distance();
+    if(distance.type().id() == ID_signedbv)
+      distance = typecast_exprt{
+        distance, unsignedbv_typet{to_signedbv_type(distance.type()).width()}};
+    return expr;
   }
   else if(expr.id() == ID_zero_extend)
   {
