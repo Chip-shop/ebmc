@@ -51,7 +51,6 @@ protected:
 
 public:
   clock_linkst(analysis::AnalysisManager &, const InstanceSymbol &);
-  void check_derived(const InstanceSymbol &, const SourceManager &) const;
 };
 
 // Optional single-clock proof. Only verified scalar pass-throughs can

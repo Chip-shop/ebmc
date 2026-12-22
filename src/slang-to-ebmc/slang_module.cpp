@@ -479,7 +479,7 @@ void loweringt::declare_reset(
       return;
   }
   const auto reject = [&]
-  { ctx.gap(p.location, "async-reset always_ff body not canonical"); };
+  { ctx.timing_gap(p.location, "async-reset always_ff body not canonical"); };
   if(!reset->canonical)
     reject();
   std::set<const Symbol *> origins;
@@ -493,7 +493,7 @@ void loweringt::declare_reset(
       origin == design.input_origins.end() ||
       !design.top_inputs.count(origin->second) ||
       !origins.insert(origin->second).second)
-      ctx.gap(p.location, "non-single-clock posedge");
+      ctx.timing_gap(p.location, "non-single-clock posedge");
   }
 
   // Every asynchronous arm must assign the same set of targets once.
@@ -810,7 +810,7 @@ void loweringt::declaration_item(const ValueSymbol &s)
       // left bound, packed arrays at the right.
       const auto range = s.getType().getFixedRange();
       if(elements.size() != range.width())
-        ctx.gap(s.location, "async-reset always_ff body not canonical");
+        ctx.timing_gap(s.location, "async-reset always_ff body not canonical");
       exprt::operandst parts;
       for(const auto &[index, target] : elements)
         parts.push_back(mux(target));
@@ -2174,7 +2174,7 @@ symbol_tablet loweringt::run(
                              result.semantics.four_state;
   // No lost native verdict: an unsupported property still sends the
   // injected design to native as a whole, as the AssertionNoClock fallback.
-  if(inject)
+  if((lowering.ctx.recovery.inject = inject))
     lowering.ctx.recovery.widen(top.location, "default clock injection");
   lowering.scopes = snapshot_scopes;
   lowering.analysis_manager = &analysis;
@@ -2243,7 +2243,14 @@ symbol_tablet loweringt::lower_modules(std::vector<modulet> &modules)
   }
   // No lost native verdict: with an unsupported property, a design that a
   // widening used to send to native still takes the whole-design fallback.
-  if(recovery.first_widening && !recovery.property_gaps.empty())
+  // Native cannot check a property with a timing gap: keep it unsupported.
+  if(
+    recovery.first_widening && !recovery.property_gaps.empty() &&
+    (recovery.inject ||
+     std::none_of(
+       recovery.property_gaps.begin(),
+       recovery.property_gaps.end(),
+       [](const lowering_gapt &g) { return g.kind == gap_kindt::timing; })))
     ctx.gap(
       recovery.first_widening->first,
       recovery.first_widening->second + " with an unsupported " +

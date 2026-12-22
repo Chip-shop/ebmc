@@ -805,10 +805,18 @@ const Symbol *clock_passt::process_clock(const TimedStatement &timed) const
   if(edge && !gated_clock_enable(edge->expr).empty())
     return master; // gated_statement checks polarity, reset and ownership.
   if(const auto reset = async_reset(timed))
+  {
+    if(!clock_gate)
+      for(const auto *signal : reset->resets)
+        if(!clock_source(signal->as<ValueSymbol>()))
+          ctx.timing_gap(
+            signal->location,
+            "derived asynchronous reset " + signal->getHierarchicalPath());
     return canonical(reset->clock);
+  }
   if(const auto *clock = process_edge(timed.timing))
     return canonical(clock);
-  ctx.gap(
+  ctx.timing_gap(
     timed.timing.sourceRange.start(),
     "multiple clock domains or unrecognized asynchronous reset");
 }

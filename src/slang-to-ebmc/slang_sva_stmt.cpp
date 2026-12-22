@@ -117,7 +117,7 @@ void sva_lowerert::clocking_item(const ClockingBlockSymbol &block)
       ? block.getSyntax()->as_if<syntax::ClockingDeclarationSyntax>()
       : nullptr;
   if(!decl)
-    ctx.gap(block.location, "unsupported clocking block");
+    ctx.timing_gap(block.location, "unsupported clocking block");
   if(!decl->items.empty())
   {
     // Only inputs sampled at the modeled tick can alias their source.
@@ -137,7 +137,7 @@ void sva_lowerert::clocking_item(const ClockingBlockSymbol &block)
     if(
       !supported(block.getDefaultInputSkew()) ||
       block.getDefaultOutputSkew().hasValue())
-      ctx.gap(block.location, "unsupported clocking block");
+      ctx.timing_gap(block.location, "unsupported clocking block");
     for(const auto &member : block.members())
     {
       ctx.check_attributes(member);
@@ -146,10 +146,10 @@ void sva_lowerert::clocking_item(const ClockingBlockSymbol &block)
         !input || input->direction != ArgumentDirection::In ||
         !supported(input->inputSkew) || !input->getInitializer() ||
         has_effect(*input->getInitializer(), false))
-        ctx.gap(member.location, "unsupported clocking block");
+        ctx.timing_gap(member.location, "unsupported clocking block");
     }
     if(!ctx.semantics.multi_clock && !shared_clock(clocking_block(block)))
-      ctx.gap(block.location, "unverified clocking block clock");
+      ctx.timing_gap(block.location, "unverified clocking block clock");
   }
   if(ctx.semantics.multi_clock || (decl->items.empty() && ctx.recovery.strict))
     clocking_block(block);
@@ -167,7 +167,7 @@ const Symbol *sva_lowerert::clocking_block(const ClockingBlockSymbol &block)
     !decl->parent ||
     (decl->parent->kind != syntax::SyntaxKind::ModuleDeclaration &&
      decl->parent->kind != syntax::SyntaxKind::InterfaceDeclaration))
-    ctx.gap(block.location, "unsupported clocking block");
+    ctx.timing_gap(block.location, "unsupported clocking block");
   if(ctx.semantics.multi_clock)
   {
     exprs.sampling_edge(block.getEvent());
@@ -175,7 +175,7 @@ const Symbol *sva_lowerert::clocking_block(const ClockingBlockSymbol &block)
   }
   const auto &event = current.posedge(ctx, block.getEvent());
   if(ctx.design.clocks && ctx.design.clocks->data_use(event.expr))
-    ctx.gap(block.location, "gated clocking block");
+    ctx.timing_gap(block.location, "gated clocking block");
   return ctx.design.canonical(process_edge(block.getEvent()));
 }
 
@@ -185,7 +185,7 @@ const Symbol *sva_lowerert::assertion_clock(const TimingControl &timing)
     return clocking_block(*block);
   const auto &event = current.posedge(ctx, timing);
   if(ctx.design.clocks && ctx.design.clocks->data_use(event.expr))
-    ctx.gap(timing.sourceRange.start(), "nested gated assertion clock");
+    ctx.timing_gap(timing.sourceRange.start(), "nested gated assertion clock");
   return ctx.design.canonical(process_edge(timing));
 }
 
@@ -793,7 +793,7 @@ exprt sva_lowerert::triggered(const CallExpression &call, AssertionKind kind)
                       ? args.front()->as_if<AssertionInstanceExpression>()
                       : nullptr;
   if(!seq || !seq->type->isSequenceType() || !assertions.samples.shared)
-    ctx.gap(at, "sequence trigger without a shared clock");
+    ctx.timing_gap(at, "sequence trigger without a shared clock");
   auto sequence = named_call(*seq, kind, true);
   const auto span = expand_sequence(sequence, at, true);
 
@@ -1072,7 +1072,8 @@ exprt sva_lowerert::clocked_predicate(
     a.assertionKind != AssertionKind::CoverSequence)
     ctx.gap(at, "unsupported assertion kind in --slang-multi-clock");
   if(!module_level && !current.process_event)
-    ctx.gap(at, "concurrent assertion outside an edge-triggered process");
+    ctx.timing_gap(
+      at, "concurrent assertion outside an edge-triggered process");
 
   const auto predicate =
     [&](const Expression &e, const exprt &edge, bool control)
@@ -1109,7 +1110,7 @@ exprt sva_lowerert::clocked_predicate(
       {
         edge = exprs.sampling_edge(clock->clocking);
         if(explicit_edge.is_not_nil() && explicit_edge != edge)
-          ctx.gap(loc, "conflicting assertion clocks");
+          ctx.timing_gap(loc, "conflicting assertion clocks");
         explicit_edge = edge;
       }
       return self(self, clock->expr, edge, delay, range);
@@ -1128,7 +1129,7 @@ exprt sva_lowerert::clocked_predicate(
       if(first.is_nil())
       {
         if(!module_level && edge != *current.process_event)
-          ctx.gap(loc, "conflicting assertion clocks");
+          ctx.timing_gap(loc, "conflicting assertion clocks");
         first = edge;
       }
       else if(edge != last && (delay > 1 || range))
@@ -1204,7 +1205,7 @@ exprt sva_lowerert::clocked_predicate(
       abort = true;
       auto operand = self(self, op->expr, edge, delay, range);
       if(op->isSync && edge != scope_edge)
-        ctx.gap(loc, "ambiguous synchronous abort clock");
+        ctx.timing_gap(loc, "ambiguous synchronous abort clock");
       auto condition = predicate(op->condition, scope_edge, true);
       if(op->isSync)
         condition =
@@ -1303,13 +1304,13 @@ exprt sva_lowerert::property_condition(
   if(timing)
   {
     if(!module_level)
-      ctx.gap(at, "procedural clocking event");
+      ctx.timing_gap(at, "procedural clocking event");
     if(!current.process_clock || !inferred_clock(*timing))
       clock = assertion_clock(timing->clocking);
     if(
       current.process_clock &&
       !ctx.design.same_clock(clock, current.process_clock))
-      ctx.gap(at, "conflicting procedural checker clock");
+      ctx.timing_gap(at, "conflicting procedural checker clock");
   }
   else if(!clock)
   {
@@ -1352,7 +1353,7 @@ exprt sva_lowerert::property_condition(
   if(
     !flat_scope && !ctx.design.process_clocks.empty() &&
     (disable || fallback) && !bound_input)
-    ctx.gap(at, "disable iff across instance clocks");
+    ctx.timing_gap(at, "disable iff across instance clocks");
 
   const auto *simple = body.as_if<SimpleAssertionExpr>();
   // A top-level monitor may observe the same binary RTL signals as a flat
@@ -1716,7 +1717,7 @@ exprt sva_lowerert::property_condition(
       if(
         clock ? !shared_clock(clock)
               : (!flat_scope || !ctx.design.process_clocks.empty()))
-        ctx.gap(at, "unverified invariant clock");
+        ctx.timing_gap(at, "unverified invariant clock");
     }
   }
   // Count the elaborated call tree before copying any declaration bodies.
@@ -1768,9 +1769,9 @@ exprt sva_lowerert::property_condition(
         const auto *signal =
           inferred_clock(*timed) ? clock : assertion_clock(timed->clocking);
         if(!signal)
-          ctx.gap(at, "unresolved inferred clock");
+          ctx.timing_gap(at, "unresolved inferred clock");
         if(clock && !ctx.design.same_clock(clock, signal))
-          ctx.gap(at, "conflicting named assertion clock");
+          ctx.timing_gap(at, "conflicting named assertion clock");
         clock = signal;
       }
       if(
@@ -1783,7 +1784,7 @@ exprt sva_lowerert::property_condition(
           !current.names.top || !simple || &simple->expr != &call || !guard ||
           !call.localVars.empty() || !state_predicate(guard->expr) ||
           !shared_clock(clock))
-          ctx.gap(at, "unverified named assertion clock");
+          ctx.timing_gap(at, "unverified named assertion clock");
       }
       visitor.visitDefault(call);
     },
@@ -1791,7 +1792,8 @@ exprt sva_lowerert::property_condition(
     {
       const auto *signal = assertion_clock(event.timingControl);
       if(clock && !ctx.design.same_clock(clock, signal))
-        ctx.gap(event.sourceRange.start(), "conflicting sampled-value clock");
+        ctx.timing_gap(
+          event.sourceRange.start(), "conflicting sampled-value clock");
       clock = signal;
     },
     [&](auto &visitor, const CallExpression &call)
@@ -1863,7 +1865,7 @@ exprt sva_lowerert::property_condition(
       !reset_exempt &&
       (domain->second.mixed ||
        (clock && !ctx.design.same_clock(domain->second.signal, clock))))
-      ctx.gap(at, "conflicting sampling event");
+      ctx.timing_gap(at, "conflicting sampling event");
   }
   assertions.samples.active = clock;
   const bool no_mixed = std::none_of(
@@ -1913,7 +1915,7 @@ exprt sva_lowerert::property_condition(
   // A simple predicate also samples once per transition. Check the
   // entire hierarchy, including processes in later sibling instances.
   if(clock && !flat_scope && !shared_clock(clock))
-    ctx.gap(at, "conflicting sampling event");
+    ctx.timing_gap(at, "conflicting sampling event");
   if(clock && !current.process_clock)
     current.clock = clock;
   if(ctx.semantics.four_state && sampled && a.propertySpec.syntax)

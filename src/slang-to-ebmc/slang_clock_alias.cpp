@@ -1,5 +1,3 @@
-#include <ebmc/ebmc_error.h>
-
 #include "slang_clock.h"
 
 namespace slang_to_ebmc
@@ -275,7 +273,7 @@ const ValueSymbol *clock_passt::clock_source(
     if(!primary && found == clock_links.end())
     {
       if(master)
-        ctx.gap(diagnose, "multiple clock domains");
+        ctx.timing_gap(diagnose, "multiple clock domains");
       return reject(
         *value, "unsupported clock source (check --clock-gate-contract)");
     }
@@ -353,7 +351,7 @@ const ValueSymbol *clock_passt::event_source(const Expression &level) const
     return nullptr;
   const auto *source = clock_source(*signal);
   if(source && !ctx.design.top_inputs.count(source))
-    ctx.gap(level.sourceRange.start(), "driven clock input");
+    ctx.timing_gap(level.sourceRange.start(), "driven clock input");
   return source;
 }
 
@@ -365,85 +363,12 @@ const Symbol *clock_passt::canonical(const Symbol *symbol) const
   const auto *source =
     signal ? clock_source(*signal, symbol->location) : nullptr;
   if(!source)
-    ctx.gap(symbol->location, "unsupported clock source");
+    ctx.timing_gap(symbol->location, "unsupported clock source");
   if(clock_gate && !clock_gate_enable(name(*source)).empty())
     return master;
   if(master && source != master)
-    ctx.gap(symbol->location, "multiple clock domains");
+    ctx.timing_gap(symbol->location, "multiple clock domains");
   return source;
-}
-
-// Ordinary lowering keeps distinct clock domains, but still discards the
-// event expression. Never retry a derived edge natively: that loses its
-// enable in exactly the same way.
-void clock_linkst::check_derived(
-  const InstanceSymbol &top,
-  const SourceManager &sources) const
-{
-  top.visit(makeVisitor(
-    [&](auto &v, const GenerateBlockSymbol &block)
-    {
-      if(!block.isUninstantiated)
-        v.visitDefault(block);
-    },
-    [&](auto &, const SignalEventControl &event)
-    {
-      if(event.edge == EdgeKind::None)
-        return;
-      const auto *clock = process_edge(event);
-      if(!clock)
-        clock = scalar_clock_signal(&event.expr);
-      const auto *signal = clock ? clock->as_if<ValueSymbol>() : nullptr;
-      // Follow scalar links without requiring a shared root. Leave
-      // unconnected ports and undriven variables to the undriven policy.
-      std::set<const ValueSymbol *> seen;
-      while(signal && seen.insert(signal).second)
-      {
-        if(clock_inputs.count(signal))
-          return;
-        if(const auto *init = clock_passt::wire_initializer(*signal, am))
-        {
-          signal = scalar_clock_signal(&init->unwrapImplicitConversions());
-          continue;
-        }
-        if(auto link = clock_links.find(signal); link != clock_links.end())
-        {
-          signal = link->second.source;
-          continue;
-        }
-        const auto *canonical = analyzed_value(*signal);
-        if(!canonical)
-          return;
-        const auto drivers = am.getDrivers(*canonical);
-        if(std::none_of(
-             drivers.begin(),
-             drivers.end(),
-             [](const analysis::ValueDriver *d)
-             {
-               if(d->source == analysis::DriverSource::Always)
-               {
-                 const auto &p =
-                   d->containingSymbol->as<ProceduralBlockSymbol>();
-                 const auto *stmt = p.getBody().as_if<TimedStatement>();
-                 return stmt && level_sensitive(stmt->timing);
-               }
-               return d->source == analysis::DriverSource::AlwaysComb ||
-                      (d->kind == analysis::DriverKind::Continuous &&
-                       !d->isInputPort());
-             }))
-          return;
-        break;
-      }
-      if(
-        !clock && !event.expr.as_if<BinaryExpression>() &&
-        !event.expr.as_if<ConditionalExpression>())
-        return;
-      throw ebmc_errort{}.with_exit_code(2).with_location(
-        location(sources, event.sourceRange.start()))
-        << "slang frontend: derived clock "
-        << (clock ? clock->getHierarchicalPath() : "expression")
-        << " requires a verified pass-through or --clock-gate-contract";
-    }));
 }
 
 void clock_passt::check_domains() const
@@ -454,13 +379,13 @@ void clock_passt::check_domains() const
     if(!signal)
       return;
     if(root && signal != root)
-      ctx.gap(signal->location, "multiple clock domains");
+      ctx.timing_gap(signal->location, "multiple clock domains");
     root = signal;
   };
   for(const auto &[module, domain] : ctx.design.process_clocks)
   {
     if(domain.mixed)
-      ctx.gap(
+      ctx.timing_gap(
         domain.signal ? domain.signal->location : SourceLocation{},
         "multiple clock domains");
     check(domain.signal);
