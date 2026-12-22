@@ -236,6 +236,8 @@ protected:
     net_assignment_kindt kind = net_assignment_kindt::DEFINITION;
   };
   std::map<irep_idt, std::vector<pending_drivert>> net_drivers;
+  /// Connections that drive a part of a word through a constraint
+  std::map<irep_idt, std::vector<verilog_rtlt::drivert>> partial_connections;
   std::set<irep_idt> declared_nets;
   using net_bitt = verilog_rtlt::net_bitt;
   struct net_bit_hasht
@@ -5798,12 +5800,14 @@ void verilog_rtl_buildert::check_feedback_and_lower_events()
       drive(
         to_symbol_expr(to_equal_expr(constraint).lhs()).identifier(),
         to_equal_expr(constraint).rhs());
+
+  // Both can also drive a word in parts.
+  std::map<irep_idt, std::vector<verilog_rtlt::drivert>> partial;
+  if(semantics.multi_clock)
+    for(const auto &[id, connections] : partial_connections)
+      if(!rtl.resolved_values.count(id))
+        partial[id] = connections;
   for(const auto &[id, slices] : rtl.identifier_map)
-  {
-    // A generated bank of continuous assignments can drive a sampled
-    // vector one bit at a time. Only compose a complete, disjoint driver.
-    verilog_rtlt::slice_value_mapt parts;
-    mp_integer next = 0;
     for(const auto &[slice, def] : slices)
     {
       if(!def.cyclic_slices.empty())
@@ -5815,51 +5819,114 @@ void verilog_rtl_buildert::check_feedback_and_lower_events()
         continue;
       if(slice == whole_slice(ns.lookup(id).symbol_expr()))
         drive(id, def.value);
-      else if(semantics.multi_clock && slice.lower == next)
-      {
-        parts.emplace(slice, def.value);
-        next = slice.higher + 1;
-      }
+      else if(semantics.multi_clock)
+        partial[id].push_back({slice, def.value});
     }
-    if(!parts.empty() && parts.size() == slices.size())
+
+  // Name each part of such a word. A static read then depends only on the
+  // parts that it selects, which keeps acyclic trees of bit drivers and
+  // chains of instances free of word-level cycles.
+  struct word_partt
+  {
+    irep_idt word;
+    // An undriven part does not change during a slot.
+    exprt undriven = nil_exprt{};
+  };
+  std::map<irep_idt, word_partt> parts;
+  std::map<irep_idt, verilog_rtlt::slice_value_mapt> words;
+  for(auto &[id, slices] : partial)
+  {
+    const auto symbol = ns.lookup(id).symbol_expr();
+    const auto defs = rtl.identifier_map.find(id);
+    std::sort(
+      slices.begin(),
+      slices.end(),
+      [](const auto &a, const auto &b) { return a.slice < b.slice; });
+    auto &word = words[id];
+    const auto name_part = [&](
+                             const verilog_rtl_slicet &slice,
+                             const typet &type) -> const irep_idt &
     {
-      auto symbol = ns.lookup(id).symbol_expr();
-      if(next == whole_slice(symbol).width())
-      {
-        // Composing an acyclic tree of bit drivers can introduce a
-        // spurious word-level self edge. Resolve exact sibling reads
-        // before checking inter-word feedback and building sample views.
-        // mark_self_dependent_wires already excluded intra-word cycles.
-        std::set<verilog_rtl_slicet> expanded;
-        auto expand = [&](auto &&self, auto part) -> void
-        {
-          if(!expanded.insert(part->first).second)
-            return;
-          part->second.visit_post(
-            [&](exprt &e)
-            {
-              if(
-                e.id() != ID_verilog_bit_select ||
-                to_verilog_bit_select_expr(e).src() != symbol)
-                return;
-              const auto read = decompose(
-                e, [this](const exprt &i) { return constant_index(i); });
-              if(!read)
-                return;
-              const auto driver = parts.find(read->slice);
-              if(driver != parts.end())
-              {
-                self(self, driver);
-                e = typecast_exprt::conditional_cast(driver->second, e.type());
-              }
-            });
-        };
-        for(auto part = parts.begin(); part != parts.end(); ++part)
-          expand(expand, part);
-        drive(id, composed_value(parts, symbol));
-      }
+      const symbol_exprt part{
+        id2string(symbol.identifier()) + "::part" + integer2string(slice.lower),
+        type};
+      word.emplace(slice, part);
+      return parts.emplace(part.identifier(), word_partt{symbol.identifier()})
+        .first->first;
+    };
+    mp_integer next = 0;
+    const auto skip_to = [&](const mp_integer &lower)
+    {
+      if(next == lower)
+        return;
+      const verilog_rtl_slicet gap{next, lower - 1};
+      auto value = slice_of(symbol, gap);
+      parts.at(name_part(gap, value.type())).undriven = std::move(value);
+    };
+    const auto end = whole_slice(symbol).higher + 1;
+    // Only a word with disjoint drivers has a settled value.
+    bool unique = !drivers.count(id) && !rtl.binary_conflicts.count(id) &&
+                  (semantics.four_state || !rtl.resolved_nets.count(id)) &&
+                  (defs == rtl.identifier_map.end() ||
+                   std::all_of(
+                     defs->second.begin(),
+                     defs->second.end(),
+                     [](const auto &def) { return def.second.is_wire(); }));
+    for(const auto &[slice, value] : slices)
+    {
+      unique = unique && value.is_not_nil() && slice.lower >= next &&
+               slice.higher < end;
+      if(!unique)
+        break;
+      skip_to(slice.lower);
+      drive(name_part(slice, value.type()), value);
+      next = slice.higher + 1;
     }
+    if(unique)
+    {
+      skip_to(end);
+      drive(id, composed_value(word, symbol));
+    }
+    else
+      drivers[id] = nil_exprt{};
   }
+
+  // The named parts that a static select of such a word reads
+  auto selected = [&](const exprt &e) -> std::optional<exprt>
+  {
+    if(
+      e.id() != ID_verilog_bit_select &&
+      e.id() != ID_verilog_non_indexed_part_select &&
+      e.id() != ID_verilog_indexed_part_select_plus &&
+      e.id() != ID_verilog_indexed_part_select_minus && e.id() != ID_member &&
+      e.id() != ID_extractbits)
+      return {};
+    const exprt *base = &e;
+    while(!base->operands().empty())
+      base = &base->operands().front();
+    const auto word = words.find(base->get(ID_identifier));
+    if(
+      base->id() != ID_symbol || word == words.end() ||
+      drivers.at(word->first).is_nil())
+      return {};
+    std::optional<lhst> read;
+    try
+    {
+      read = decompose(e, [this](const exprt &i) { return constant_index(i); });
+    }
+    catch(const errort &)
+    {
+      // An out-of-range read is not an error.
+    }
+    const auto whole = whole_slice(to_symbol_expr(*base));
+    if(!read || read->slice.lower < 0 || read->slice.higher > whole.higher)
+      return {};
+    const auto part = word->second.find(read->slice);
+    if(part != word->second.end() && part->second.type() == e.type())
+      return part->second;
+    return typecast_exprt::conditional_cast(
+      sub_slice_value(word->second, read->slice, read->symbol), e.type());
+  };
 
   for(const auto &[id, value] : rtl.resolved_values)
   {
@@ -5983,28 +6050,40 @@ void verilog_rtl_buildert::check_feedback_and_lower_events()
   // mark_self_dependent_wires handles intra-word cycles. Also reject
   // feedback through another wire or through hierarchy bindings.
   std::map<irep_idt, bool> settled;
-  auto visit = [&](auto &&self, const irep_idt &id) -> void
+  auto visit = [&](auto &&self, const exprt &value) -> void
   {
-    auto def = drivers.find(id);
-    if(def == drivers.end())
-      return;
-    auto [entry, fresh] = settled.emplace(id, false);
-    if(!fresh)
+    for(auto it = value.unique_depth_begin(); it != value.unique_depth_end();)
     {
-      if(!entry->second)
-        throw errort().with_location(ns.lookup(id).location)
-          << "combinational feedback through " << id;
-      return;
+      if(const auto part = selected(*it))
+      {
+        self(self, *part);
+        it.next_sibling_or_parent();
+        continue;
+      }
+      const auto def = it->id() == ID_symbol
+                         ? drivers.find(it->get(ID_identifier))
+                         : drivers.end();
+      ++it;
+      if(def == drivers.end())
+        continue;
+      const auto &id = def->first;
+      auto [entry, fresh] = settled.emplace(id, false);
+      if(fresh)
+      {
+        self(self, def->second);
+        entry->second = true;
+      }
+      else if(!entry->second)
+      {
+        const auto part = parts.find(id);
+        const auto &word = part == parts.end() ? id : part->second.word;
+        throw errort().with_location(ns.lookup(word).location)
+          << "combinational feedback through " << word;
+      }
     }
-    const auto &value = def->second;
-    for(auto it = value.unique_depth_begin(); it != value.unique_depth_end();
-        ++it)
-      if(it->id() == ID_symbol)
-        self(self, it->get(ID_identifier));
-    entry->second = true;
   };
-  for(const auto &driver : drivers)
-    visit(visit, driver.first);
+  for(const auto &[id, value] : drivers)
+    visit(visit, symbol_exprt{id, value.type()});
 
   if(!rtl.events)
     return;
@@ -6052,9 +6131,14 @@ void verilog_rtl_buildert::check_feedback_and_lower_events()
     [&](auto &&self, exprt e, regiont region, const source_locationt &loc)
     -> exprt
   {
+    if(auto part = selected(e))
+      return self(self, std::move(*part), region, loc);
     if(e.id() == ID_symbol)
     {
       const auto id = to_symbol_expr(e).identifier();
+      const auto part = parts.find(id);
+      if(part != parts.end() && part->second.undriven.is_not_nil())
+        return part->second.undriven;
       // Resolution is already packed. Replace its leaves with the packed
       // view of the source, keeping the regional cache in source types.
       if(semantics.four_state && is_aval_bval(e))
@@ -6104,7 +6188,8 @@ void verilog_rtl_buildert::check_feedback_and_lower_events()
           << "untracked event or sample source " << id;
       // Preserve sharing in sampled cones. Event validation needs
       // transparent expressions until every clock source is known.
-      return cache.emplace(id, bind_value(std::move(e), id, bind_samples))
+      const auto &word = part == parts.end() ? id : part->second.word;
+      return cache.emplace(id, bind_value(std::move(e), word, bind_samples))
         .first->second;
     }
     if(e.id() == ID_nondet_symbol || e.id() == ID_side_effect)
@@ -6662,6 +6747,15 @@ void verilog_rtl_buildert::net_assignment(
       lhs.id() != ID_verilog_indexed_part_select_plus &&
       lhs.id() != ID_verilog_indexed_part_select_minus)))
   {
+    // The bits of such a part are not known. Event sampling rejects its word.
+    if(lhs.id() != ID_symbol)
+      lhs.visit_pre(
+        [this](const exprt &e)
+        {
+          if(e.id() == ID_symbol)
+            partial_connections[e.get(ID_identifier)].push_back(
+              {{0, 0}, nil_exprt{}});
+        });
     rtl.constraints.push_back(equal_exprt{lhs, rhs});
     return;
   }
@@ -7670,11 +7764,14 @@ void verilog_rtl_buildert::finish_net_drivers()
            definitions->second.end(),
            [&](const auto &def) { return def.first.overlaps(d.drive.slice); }));
       if(d.constraint_lhs && !merge_output)
+      {
+        auto value = port_connection_conversion(
+          std::move(d.drive.value), d.constraint_lhs->type());
+        if(d.constraint_lhs->id() != ID_symbol)
+          partial_connections[entry.first].push_back({d.drive.slice, value});
         rtl.constraints.push_back(
-          equal_exprt{
-            *d.constraint_lhs,
-            port_connection_conversion(
-              std::move(d.drive.value), d.constraint_lhs->type())});
+          equal_exprt{*d.constraint_lhs, std::move(value)});
+      }
       else
       {
         statet state;
