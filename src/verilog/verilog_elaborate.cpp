@@ -13,6 +13,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "aval_bval_encoding.h"
 #include "verilog_bind.h"
+#include "verilog_frontend_attrs.h"
 #include "verilog_tristate.h"
 #include "verilog_typecheck.h"
 #include "verilog_types.h"
@@ -95,7 +96,7 @@ static void record_net_kind(
       !is_tristate_net_type(type))
       throw verilog_typecheck_baset::errort{}.with_location(location)
         << "unsupported data type for " << kind;
-    type.set("#net_kind", kind);
+    set_net_kind(type, kind);
   }
 }
 
@@ -149,7 +150,7 @@ void verilog_typecheckt::mark_any_attribute(const verilog_declt &decl)
     for(auto &declarator : decl.declarators())
       if(auto symbol = symbol_table.get_writeable(
            hierarchical_identifier(declarator.base_name())))
-        symbol->type.set("#verilog_any", any);
+        set_formal_choice(symbol->type, any);
 }
 
 void verilog_typecheckt::collect_port_symbols(const verilog_declt &decl)
@@ -183,7 +184,7 @@ void verilog_typecheckt::collect_port_symbols(const verilog_declt &decl)
     typet type =
       make_two_valued(elaborate_type(declarator.merged_type(decl.type())));
 
-    record_net_kind(type, decl.type().get("#net_kind"), decl.source_location());
+    record_net_kind(type, net_kind(decl.type()), decl.source_location());
     symbolt new_symbol{identifier, type, mode};
 
     if(port_class == ID_input)
@@ -630,7 +631,7 @@ void verilog_typecheckt::collect_symbols(const verilog_declt &decl)
           make_two_valued(elaborate_type(declarator.merged_type(decl.type())));
 
         record_net_kind(
-          symbol.type, decl.type().get("#net_kind"), decl.source_location());
+          symbol.type, net_kind(decl.type()), decl.source_location());
 
         if(symbol.base_name.empty())
         {

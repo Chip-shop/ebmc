@@ -27,6 +27,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "verilog_bits.h"
 #include "verilog_constant_folding.h"
 #include "verilog_expr.h"
+#include "verilog_frontend_attrs.h"
 #include "verilog_lowering.h"
 #include "verilog_simplifier.h"
 #include "verilog_types.h"
@@ -2662,7 +2663,7 @@ exprt verilog_typecheck_exprt::convert_constant(constant_exprt expr)
   {
     auto result = convert_real_literal(value);
     result.add_source_location() = source_location;
-    result.set("#verilog_value", value);
+    set_literal_spelling(result, value);
 
     return std::move(result);
   }
@@ -2670,7 +2671,7 @@ exprt verilog_typecheck_exprt::convert_constant(constant_exprt expr)
   {
     auto result = convert_integral_literal(value);
     result.add_source_location() = source_location;
-    result.set("#verilog_value", value);
+    set_literal_spelling(result, value);
 
     return result;
   }
@@ -4658,7 +4659,7 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
         make_boolean(*it);
       expr.type() = bool_typet();
       // Scalar bitwise & and | also use ID_and and ID_or.
-      expr.set("#verilog_short_circuit", true);
+      set_short_circuit(expr);
     }
 
     return std::move(expr);

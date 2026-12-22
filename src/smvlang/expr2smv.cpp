@@ -12,6 +12,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/mathematical_types.h>
 
 #include <temporal-logic/ltl.h>
+#include <verilog/verilog_frontend_attrs.h>
 
 #include "smv_expr.h"
 #include "smv_types.h"
@@ -801,7 +802,7 @@ expr2smvt::resultt expr2smvt::convert_constant(const constant_exprt &src)
 
   auto use_hex = [](const exprt &src)
   {
-    auto verilog_value = id2string(src.get("#verilog_value"));
+    auto verilog_value = id2string(literal_spelling(src));
     auto tick_pos = verilog_value.find('\'');
     if(tick_pos != std::string::npos)
     {

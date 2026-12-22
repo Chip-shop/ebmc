@@ -50,9 +50,9 @@ void recovery_statet::unsupported_property(
 {
   if(strict)
     throw gap;
-  symbol.type.set("#slang_unsupported", gap.construct);
+  set_unsupported_property(symbol.type, gap.construct);
   if(kind == AssertionKind::Assume || kind == AssertionKind::Restrict)
-    symbol.type.set("#slang_assumption", true);
+    set_unsupported_assumption(symbol.type);
   property_gaps.push_back(std::move(gap));
 }
 
@@ -416,7 +416,7 @@ constant_exprt sva_lowerert::delay_bound(
   {
     const std::string text{syntax.getFirstToken().rawText()};
     value = convert_integral_literal(text);
-    value.set("#verilog_value", text);
+    set_literal_spelling(value, text);
   }
   else if(syntax.kind == K::IdentifierName)
   {
@@ -1236,7 +1236,7 @@ exprt sva_lowerert::clocked_predicate(
   {
     auto source = a.propertySpec.syntax->toString();
     std::replace(source.begin(), source.end(), '\n', ' ');
-    result.set("#source", source);
+    set_property_source(result, source);
   }
   return result;
 }
@@ -1922,7 +1922,7 @@ exprt sva_lowerert::property_condition(
   {
     auto source = a.propertySpec.syntax->toString();
     std::replace(source.begin(), source.end(), '\n', ' ');
-    result.set("#source", source);
+    set_property_source(result, source);
   }
   return result;
 }
@@ -2034,9 +2034,10 @@ verilog_statementt sva_lowerert::assertion(
     : kind == AssertionKind::Assume
       ? (immediate ? ID_verilog_immediate_assume : ID_verilog_assume_property)
       : (immediate ? ID_verilog_immediate_assert : ID_verilog_assert_property);
-  irep_idt report;
+  std::optional<deferred_reportt> report;
   if(ctx.semantics.multi_clock && immediate && immediate->isDeferred)
-    report = immediate->isFinal ? "final" : "observed";
+    report =
+      immediate->isFinal ? deferred_reportt::FINAL : deferred_reportt::OBSERVED;
   auto item = property_statement(
     std::move(symbol), id, label, std::move(condition), report);
   if(module_level || label.empty())
@@ -2053,11 +2054,11 @@ verilog_statementt sva_lowerert::property_statement(
   irep_idt id,
   const std::string &label,
   exprt condition,
-  irep_idt report)
+  std::optional<deferred_reportt> report)
 {
   verilog_assert_assume_cover_statementt item{id};
-  if(!report.empty())
-    item.set("#deferred", report);
+  if(report)
+    set_deferred_report(item, *report);
   item.condition() = std::move(condition);
   if(id != ID_verilog_restrict_property)
     item.operands()[1] =

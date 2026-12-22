@@ -20,6 +20,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <trans-netlist/unwind_netlist.h>
 #include <trans-word-level/instantiate_word_level.h>
 #include <trans-word-level/lasso.h>
+#include <verilog/verilog_frontend_attrs.h>
 
 #include "bdd_engine.h"
 #include "bmc.h"
@@ -820,7 +821,7 @@ property_checker_resultt property_checker(
     auto current = it++;
     if(
       current->is_unsupported() &&
-      !current->original_expr.get("#slang_unsupported").empty())
+      !unsupported_property(current->original_expr).empty())
     {
       if(current->is_assumption())
         messaget{message_handler}.warning()

@@ -66,7 +66,7 @@ private:
     irep_idt id,
     const std::string &label,
     exprt condition,
-    irep_idt report = {});
+    std::optional<deferred_reportt> report = {});
   constant_exprt delay_bound(const syntax::ExpressionSyntax &, uint32_t) const;
   exprt repeat_sequence(
     const SequenceRepetition &,

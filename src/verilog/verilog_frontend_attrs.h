@@ -1,0 +1,186 @@
+/*******************************************************************\
+
+Module: Attributes of the Type-Checked Verilog Symbol Table
+
+Author: EBMC contributors
+
+\*******************************************************************/
+
+/// \file
+/// The attributes that a front end attaches to the type-checked symbols,
+/// types and expressions it hands to verilog_rtl(). Together with the
+/// symbol table they are the interface between a front end and the rest
+/// of EBMC. Use these accessors, never the attribute names: a misspelled
+/// name is silently ignored.
+///
+/// The names start with '#', so irept comparison and hashing ignore them.
+
+#ifndef CPROVER_VERILOG_VERILOG_FRONTEND_ATTRS_H
+#define CPROVER_VERILOG_VERILOG_FRONTEND_ATTRS_H
+
+#include <util/expr.h>
+#include <util/type.h>
+
+#include <optional>
+
+// Unknown results in two-state mode.
+//
+// A select or division whose result may be X. The RTL makes the unknown
+// bits a free choice, separate for each evaluation.
+
+inline void set_free_x_read(exprt &expr)
+{
+  expr.set("#free_x_read", true);
+}
+
+inline bool is_free_x_read(const exprt &expr)
+{
+  return expr.get_bool("#free_x_read");
+}
+
+inline void clear_free_x_read(exprt &expr)
+{
+  expr.remove("#free_x_read");
+}
+
+// The reader converts the value to two states, so unknown bits read as
+// zero. Set on a free X read, or on a symbol that may hold one.
+
+inline void set_zero_x_read(exprt &expr)
+{
+  expr.set("#zero_x_read", true);
+}
+
+inline bool is_zero_x_read(const exprt &expr)
+{
+  return expr.get_bool("#zero_x_read");
+}
+
+inline void clear_zero_x_read(exprt &expr)
+{
+  expr.remove("#zero_x_read");
+}
+
+// A logical operator that evaluates its second operand only when needed
+// (1800-2017 11.4.7). Scalar bitwise operators use the same expression IDs.
+
+inline void set_short_circuit(exprt &expr)
+{
+  expr.set("#verilog_short_circuit", true);
+}
+
+inline bool is_short_circuit(const exprt &expr)
+{
+  return expr.get_bool("#verilog_short_circuit");
+}
+
+// The literal of a constant as written in the source, for display.
+
+inline void set_literal_spelling(exprt &expr, const irep_idt &text)
+{
+  expr.set("#verilog_value", text);
+}
+
+/// empty if the constant has no recorded spelling
+inline const irep_idt &literal_spelling(const irept &expr)
+{
+  return expr.get("#verilog_value");
+}
+
+inline void clear_literal_spelling(exprt &expr)
+{
+  expr.remove("#verilog_value");
+}
+
+// The net type of a declaration, on the type of its symbol: ID_tri0,
+// ID_wand, ID_supply0 and so on. Empty for variables and plain wires. A
+// four-state front end may record ID_wire.
+
+inline void set_net_kind(typet &type, const irep_idt &kind)
+{
+  type.set("#net_kind", kind);
+}
+
+inline const irep_idt &net_kind(const typet &type)
+{
+  return type.get("#net_kind");
+}
+
+// A formal choice, on the type of its symbol: "anyconst" is chosen once,
+// "anyseq" in every step. Empty for all other symbols.
+
+inline void set_formal_choice(typet &type, const irep_idt &choice)
+{
+  type.set("#verilog_any", choice);
+}
+
+inline const irep_idt &formal_choice(const typet &type)
+{
+  return type.get("#verilog_any");
+}
+
+// The source text of a property, on its condition, for display.
+
+inline void set_property_source(exprt &condition, const irep_idt &text)
+{
+  condition.set("#source", text);
+}
+
+inline const irep_idt &property_source(const exprt &condition)
+{
+  return condition.get("#source");
+}
+
+// The region in which a deferred immediate assertion reports, on its
+// statement (1800-2017 16.4). Event slots only.
+
+enum class deferred_reportt
+{
+  OBSERVED, // assert #0
+  FINAL     // assert final
+};
+
+inline void set_deferred_report(exprt &statement, deferred_reportt report)
+{
+  statement.set(
+    "#deferred", report == deferred_reportt::FINAL ? "final" : "observed");
+}
+
+inline std::optional<deferred_reportt> deferred_report(const exprt &statement)
+{
+  const auto &report = statement.get("#deferred");
+  if(report.empty())
+    return {};
+  return report == "final" ? deferred_reportt::FINAL
+                           : deferred_reportt::OBSERVED;
+}
+
+// A property that the front end could not lower, with the reason. Its value
+// must not be used. The front end marks the type of the property symbol;
+// EBMC repeats the reason on the expression of the reported property.
+
+inline void set_unsupported_property(irept &irep, const irep_idt &reason)
+{
+  irep.set("#slang_unsupported", reason);
+}
+
+/// the reason, or empty for a supported property
+inline const irep_idt &unsupported_property(const irept &irep)
+{
+  return irep.get("#slang_unsupported");
+}
+
+// An unsupported property that is an assumption. Without it, refutations
+// may be spurious.
+
+inline void set_unsupported_assumption(typet &type)
+{
+  type.set("#slang_assumption", true);
+}
+
+inline bool is_unsupported_assumption(const typet &type)
+{
+  return type.get_bool("#slang_assumption");
+}
+
+#endif // CPROVER_VERILOG_VERILOG_FRONTEND_ATTRS_H

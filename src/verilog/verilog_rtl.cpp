@@ -30,6 +30,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "verilog_bits.h"
 #include "verilog_constant_folding.h"
 #include "verilog_expr.h"
+#include "verilog_frontend_attrs.h"
 #include "verilog_initializer.h"
 #include "verilog_lowering.h"
 #include "verilog_simplifier.h"
@@ -2466,9 +2467,9 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
 {
   if(expr.id() == ID_symbol)
   {
-    const bool zero = expr.get_bool("#zero_x_read");
+    const bool zero = is_zero_x_read(expr);
     if(zero)
-      expr.remove("#zero_x_read");
+      clear_zero_x_read(expr);
     auto &symbol_expr = to_symbol_expr(expr);
 
     // Elaboration-time constants, e.g. parameters, are substituted.
@@ -2675,7 +2676,7 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
   // path selecting its operand (1800-2017 11.4.7, 11.4.11). Keep ordinary
   // expressions on the cheap recursive path.
   if(
-    (expr.id() == ID_if || expr.get_bool("#verilog_short_circuit")) &&
+    (expr.id() == ID_if || is_short_circuit(expr)) &&
     expr.operands().front().type().id() == ID_bool &&
     has_subexpr(expr, ID_function_call))
   {
@@ -2718,11 +2719,11 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
   // Slang represents four-state storage with one bit per bit. Allocate X
   // after substitution so loop iterations and inlined calls get independent
   // choices, while all uses of a captured result share the same choice.
-  if(!semantics.four_state && expr.get_bool("#free_x_read"))
+  if(!semantics.four_state && is_free_x_read(expr))
   {
-    expr.remove("#free_x_read");
-    const bool zero = expr.get_bool("#zero_x_read");
-    expr.remove("#zero_x_read");
+    clear_free_x_read(expr);
+    const bool zero = is_zero_x_read(expr);
+    clear_zero_x_read(expr);
     // Keep the two-state view with the captured value, after substitution.
     // Both views use the same operands even if the source changes later.
     const auto invalid = [&]()
@@ -4868,9 +4869,9 @@ void verilog_rtl_buildert::build_check(
   // The procedural guard uses the active region values in either case.
   using reportt = verilog_rtl_propertyt::reportt;
   auto report = reportt::IMMEDIATE;
-  if(rtl.events && !statement.get("#deferred").empty())
-    report = statement.get("#deferred") == "final" ? reportt::FINAL
-                                                   : reportt::OBSERVED;
+  if(const auto deferred = deferred_report(statement); rtl.events && deferred)
+    report =
+      *deferred == deferred_reportt::FINAL ? reportt::FINAL : reportt::OBSERVED;
   if(
     rtl.events &&
     (is_concurrent_assertion || rtl.events->current ||
@@ -6864,7 +6865,7 @@ verilog_rtlt::undriven_mapt verilog_rtl_buildert::find_undriven(bool only_reads)
   const auto record_drive_ranges = [&](const irep_idt &id)
   {
     const auto &net = ns.lookup(id);
-    const auto kind = net.type.get("#net_kind");
+    const auto kind = net_kind(net.type);
     if(
       inputs.count(id) || kind == ID_tri0 || kind == ID_tri1 ||
       kind == ID_trireg || kind == ID_supply0 || kind == ID_supply1 ||
@@ -7070,7 +7071,7 @@ void verilog_rtl_buildert::collapse_inout_drivers()
     for(const auto &bit : group.second)
     {
       const auto &net = ns.lookup(bit.first);
-      const auto kind = net.type.get("#net_kind");
+      const auto kind = net_kind(net.type);
       if(kind == ID_tri0 || kind == ID_tri1 || kind == ID_trireg)
       {
         keep_defaults |= fallback != nullptr;
@@ -7267,7 +7268,7 @@ void verilog_rtl_buildert::finish_net_drivers()
       {
         const auto id = port.identifier();
         const auto &net = ns.lookup(id);
-        const auto kind = net.type.get("#net_kind");
+        const auto kind = net_kind(net.type);
         if(
           !connected.count(id) && !net_drivers.count(id) &&
           !implicit_drive(kind))
@@ -7299,7 +7300,7 @@ void verilog_rtl_buildert::finish_net_drivers()
     for(auto &[id, drivers] : net_drivers)
     {
       const auto &net = ns.lookup(id);
-      const auto kind = net.type.get("#net_kind");
+      const auto kind = net_kind(net.type);
       if(auto found = rtl.identifier_map.find(id);
          found != rtl.identifier_map.end())
       {
@@ -7456,7 +7457,7 @@ void verilog_rtl_buildert::finish_net_drivers()
   for(const auto &id : declared_nets)
   {
     const auto &symbol = ns.lookup(id);
-    const auto kind = symbol.type.get("#net_kind");
+    const auto kind = net_kind(symbol.type);
     if(
       kind == ID_trireg || kind == ID_tri0 || kind == ID_tri1 ||
       (!primary_inputs.count(id) && !net_drivers.count(id) &&
@@ -7491,7 +7492,7 @@ void verilog_rtl_buildert::finish_net_drivers()
       auto after = ranges.upper_bound(s.higher);
       if(after != ranges.begin() && std::prev(after)->second >= s.lower)
       {
-        if(symbol.is_lvalue || symbol.type.get("#net_kind") == ID_uwire)
+        if(symbol.is_lvalue || net_kind(symbol.type) == ID_uwire)
           throw errort{}.with_location(d.location)
             << "`" << symbol.name << "' has multiple drivers";
         resolved.insert(entry.first);
@@ -7534,7 +7535,7 @@ void verilog_rtl_buildert::finish_net_drivers()
       work.pop_back();
       if(release_only && !inouts.count(source))
       {
-        const auto kind = ns.lookup(source).type.get("#net_kind");
+        const auto kind = net_kind(ns.lookup(source).type);
         if(kind == ID_tri0 || kind == ID_tri1 || kind == ID_trireg)
           continue; // A pull or a stored charge takes over on release.
       }
@@ -7552,7 +7553,7 @@ void verilog_rtl_buildert::finish_net_drivers()
   propagate(may_release, release_dependents, true);
   for(const auto &entry : net_drivers)
   {
-    const auto kind = ns.lookup(entry.first).type.get("#net_kind");
+    const auto kind = net_kind(ns.lookup(entry.first).type);
     if(
       (kind == ID_tri0 || kind == ID_tri1) && !inouts.count(entry.first) &&
       !may_release.count(entry.first))
@@ -7562,7 +7563,7 @@ void verilog_rtl_buildert::finish_net_drivers()
   {
     const auto &net = ns.lookup(id);
     const auto base = net.symbol_expr();
-    const auto kind = net.type.get("#net_kind");
+    const auto kind = net_kind(net.type);
     // Opposing wired drivers have a dominant value, not a binary conflict.
     if(
       kind == ID_wand || kind == ID_triand || kind == ID_wor ||
@@ -7600,7 +7601,7 @@ void verilog_rtl_buildert::finish_net_drivers()
             sources.end(),
             [&](const auto &s)
             {
-              const auto k = ns.lookup(s).type.get("#net_kind");
+              const auto k = net_kind(ns.lookup(s).type);
               return may_release.count(s) &&
                      (inouts.count(s) ||
                       (k != ID_tri0 && k != ID_tri1 && k != ID_trireg));
@@ -8959,7 +8960,7 @@ verilog_rtlt verilog_rtl_buildert::build(
   for(const auto &id : marked)
   {
     const auto &symbol = ns.lookup(id);
-    const irep_idt any = symbol.type.get("#verilog_any");
+    const irep_idt any = formal_choice(symbol.type);
     if(any.empty())
       continue;
     const auto &type = symbol.type;
@@ -9092,8 +9093,7 @@ void verilog_rtlt::output(const namespacet &ns, std::ostream &out) const
   {
     const auto &symbol = ns.lookup(entry.first);
     out << strip_verilog_prefix(entry.first) << " resolved "
-        << (symbol.type.get("#net_kind").empty() ? ID_wire
-                                                 : symbol.type.get("#net_kind"))
+        << (net_kind(symbol.type).empty() ? ID_wire : net_kind(symbol.type))
         << '\n';
     for(const auto &driver : entry.second)
     {
@@ -9163,7 +9163,7 @@ void verilog_rtlt::output(const namespacet &ns, std::ostream &out) const
       out << ' ' << property.label;
 
     if(property.condition.id() == ID_verilog_clocked)
-      out << ": " << property.source_condition.get("#source") << '\n';
+      out << ": " << property_source(property.source_condition) << '\n';
     else
       out << ": " << expr2verilog(property.condition, ns) << '\n';
   }
