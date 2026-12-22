@@ -21,6 +21,7 @@ Author: EBMC contributors
 #include <util/ui_message.h>
 
 #include <json/json_parser.h>
+#include <verilog/typed_frontend.h>
 
 #include "ebmc_parse_options.h"
 #include "ebmc_version.h"
@@ -155,7 +156,7 @@ cmdlinet parse_arguments(
   for(auto &argument : arguments)
     argv.push_back(argument.c_str());
   cmdlinet cmdline;
-  if(cmdline.parse(int(argv.size()), argv.data(), EBMC_OPTIONS))
+  if(cmdline.parse(int(argv.size()), argv.data(), ebmc_options().c_str()))
     throw bad_requestt{"cannot parse the option " + cmdline.unknown_arg};
   for(const auto &name : cmdline.option_names())
     if(allowed.find(name) == allowed.end())
@@ -429,24 +430,17 @@ json_objectt json_property(const resident_propertyt &p)
   return result;
 }
 
-#ifdef HAVE_SLANG
-using frontendt = resident_sessiont::frontendt;
-std::optional<frontendt> frontend_of(const cmdlinet &cmdline)
+std::optional<std::string> frontend_of(const cmdlinet &cmdline)
 {
   if(!cmdline.isset("frontend"))
     return {};
   if(cmdline.get_values("frontend").size() != 1)
     throw bad_requestt{"duplicate --frontend"};
   const auto name = cmdline.get_value("frontend");
-  if(name == "ebmc")
-    return frontendt::EBMC;
-  if(name == "slang")
-    return frontendt::SLANG;
-  if(name == "slang-strict")
-    return frontendt::SLANG_STRICT;
-  throw bad_requestt{"--frontend expects ebmc, slang, or slang-strict"};
+  if(name != "ebmc" && find_typed_frontend(name) == nullptr)
+    throw bad_requestt{frontend_selector_error()};
+  return name;
 }
-#endif
 
 class workert
 {
@@ -455,9 +449,8 @@ public:
   {
   }
 
-#ifdef HAVE_SLANG
-  std::optional<frontendt> frontend;
-#endif
+  /// the front end of every design, if the worker was started with one
+  std::optional<std::string> frontend;
 
   /// the exit code of the worker, if it stops after this request
   std::optional<int> request(const std::string &line)
@@ -533,27 +526,17 @@ json_objectt workert::open(const json_objectt &request)
   if(session != nullptr)
     throw bad_requestt{"a design is open"};
   auto arguments = string_array(request, "args");
-#ifdef HAVE_SLANG
   auto allowed = open_options;
   if(!frontend)
     allowed.insert("frontend");
   auto cmdline = parse_arguments(arguments, allowed, "open_design");
   const auto selected = frontend ? frontend : frontend_of(cmdline);
   auto options = open_options_of(cmdline);
-#else
-  auto options =
-    open_options_of(parse_arguments(arguments, open_options, "open_design"));
-#endif
   options.live = live;
   verbosity = options.verbosity;
   redirect_outputt redirect(optional_string(request, "log"));
   auto ui = message_handler();
-#ifdef HAVE_SLANG
-  auto opened =
-    resident_sessiont::open(options, ui, selected.value_or(frontendt::EBMC));
-#else
-  auto opened = resident_sessiont::open(options, ui);
-#endif
+  auto opened = resident_sessiont::open(options, ui, selected.value_or("ebmc"));
   if(auto error = std::get_if<resident_errort>(&opened))
   {
     poisoned = poisoned || error->state == resident_worker_statet::POISONED;
@@ -705,8 +688,7 @@ int resident_worker(const cmdlinet &cmdline)
   for(const auto &name : cmdline.option_names())
     options += name.empty() ? 0 : 1;
   const bool encoding = cmdline.isset("resident-encoding");
-#ifdef HAVE_SLANG
-  std::optional<frontendt> frontend;
+  std::optional<std::string> frontend;
   try
   {
     frontend = frontend_of(cmdline);
@@ -718,15 +700,10 @@ int resident_worker(const cmdlinet &cmdline)
   }
   if(frontend)
     --options;
-#endif
   if(!cmdline.args.empty() || options != 1u + encoding)
   {
-#ifdef HAVE_SLANG
-    std::cerr
-      << "--resident-worker takes only --resident-encoding and --frontend\n";
-#else
-    std::cerr << "--resident-worker takes only --resident-encoding\n";
-#endif
+    std::cerr << "--resident-worker takes only --resident-encoding"
+              << (typed_frontends().empty() ? "\n" : " and --frontend\n");
     return CPROVER_EXIT_USAGE_ERROR;
   }
   // live by default; off is for debugging
@@ -759,9 +736,7 @@ int resident_worker(const cmdlinet &cmdline)
     return CPROVER_EXIT_EXCEPTION;
 
   workert worker(protocol, mode == "live");
-#ifdef HAVE_SLANG
   worker.frontend = frontend;
-#endif
   char *buffer = nullptr;
   std::size_t capacity = 0;
   std::string line;

@@ -102,14 +102,15 @@ ifeq ($(SLANG),1)
   OBJ += $(SLANG_LIBS)
   CXXFLAGS += -DHAVE_SLANG
   LIBS += -pthread
-  $(filter %$(OBJEXT),$(SRC:.cpp=$(OBJEXT))): .slang-enabled
+  # Only main() depends on HAVE_SLANG: it registers the front end.
+  main$(OBJEXT): .slang-enabled
   ifneq ($(strip $(shell cat .slang-enabled 2>/dev/null)),$(SLANG_LIBS))
     .PHONY: .slang-enabled
   endif
   .slang-enabled: $(SLANG_LIBS_FILE)
 	cp $< $@
 else ifneq ($(wildcard .slang-enabled),)
-  $(filter %$(OBJEXT),$(SRC:.cpp=$(OBJEXT))): slang-disabled
+  main$(OBJEXT): slang-disabled
 endif
 
 # get version from git
