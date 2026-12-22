@@ -257,6 +257,7 @@ protected:
     exprt,
     const source_locationt &,
     net_assignment_kindt = net_assignment_kindt::DEFINITION);
+  exprt net_value(const exprt &target, exprt value);
   verilog_rtlt::undriven_mapt find_undriven(bool only_reads);
   void collapse_inout_drivers();
   void substitute_net_slices(const irep_idt &, std::vector<pending_drivert> &);
@@ -853,6 +854,23 @@ static bool tree_size_exceeds(const exprt &expr, std::size_t limit)
   return size(expr) > limit;
 }
 
+/// Each operand occurs several times in the four-state encoding of an
+/// operator, so that a small nested expression can have a huge encoding.
+static bool four_state_size_exceeds(const exprt &expr, std::size_t limit)
+{
+  // Constants must stay visible to loop bounds and other folding.
+  if(!tree_size_exceeds(expr, 8) || !has_subexpr(expr, ID_symbol))
+    return false;
+  try
+  {
+    return tree_size_exceeds(verilog_four_state_lowering(expr), limit);
+  }
+  catch(const ebmc_errort &)
+  {
+    return false; // reported when the expression is lowered for good
+  }
+}
+
 /*******************************************************************\
 
 Function: verilog_rtl_buildert::bind_value
@@ -1045,7 +1063,10 @@ exprt verilog_rtl_buildert::bind_value(
        ::is_four_valued(to_array_type(value.type()).element_type()))))
     return value;
 
-  if(!sample && !tree_size_exceeds(value, auxiliary_wire_threshold))
+  if(
+    !sample && !tree_size_exceeds(value, auxiliary_wire_threshold) &&
+    !(semantics.four_state &&
+      four_state_size_exceeds(value, auxiliary_wire_threshold)))
     return value;
 
   // A wire would hide the two-state view from later blocking reads.
@@ -2683,6 +2704,14 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
 
   for(auto &op : expr.operands())
     op = substitute(op, state);
+
+  // Bind large operators before they become operands themselves. Selects,
+  // casts and concatenations stay visible to the projection of fields.
+  if(
+    semantics.four_state && bind_values && ::is_four_valued(expr) &&
+    expr.id() != ID_concatenation && expr.id() != ID_typecast &&
+    expr.id() != ID_extractbits && !has_subexpr(expr, ID_function_call))
+    return bind_value(std::move(expr), module);
 
   // Slang represents four-state storage with one bit per bit. Allocate X
   // after substitution so loop iterations and inlined calls get independent
@@ -6590,6 +6619,30 @@ void verilog_rtl_buildert::build_always(const verilog_always_baset &always)
     rtl.events->current.reset();
 }
 
+/// The value of a net driver. Large four-state operands are bound, except
+/// when the target reads itself: a wire would turn that dependency between
+/// bits into a cycle.
+exprt verilog_rtl_buildert::net_value(const exprt &target, exprt value)
+{
+  std::set<irep_idt> targets;
+  target.visit_pre(
+    [&](const exprt &e)
+    {
+      if(e.id() == ID_symbol)
+        targets.insert(e.get(ID_identifier));
+    });
+  bind_values =
+    semantics.four_state &&
+    !has_subexpr(
+      value,
+      [&](const exprt &e)
+      { return e.id() == ID_symbol && targets.count(e.get(ID_identifier)); });
+  statet state;
+  auto result = substitute(std::move(value), state);
+  bind_values = false;
+  return result;
+}
+
 void verilog_rtl_buildert::net_assignment(
   const exprt &lhs,
   exprt rhs,
@@ -7083,7 +7136,13 @@ void verilog_rtl_buildert::substitute_net_slices(
                                    : exact->second,
               e.type());
           });
-        progress |= !reads_self(d);
+        if(reads_self(d))
+          continue;
+        progress = true;
+        // The next readers copy this value, so share its large operands.
+        if(!is_tristate_switch(d.drive.value.id()))
+          d.drive.value =
+            net_value(ns.lookup(id).symbol_expr(), std::move(d.drive.value));
       }
     if(!progress)
       break;
@@ -7648,11 +7707,9 @@ void verilog_rtl_buildert::build_continuous_assign(
   {
     auto &equal_expr = to_equal_expr(assignment);
 
-    statet state;
-
     net_assignment(
       equal_expr.lhs(),
-      substitute(equal_expr.rhs(), state),
+      net_value(equal_expr.lhs(), equal_expr.rhs()),
       module_item.source_location());
   }
 }
@@ -7774,10 +7831,9 @@ void verilog_rtl_buildert::build_module_item_decl(
       if(!symbol.is_lvalue)
       {
         // a net declaration with a value is a continuous assignment
-        statet state;
         net_assignment(
           lhs,
-          substitute(declarator.value(), state),
+          net_value(lhs, declarator.value()),
           declarator.source_location());
       }
       else
@@ -8161,11 +8217,9 @@ void verilog_rtl_buildert::build_port_connection(
   }
   else if(port.direction() == ID_output)
     kind = net_assignment_kindt::OUTPUT_PORT;
+  rhs = net_value(lhs, std::move(rhs));
   net_assignment(
-    substitute(std::move(lhs), state),
-    substitute(std::move(rhs), state),
-    source_location,
-    kind);
+    substitute(std::move(lhs), state), std::move(rhs), source_location, kind);
 }
 
 /*******************************************************************\
