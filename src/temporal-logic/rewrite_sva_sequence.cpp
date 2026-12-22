@@ -123,6 +123,12 @@ bool admits_empty(const exprt &expr)
         return admits_empty(repetition_expr.op());
     }
   }
+  else if(expr.id() == ID_sva_sequence_repetition_plus)
+  {
+    // r[+] is equivalent to r[*1:$]
+    auto &repetition_expr = to_sva_sequence_repetition_plus_expr(expr);
+    return admits_empty(repetition_expr.op());
+  }
   else if(
     expr.id() == ID_sva_sequence_goto_repetition ||
     expr.id() == ID_sva_sequence_non_consecutive_repetition)
