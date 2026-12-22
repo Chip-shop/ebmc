@@ -806,6 +806,10 @@ const Symbol *clock_passt::process_clock(const TimedStatement &timed) const
     return master; // gated_statement checks polarity, reset and ownership.
   if(const auto reset = async_reset(timed))
   {
+    if(!reset->governed)
+      ctx.timing_gap(
+        timed.timing.sourceRange.start(),
+        "asynchronous reset process with updates outside its reset test");
     if(!clock_gate)
       for(const auto *signal : reset->resets)
         if(!clock_source(signal->as<ValueSymbol>()))

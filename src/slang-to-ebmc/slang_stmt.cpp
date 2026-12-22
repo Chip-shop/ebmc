@@ -1755,6 +1755,12 @@ bool direct_input(const Symbol &signal)
   return false;
 }
 
+static bool plain_declaration(const Statement &stmt)
+{
+  const auto *decl = stmt.as_if<VariableDeclStatement>();
+  return decl && !decl->symbol.getInitializer();
+}
+
 // Consume each reset edge exactly once in if/else priority order. The
 // remaining edge must be the clock, regardless of sensitivity list order.
 std::optional<async_resett>
@@ -1774,6 +1780,32 @@ async_reset(const TimedStatement &timed, bool allow_negedge)
   }
 
   async_resett result{};
+  std::set<const Symbol *> loop_vars;
+  // The reset edge runs this arm once more than the cycle model does.
+  auto stable = makeVisitor(
+    [&](auto &v, const ForLoopStatement &loop)
+    {
+      if(const auto [var, init] = loop_initializer(loop); var && init)
+        loop_vars.insert(var);
+      v.visitDefault(loop);
+    },
+    [&](auto &v, const AssignmentExpression &a)
+    {
+      if(a.op)
+        a.left().visit(v);
+      a.right().visit(v);
+    },
+    [&](auto &, const ValueExpressionBase &e)
+    {
+      result.governed &= e.symbol.kind == SymbolKind::Parameter ||
+                         e.symbol.kind == SymbolKind::EnumValue ||
+                         loop_vars.count(&e.symbol);
+    },
+    [&](auto &v, const CallExpression &call)
+    {
+      result.governed &= call.isSystemCall();
+      v.visitDefault(call);
+    });
   const auto consume = [&](auto &&self, const Expression &condition) -> bool
   {
     if(const auto *b = condition.as_if<BinaryExpression>();
@@ -1806,10 +1838,14 @@ async_reset(const TimedStatement &timed, bool allow_negedge)
       body = &block->body;
       if(const auto *items = body->as_if<StatementList>())
       {
-        if(items->list.empty())
+        // Declarations without an initializer have no effect.
+        auto item = items->list.begin();
+        while(item != items->list.end() && plain_declaration(**item))
+          ++item;
+        if(item == items->list.end())
           return {};
-        result.canonical &= items->list.size() == 1;
-        body = items->list.front();
+        body = *item;
+        result.canonical &= ++item == items->list.end();
       }
     }
     const auto *test = body->as_if<ConditionalStatement>();
@@ -1818,8 +1854,10 @@ async_reset(const TimedStatement &timed, bool allow_negedge)
       !consume(consume, *test->conditions[0].expr))
       return {};
     result.tests.push_back(test);
+    test->ifTrue.visit(stable);
     body = test->ifFalse;
   }
+  result.governed &= result.canonical;
   if(
     pending.empty() ||
     (!allow_negedge && pending.begin()->second->edge != EdgeKind::PosEdge))

@@ -1201,7 +1201,11 @@ clock_auditt audit_clock_domains(Compilation &compilation)
         return v.visitDefault(s);
       const auto at = s.timing.sourceRange.start();
       record_edge(reset->edge->edge, reset->clock, at);
-      // The reset itself can only change with the inputs of a cycle.
+      // A cycle covers a reset edge only if the process does nothing else
+      // on that edge, and the reset itself can only change with the inputs.
+      if(!reset->governed)
+        mark_unresolved(
+          at, "asynchronous reset process with updates outside its reset test");
       for(const auto *signal : reset->resets)
         if(const auto [root, ports] = resolve(signal);
            !root || !ports || root == resolve(reset->clock).first)
