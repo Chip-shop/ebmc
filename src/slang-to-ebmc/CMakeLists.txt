@@ -15,6 +15,7 @@ add_subdirectory("${SLANG_SOURCE}" slang EXCLUDE_FROM_ALL)
 get_filename_component(EBMC_SRC "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(CBMC "${EBMC_SRC}/../lib/cbmc/src")
 add_library(slang-ebmc STATIC
+  slang_frontend.cpp
   slang_driver.cpp
   slang_clock_alias.cpp
   slang_clock_contract.cpp

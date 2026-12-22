@@ -16,11 +16,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #endif
 #include <btor/btor_ebmc_language.h>
 #include <smvlang/smv_ebmc_language.h>
-#include <verilog/verilog_ebmc_language.h>
-
-#ifdef HAVE_SLANG
-#  include <slang-to-ebmc/slang_frontend.h>
-#endif
+#include <verilog/typed_frontend.h>
 
 #include "ebmc_error.h"
 #include "property_checker.h"
@@ -71,40 +67,18 @@ std::optional<transition_systemt> ebmc_languagest::transition_system()
     throw ebmc_errort{} << "no input file given";
   }
 
-#ifdef HAVE_SLANG
-  const auto frontend = cmdline.get_value("frontend");
+  const auto selector = cmdline.get_value("frontend");
+  auto *const typed_frontend = find_typed_frontend(selector);
   if(
-    cmdline.isset("frontend") && frontend != "ebmc" && frontend != "slang" &&
-    frontend != "slang-strict")
-    throw ebmc_errort{}.with_exit_code(2)
-      << "--frontend expects ebmc, slang, or slang-strict";
-  // The option is a slang lowering choice; the native frontend has no use for
-  // it. A slang run that falls back to native ignores it.
-  if(
-    cmdline.isset("slang-default-clock") && frontend != "slang" &&
-    frontend != "slang-strict")
-    throw ebmc_errort{}.with_exit_code(2)
-      << "--slang-default-clock requires --frontend slang or slang-strict";
-#endif
+    cmdline.isset("frontend") && selector != "ebmc" &&
+    typed_frontend == nullptr)
+    throw ebmc_errort{}.with_exit_code(2) << frontend_selector_error();
+  for(const auto *frontend : typed_frontends())
+    frontend->check_options(cmdline);
 
   auto extensions = file_extensions(cmdline.args);
   auto ext_used = [&extensions](const char *ext)
   { return extensions.find(ext) != extensions.end(); };
-
-#ifdef HAVE_SLANG
-  if(slang_requires_lowering(cmdline))
-  {
-    const auto *options = cmdline.isset("slang-check-qualifiers")
-                            ? "--slang-check-qualifiers requires"
-                            : "clock and diagnostic options require";
-    if(frontend != "slang" && frontend != "slang-strict")
-      throw ebmc_errort{}.with_exit_code(2)
-        << options << " --frontend slang or slang-strict";
-    for(const auto &ext : extensions)
-      if(ext != "v" && ext != "sv")
-        throw ebmc_errort{}.with_exit_code(2) << options << " Verilog sources";
-  }
-#endif
 
   bool have_smv = ext_used("smv");
 
@@ -137,12 +111,11 @@ std::optional<transition_systemt> ebmc_languagest::transition_system()
   else if(have_verilog)
   {
     auto language = verilog_ebmc_languaget{cmdline, message_handler};
-#ifdef HAVE_SLANG
-    if(frontend == "slang" || frontend == "slang-strict")
+    if(typed_frontend != nullptr)
       language.typed_frontend =
-        [](const cmdlinet &cmd, message_handlert &handler)
+        [typed_frontend](const cmdlinet &cmd, message_handlert &handler)
       {
-        auto design = slang_elaborate(cmd, handler);
+        auto design = typed_frontend->elaborate(cmd, handler, nullptr);
         // Automatic selection must enforce the slot engine restrictions
         // before any inspection output or transition system construction.
         if(
@@ -155,7 +128,6 @@ std::optional<transition_systemt> ebmc_languagest::transition_system()
         }
         return design;
       };
-#endif
     return language.transition_system();
   }
   else if(have_aiger)

@@ -13,6 +13,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <langapi/mode.h>
 #include <temporal-logic/normalize_property.h>
 #include <verilog/sva_expr.h>
+#include <verilog/typed_frontend.h>
 #include <verilog/verilog_frontend_attrs.h>
 
 #include "ebmc_error.h"
@@ -90,7 +91,6 @@ ebmc_propertiest ebmc_propertiest::from_transition_system(
       properties.properties.back().description =
         id2string(symbol.location.get_comment());
 
-#ifdef HAVE_SLANG
       if(const auto &reason = unsupported_property(symbol.type);
          !reason.empty())
       {
@@ -102,7 +102,6 @@ ebmc_propertiest ebmc_propertiest::from_transition_system(
         property.unsupported(id2string(reason));
         continue;
       }
-#endif
       std::string value_as_string = from_expr(ns, symbol.name, symbol.value);
 
       message.debug() << "Property: " << value_as_string << messaget::eom;
@@ -144,12 +143,7 @@ void ebmc_propertiest::select_property(
 
     // disable all assertions (not: assumptions)
     for(auto &p : properties)
-      if(
-        !p.is_assumed()
-#ifdef HAVE_SLANG
-        && !(p.is_unsupported() && p.is_assumption())
-#endif
-      )
+      if(!p.is_assumed() && !(p.is_unsupported() && p.is_assumption()))
         p.status = propertyt::statust::DISABLED;
 
     for(auto &property_id : property_ids)
@@ -162,12 +156,10 @@ void ebmc_propertiest::select_property(
           found = true;
           if(p.is_assumption())
             break;
-#ifdef HAVE_SLANG
           if(const auto &reason = unsupported_property(p.original_expr);
              !reason.empty())
             p.unsupported(id2string(reason));
           else
-#endif
             p.status = propertyt::statust::UNKNOWN;
           break;
         }
@@ -220,17 +212,14 @@ ebmc_propertiest ebmc_propertiest::from_command_line(
                     << messaget::eom;
 
     ebmc_propertiest properties;
-#ifdef HAVE_SLANG
     // Keep the design assumptions for an expression supplied with -p.
     // Unsupported ones must reach the same export and witness checks.
-    const auto frontend = cmdline.get_value("frontend");
-    if(frontend == "slang" || frontend == "slang-strict")
+    if(find_typed_frontend(cmdline.get_value("frontend")) != nullptr)
     {
       properties = from_transition_system(transition_system, message_handler);
       properties.properties.remove_if([](const propertyt &p)
                                       { return !p.is_assumption(); });
     }
-#endif
     auto &p = properties.properties.emplace_back();
     std::size_t number = 0;
     for(auto &property : properties.properties)

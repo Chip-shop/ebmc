@@ -21,6 +21,10 @@
 #include <string>
 #include <vector>
 
+// The test program has no main() of its own that registers the front end.
+[[maybe_unused]] static const bool registered =
+  (slang_register_frontend(), true);
+
 // The bounded controls of the first-pass expansion budget (check_sequence),
 // shared by the first-pass test and the retry drift guard: the written
 // sequence, whether it is accepted, and the reason it is not.
@@ -2481,10 +2485,7 @@ endmodule
   options.files = {fixture()};
   using mode = resident_open_optionst::clock_modet;
   const auto open = [&]
-  {
-    return resident_sessiont::open(
-      options, messages, resident_sessiont::frontendt::SLANG_STRICT);
-  };
+  { return resident_sessiont::open(options, messages, "slang-strict"); };
   options.slang_clock_mode = mode::single;
   CHECK(std::holds_alternative<resident_errort>(open()));
   options.slang_clock_mode = GENERATE(mode::auto_mode, mode::multi);
@@ -2504,7 +2505,6 @@ TEST_CASE("Resident slang injections use the open design", "[ebmc][resident]")
 {
   register_language(new_verilog_language);
   format_hooks();
-  using frontend = resident_sessiont::frontendt;
   using status = resident_propertyt::statust;
   using session = std::unique_ptr<resident_sessiont>;
   using kind = resident_errort::kindt;
@@ -2514,7 +2514,7 @@ TEST_CASE("Resident slang injections use the open design", "[ebmc][resident]")
   options.live = GENERATE(false, true);
   options.files = {fixture()};
   options.allow_constant_oob_read = true;
-  const auto mode = GENERATE(frontend::SLANG, frontend::SLANG_STRICT);
+  const auto mode = GENERATE(as<std::string>{}, "slang", "slang-strict");
   std::ofstream(fixture()) << R"(
 module main(input wire clk, input bit d);
   bit q = 0;
@@ -2559,7 +2559,7 @@ endmodule
     {"main",
      "guard: assume property (@(posedge clk) $countbits(d,1'b1) == 0);"}};
   auto model = s->model(request, messages);
-  if(mode == frontend::SLANG_STRICT)
+  if(mode == "slang-strict")
   {
     CHECK(std::get<resident_errort>(model).kind == kind::BAD_REQUEST);
     CHECK(
@@ -2603,9 +2603,7 @@ endmodule
   null_message_handlert messages;
   resident_open_optionst options;
   options.files = {fixture()};
-  const auto mode = GENERATE(
-    resident_sessiont::frontendt::SLANG,
-    resident_sessiont::frontendt::SLANG_STRICT);
+  const auto mode = GENERATE("slang", "slang-strict");
   auto opened = resident_sessiont::open(options, messages, mode);
   auto &s = std::get<std::unique_ptr<resident_sessiont>>(opened);
   resident_check_requestt request;
@@ -2643,8 +2641,7 @@ endmodule
   null_message_handlert messages;
   resident_open_optionst options;
   options.files = {fixture()};
-  auto opened = resident_sessiont::open(
-    options, messages, resident_sessiont::frontendt::SLANG);
+  auto opened = resident_sessiont::open(options, messages, "slang");
   auto &s = std::get<std::unique_ptr<resident_sessiont>>(opened);
   resident_check_requestt request;
   request.inject = {{"main", "a: assume property (@(posedge clk) d);"}};
@@ -2678,8 +2675,7 @@ endmodule
   null_message_handlert messages;
   resident_open_optionst options;
   options.files = {fixture()};
-  auto opened = resident_sessiont::open(
-    options, messages, resident_sessiont::frontendt::SLANG);
+  auto opened = resident_sessiont::open(options, messages, "slang");
   REQUIRE(std::holds_alternative<std::unique_ptr<resident_sessiont>>(opened));
   auto &s = std::get<std::unique_ptr<resident_sessiont>>(opened);
   resident_check_requestt request;
@@ -4178,4 +4174,26 @@ endmodule
 )",
     true,
     "temporal expansion with compound sequence");
+}
+
+TEST_CASE("Slang registers as a typed front end", "[ebmc][frontend]")
+{
+  slang_register_frontend(); // no second entry
+  CHECK(typed_frontends().size() == 1);
+  auto *frontend = find_typed_frontend("slang");
+  REQUIRE(frontend != nullptr);
+  CHECK(frontend == find_typed_frontend("slang-strict"));
+  for(const auto *other : {"", "ebmc", "Slang", "slang-relaxed"})
+    CHECK(find_typed_frontend(other) == nullptr);
+  CHECK(
+    frontend_selector_error() ==
+    "--frontend expects ebmc, slang, or slang-strict");
+
+  resident_open_optionst options;
+  options.files = {"main.sv"};
+  null_message_handlert messages;
+  const auto opened =
+    resident_sessiont::open(options, messages, "slang-relaxed");
+  REQUIRE(std::holds_alternative<resident_errort>(opened));
+  CHECK(std::get<resident_errort>(opened).message == frontend_selector_error());
 }

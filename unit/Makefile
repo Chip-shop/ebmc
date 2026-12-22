@@ -10,6 +10,7 @@ SRC += ebmc/bdd_model_checker.cpp \
        ebmc/netlist.cpp \
        ebmc/resident_session.cpp \
        ebmc/smv_word_level.cpp \
+       ebmc/slang_unsupported_assumption.cpp \
        ebmc/solver_child_limit.cpp \
        ebmc/transition_property.cpp \
        smvlang/expr2smv.cpp \
@@ -83,9 +84,8 @@ OBJ += $(CPROVER_LIBS)
 
 # Match the optional libraries of the EBMC objects linked above.
 ifneq ($(wildcard ../src/ebmc/.slang-enabled),)
-  CXXFLAGS += -DHAVE_SLANG
   # common already read the dependency files for the unconditional sources.
-  SLANG_TESTS := ebmc/slang_hierarchy.cpp ebmc/slang_unsupported_assumption.cpp
+  SLANG_TESTS := ebmc/slang_hierarchy.cpp
   SRC += $(SLANG_TESTS)
   -include $(SLANG_TESTS:.cpp=$(DEPEXT))
   OBJ += $(shell cat ../src/ebmc/.slang-enabled)

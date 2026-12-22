@@ -173,21 +173,13 @@ struct resident_errort
 class resident_sessiont
 {
 public:
-  /// Elaborates the design. Messages go to \p message_handler.
-  static std::variant<std::unique_ptr<resident_sessiont>, resident_errort>
-  open(const resident_open_optionst &, message_handlert &);
-
-#ifdef HAVE_SLANG
-  /// Explicit frontend selection requires a build with slang support.
-  enum class frontendt
-  {
-    EBMC,
-    SLANG,
-    SLANG_STRICT
-  };
-  static std::variant<std::unique_ptr<resident_sessiont>, resident_errort>
-  open(const resident_open_optionst &, message_handlert &, frontendt);
-#endif
+  /// Elaborates the design. Messages go to \p message_handler. The front end
+  /// is given as a value of --frontend; all but "ebmc" must be registered,
+  /// see typed_frontend.h.
+  static std::variant<std::unique_ptr<resident_sessiont>, resident_errort> open(
+    const resident_open_optionst &,
+    message_handlert &message_handler,
+    const std::string &frontend = "ebmc");
 
   ~resident_sessiont();
 

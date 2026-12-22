@@ -1,6 +1,7 @@
 #ifndef EBMC_SLANG_CONTEXT_H
 #define EBMC_SLANG_CONTEXT_H
 
+#include <util/cmdline.h>
 #include <util/message.h>
 #include <util/symbol_table.h>
 

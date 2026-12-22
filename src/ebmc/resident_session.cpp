@@ -15,12 +15,7 @@ Author: EBMC contributors
 #include <util/invariant.h>
 #include <util/ui_message.h>
 
-#include <verilog/verilog_ebmc_language.h>
-#include <verilog/verilog_inject.h>
-
-#ifdef HAVE_SLANG
-#  include <slang-to-ebmc/slang_frontend.h>
-#endif
+#include <verilog/typed_frontend.h>
 
 #include "build_transition_system.h"
 #include "ebmc_error.h"
@@ -39,9 +34,9 @@ struct resident_sessiont::designt
   std::vector<std::string> arguments;
   std::optional<verilog_elaborationt> elaboration;
   std::optional<verilog_instance_ordert> order;
-#ifdef HAVE_SLANG
-  slang_scopest scopes;
-#endif
+  /// the typed front end and its session, or null for the native one
+  typed_frontendt *frontend = nullptr;
+  std::unique_ptr<typed_frontend_sessiont> session;
   // declared last: refers to nothing above
   transition_systemt transition_system;
   bool live;
@@ -155,7 +150,7 @@ cmdlinet parse(const std::vector<std::string> &arguments)
   for(auto &argument : arguments)
     argv.push_back(argument.c_str());
   cmdlinet cmdline;
-  if(cmdline.parse(int(argv.size()), argv.data(), EBMC_OPTIONS))
+  if(cmdline.parse(int(argv.size()), argv.data(), ebmc_options().c_str()))
     throw bad_request("cannot parse the option " + cmdline.unknown_arg);
   return cmdline;
 }
@@ -372,18 +367,8 @@ irep_idt resident_sessiont::top() const
 std::variant<std::unique_ptr<resident_sessiont>, resident_errort>
 resident_sessiont::open(
   const resident_open_optionst &options,
-  message_handlert &caller_message_handler)
-#ifdef HAVE_SLANG
-{
-  return open(options, caller_message_handler, frontendt::EBMC);
-}
-
-std::variant<std::unique_ptr<resident_sessiont>, resident_errort>
-resident_sessiont::open(
-  const resident_open_optionst &options,
   message_handlert &caller_message_handler,
-  frontendt frontend)
-#endif
+  const std::string &frontend)
 try
 {
   error_recordert recorder{caller_message_handler};
@@ -397,20 +382,15 @@ try
 
     auto new_design = std::make_unique<designt>();
     new_design->arguments = arguments(options);
-#ifdef HAVE_SLANG
-    if(frontend != frontendt::EBMC)
-      add(
-        new_design->arguments,
-        "--frontend",
-        std::string(frontend == frontendt::SLANG ? "slang" : "slang-strict"));
-#endif
+    if(frontend != "ebmc")
+    {
+      new_design->frontend = find_typed_frontend(frontend);
+      if(new_design->frontend == nullptr)
+        return bad_request(frontend_selector_error());
+      add(new_design->arguments, "--frontend", frontend);
+    }
     new_design->live = options.live;
-#ifdef HAVE_SLANG
-    slang_open_cmdlinet cmdline{
-      parse(new_design->arguments), new_design->scopes};
-#else
     auto cmdline = parse(new_design->arguments);
-#endif
 
     if(cmdline.isset("four-state"))
       return bad_request("--four-state is unavailable in resident sessions");
@@ -455,10 +435,13 @@ try
     {
       verilog_ebmc_languaget language{cmdline, message_handler};
       language.elaboration = &new_design->elaboration;
-#ifdef HAVE_SLANG
-      if(frontend != frontendt::EBMC)
-        language.typed_frontend = slang_elaborate;
-#endif
+      if(new_design->frontend != nullptr)
+        language.typed_frontend =
+          [&new_design](const cmdlinet &cmd, message_handlert &handler)
+        {
+          return new_design->frontend->elaborate(
+            cmd, handler, &new_design->session);
+        };
       verilog_undriven_reportert reporter;
       if(options.undriven_reporter)
         reporter = [&options](const std::vector<verilog_undriven_nett> &nets)
@@ -619,17 +602,14 @@ resident_sessiont::run_check(
       std::vector<verilog_injected_itemt> items;
       for(auto &item : request.inject)
         items.push_back({item.module, item.item});
-#ifdef HAVE_SLANG
-      if(cmdline.isset("frontend"))
-        injection = slang_inject_properties(
+      if(design->frontend != nullptr)
+        injection = design->frontend->inject(
           *design->elaboration,
           *design->order,
           items,
-          design->scopes,
-          cmdline.get_value("frontend") == "slang-strict",
+          design->session.get(),
           message_handler);
       else
-#endif
         injection = verilog_inject_properties(
           *design->elaboration, *design->order, items, message_handler);
       for(auto &symbol : injection->properties)

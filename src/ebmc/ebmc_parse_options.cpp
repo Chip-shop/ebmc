@@ -15,13 +15,10 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/prefix.h>
 #include <util/string2int.h>
 
-#ifdef HAVE_SLANG
-#  include <slang-to-ebmc/slang_frontend.h>
-#endif
-
 #include <trans-netlist/compute_ct.h>
 #include <trans-netlist/ldg.h>
 #include <trans-netlist/smv_netlist.h>
+#include <verilog/typed_frontend.h>
 
 #include "build_transition_system.h"
 #include "command_file.h"
@@ -47,6 +44,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <climits>
 #include <iostream>
+#include <string_view>
 
 #include "cegar/bmc_cegar.h"
 
@@ -58,6 +56,45 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "interpolation/compute-interpolant.h"
 #include "coverage/coverage.h"
 #endif
+
+std::string ebmc_options()
+{
+  // Without a typed front end, declare the options that need one, to say so.
+  if(typed_frontends().empty())
+    return EBMC_OPTIONS "(slang-multi-clock)(four-state)";
+  std::string result = EBMC_OPTIONS "(frontend):";
+  for(const auto *frontend : typed_frontends())
+    result += frontend->options();
+  return result;
+}
+
+int ebmc_main(int argc, const char **argv)
+{
+  // cmdlinet collapses duplicate bare switches. Without a typed front end,
+  // diagnose this request before parsing an otherwise unknown --frontend.
+  bool multi_clock = false, four_state = false;
+  for(int i = 1; i < argc; ++i)
+  {
+    const std::string_view arg = argv[i];
+    const bool multi =
+      arg == "--slang-multi-clock" || arg == "-slang-multi-clock";
+    if(!multi && arg != "--four-state" && arg != "-four-state")
+      continue;
+    if(typed_frontends().empty())
+    {
+      std::cerr << arg << " requires a build with Slang\n";
+      return 2;
+    }
+    auto &seen = multi ? multi_clock : four_state;
+    if(seen)
+    {
+      std::cerr << "duplicate " << arg << '\n';
+      return 2;
+    }
+    seen = true;
+  }
+  return ebmc_parse_optionst{argc, argv}.main();
+}
 
 /*******************************************************************\
 
@@ -173,11 +210,10 @@ int ebmc_parse_optionst::doit()
   register_languages();
   format_hooks();
 
-#ifdef HAVE_SLANG
-  const auto reject_slang_options = [&](bool worker)
+  const auto reject_frontend_options = [&](bool worker)
   {
-    const auto frontend = cmdline.get_value("frontend");
-    if(frontend != "slang" && frontend != "slang-strict")
+    const auto *frontend = find_typed_frontend(cmdline.get_value("frontend"));
+    if(frontend == nullptr)
       return false;
 
     for(const auto *option :
@@ -187,14 +223,14 @@ int ebmc_parse_optionst::doit()
         (!worker || std::string(option) == "warn-implicit-nets"))
       {
         messaget{ui_message_handler}.error()
-          << "slang frontend cannot honor --" << option << messaget::eom;
+          << frontend->name() << " frontend cannot honor --" << option
+          << messaget::eom;
         return true;
       }
     return false;
   };
-  if(reject_slang_options(cmdline.isset("resident-worker")))
+  if(reject_frontend_options(cmdline.isset("resident-worker")))
     return 2;
-#endif
 
   if(
     cmdline.isset("resident-worker") &&
@@ -217,22 +253,11 @@ int ebmc_parse_optionst::doit()
   try
   {
     expand_command_files(cmdline);
-#ifdef HAVE_SLANG
-    if(cmdline.isset("slang-clock-mode"))
-    {
-      if(slang_clock_mode(cmdline) == "multi")
-        cmdline.set("slang-multi-clock");
-      const auto frontend = cmdline.get_value("frontend");
-      if(frontend != "slang" && frontend != "slang-strict")
-        throw ebmc_errort{}.with_exit_code(2)
-          << "--slang-clock-mode requires --frontend slang or slang-strict";
-    }
-#endif
+    for(const auto *frontend : typed_frontends())
+      frontend->resolve_options(cmdline);
     check_verilog_semantics_options(cmdline);
-#ifdef HAVE_SLANG
-    if(reject_slang_options(false))
+    if(reject_frontend_options(false))
       return 2;
-#endif
     check_coi_seed_options(cmdline);
     if(
       cmdline.isset("trace-assumptions") && !cmdline.isset("random-traces") &&
@@ -386,7 +411,6 @@ int ebmc_parse_optionst::doit()
       return 0;
     }
 
-#ifdef HAVE_SLANG
     // Check before opening any output or removing unsupported properties.
     // --aig alone runs bit-level BMC. --aiger writes a model.
     if(
@@ -401,7 +425,6 @@ int ebmc_parse_optionst::doit()
         if(p.is_assumption() && p.is_unsupported())
           throw ebmc_errort{}.with_location(p.location)
             << "refusing export without unsupported assumption " << p.name;
-#endif
 
     if(cmdline.isset("btor2"))
     {
@@ -605,6 +628,17 @@ void ebmc_parse_optionst::help()
        "* *                  kroening@kroening.com                  * *\n"
        "\n";
 
+  std::string frontend_help;
+  if(!typed_frontends().empty())
+  {
+    frontend_help = " {y--frontend} {u";
+    for(const auto &selector : frontend_selectors())
+      frontend_help += (selector == "ebmc" ? "" : "|") + selector;
+    frontend_help += "}\t select the Verilog/SV frontend (default: ebmc)\n";
+    for(const auto *frontend : typed_frontends())
+      frontend_help += frontend->help();
+  }
+
   std::cout << help_formatter(
     // clang-format off
     "Usage:\tPurpose:\n"
@@ -693,21 +727,9 @@ void ebmc_parse_optionst::help()
     " {y-l} {ufile}                  \t library file (modules are not top-level)\n"
     " {y+libfile+}{ufile}            \t library file (modules are not top-level)\n"
     " {y--systemverilog}             \t force SystemVerilog instead of Verilog\n"
-#ifdef HAVE_SLANG
-    " {y--frontend} {uebmc|slang|slang-strict}\t select the Verilog/SV frontend (default: ebmc)\n"
-    " {y--slang-clock-mode} {uauto|single|multi}\t auto (default) uses cycles for a single clock and event slots for multiple clocks or mixed edges. Force cycles with single or slots with multi.\n"
-    " {y--slang-multi-clock}\t alias for --slang-clock-mode multi. Event slots with Slang, one top, word-level --bound N, SAT/SMT, immediate and deferred checks, deterministic clocked sequences and aborts, traces and inspection only\n"
-    " \t excludes other engines, exports, resident injection, -p, --reset, --cutpoint, --ignore-initial, --initial-zero, --undriven, --slang-default-clock, --clock-aliases and gate contracts\n"
-    " {y--four-state}\t preserve X/Z in integral storage, operators, selects and sampled history with Slang and one top\n"
-    " \t requires word-level --bound N for SAT/SMT checks. Supports traces and inspection. Same exclusions as --slang-multi-clock. Automatic clock selection also applies with --four-state.\n"
-    " {y--clock-aliases}\t prove scalar clock aliases in the slang frontend\n"
-    " {y--clock-gate-contract} {ufile}\t check and model a Coral clock gate contract (implies --clock-aliases)\n"
-    " {y--clock-gate-start-reset}\t require initial reset under the gate contract\n"
-    " {y--assert-diagnostic-tasks} {ulist}\t assert selected procedural tasks (warning,error)\n"
-    " {y--ignore-diagnostic-tasks}\t discard $info and unselected $warning messages, retaining argument effects\n"
-    " {y--slang-check-qualifiers}\t slang: assert unique, unique0 and priority checks on if and case statements\n"
-    " {y--slang-default-clock} {uname}\t slang: clock unclocked properties of a single-module design by posedge of its 1-bit input name\n"
-#endif
+    // clang-format on
+    + frontend_help +
+    // clang-format off
     " {y--reset} {uexpr}             \t set up module reset\n"
     " {y--cutpoint} {unet}           \t replace the net's driver by a fresh input in every frame\n"
     " {y--ignore-initial}            \t disregard initial blocks\n"

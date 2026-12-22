@@ -14,16 +14,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "ebmc_version.h"
 
-#ifdef HAVE_SLANG
-#  define EBMC_FRONTEND_OPTION                                                 \
-    "(frontend):(slang-default-clock):(clock-aliases)(slang-check-qualifiers)" \
-    "(slang-clock-mode):(slang-multi-clock)"                                   \
-    "(clock-gate-contract):(clock-gate-start-reset)"                           \
-    "(assert-diagnostic-tasks):(ignore-diagnostic-tasks)(four-state)"
-#else
-#  define EBMC_FRONTEND_OPTION "(slang-multi-clock)(four-state)"
-#endif
-
+/// the options that do not depend on a typed front end; see ebmc_options()
 #define EBMC_OPTIONS                                                           \
   "(diameter)(ediameter)"                                                      \
   "(diatest)(statebits):(bound):(max-bound):"                                  \
@@ -66,7 +57,14 @@ Author: Daniel Kroening, kroening@kroening.com
   "(warn-implicit-nets)(allow-constant-oob-read)"                              \
   "(undriven):(undriven-report)"                                               \
   "(cutpoint):"                                                                \
-  "(resident-worker)(resident-encoding):" EBMC_FRONTEND_OPTION
+  "(resident-worker)(resident-encoding):"
+
+/// all command-line options, with those of the registered typed front ends
+std::string ebmc_options();
+
+/// The main function of EBMC. A program that links a typed front end calls
+/// this after it registered the front end.
+int ebmc_main(int argc, const char **argv);
 
 class ebmc_parse_optionst:public parse_options_baset
 {
@@ -76,7 +74,7 @@ public:
 
   ebmc_parse_optionst(int argc, const char **argv)
     : parse_options_baset(
-        EBMC_OPTIONS,
+        ebmc_options(),
         argc,
         argv,
         std::string("EBMC ") + EBMC_VERSION),

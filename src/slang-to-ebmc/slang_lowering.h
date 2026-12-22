@@ -7,6 +7,29 @@ namespace slang_to_ebmc
 {
 bool display_task(std::string_view);
 
+/// The declared names and the clock of a module, for injected properties
+struct slang_scopet
+{
+  std::map<std::string, std::string> declarations;
+  std::set<std::string, std::less<>> nonconstant_initializers;
+  std::string clock;
+  std::optional<exprt> default_disable;
+  bool mixed = false, disabled = false, invalid_default = false;
+};
+using slang_scopest = std::map<irep_idt, slang_scopet>;
+
+/// What inject() needs of an open design
+struct slang_sessiont final : typed_frontend_sessiont
+{
+  bool strict;
+  slang_scopest scopes;
+
+  slang_sessiont(bool strict, slang_scopest scopes)
+    : strict(strict), scopes(std::move(scopes))
+  {
+  }
+};
+
 struct statement_lowerert
 {
   lowering_contextt &ctx;

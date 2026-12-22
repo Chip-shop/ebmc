@@ -20,6 +20,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <trans-netlist/unwind_netlist.h>
 #include <trans-word-level/instantiate_word_level.h>
 #include <trans-word-level/lasso.h>
+#include <verilog/typed_frontend.h>
 #include <verilog/verilog_frontend_attrs.h>
 
 #include "bdd_engine.h"
@@ -51,10 +52,9 @@ void check_verilog_semantics_options(const cmdlinet &cmdline, bool inspection)
   if(!multi_clock && !four_state)
     return;
   const auto mode = four_state ? "four-state" : "slang-multi-clock";
-#ifndef HAVE_SLANG
-  throw ebmc_errort{}.with_exit_code(2)
-    << "--" << mode << " requires a build with Slang";
-#else
+  if(typed_frontends().empty())
+    throw ebmc_errort{}.with_exit_code(2)
+      << "--" << mode << " requires a build with Slang";
   // Fail closed before engine dispatch or output creation.
   static const std::set<std::string> allowed{
     "slang-multi-clock",
@@ -131,7 +131,6 @@ void check_verilog_semantics_options(const cmdlinet &cmdline, bool inspection)
     !cmdline.isset("json-properties"))
     throw ebmc_errort{}.with_exit_code(2)
       << "--" << mode << " requires an explicit --bound N";
-#endif
 }
 
 /// A formula written for an external solver must not silently drop a
@@ -813,7 +812,6 @@ property_checker_resultt property_checker(
     instrument_past(transition_system, properties);
   }
 
-#ifdef HAVE_SLANG
   ebmc_propertiest::propertiest frontend_unsupported;
   for(auto it = properties.properties.begin();
       it != properties.properties.end();)
@@ -831,7 +829,6 @@ property_checker_resultt property_checker(
         frontend_unsupported.end(), properties.properties, current);
     }
   }
-#endif
 
   // whichever engine writes the formula, including the heuristic selection
   if(
@@ -843,10 +840,8 @@ property_checker_resultt property_checker(
 
   auto result = [&]() -> property_checker_resultt
   {
-#ifdef HAVE_SLANG
     if(properties.properties.empty() && !frontend_unsupported.empty())
       return property_checker_resultt{properties};
-#endif
     if(cmdline.isset("bdd") || cmdline.isset("show-bdds"))
     {
       return bdd_engine(
@@ -897,7 +892,6 @@ property_checker_resultt property_checker(
 
   if(result.status == property_checker_resultt::statust::VERIFICATION_RESULT)
   {
-#ifdef HAVE_SLANG
     const bool dropped_assumption = std::any_of(
       frontend_unsupported.begin(),
       frontend_unsupported.end(),
@@ -923,7 +917,6 @@ property_checker_resultt property_checker(
         p.witness_depth_hint.reset();
         p.witness_certificate = propertyt::witness_certificatet::NONE;
       }
-#endif
     const namespacet ns{transition_system.symbol_table};
     certify_property_witnesses(
       cmdline,

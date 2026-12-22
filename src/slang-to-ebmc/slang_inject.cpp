@@ -261,12 +261,11 @@ std::vector<verilog_assert_assume_cover_module_itemt> loweringt::inject(
   return checked;
 }
 
-verilog_injectiont slang_inject_properties(
+verilog_injectiont slang_frontendt::inject(
   const verilog_elaborationt &design,
   const verilog_instance_ordert &order,
   const std::vector<verilog_injected_itemt> &items,
-  const slang_scopest &scopes,
-  bool strict,
+  const typed_frontend_sessiont *session,
   message_handlert &handler)
 try
 {
@@ -277,8 +276,9 @@ try
   // and clock facts needed to bind against the frozen design.
   if(design.transition_standard != verilog_standardt::SV2023)
     refuse("property injection requires SystemVerilog");
-  if(scopes.empty())
+  if(!session)
     refuse("design required whole-design native fallback");
+  const auto &[strict, scopes] = dynamic_cast<const slang_sessiont &>(*session);
   const bool flat = order.instances.size() == 1;
   symbol_tablet table = design.symbol_table;
   verilog_injectiont result;

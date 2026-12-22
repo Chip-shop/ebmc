@@ -1,5 +1,3 @@
-#include <util/cmdline.h>
-
 #include <ebmc/ebmc_error.h>
 #include <slang/analysis/AnalysisManager.h>
 #include <slang/diagnostics/AnalysisDiags.h>
@@ -16,6 +14,7 @@
 #include "slang_clock.h"
 #include "slang_frontend.h"
 #include "slang_lowering.h"
+#include "slang_options.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -184,34 +183,17 @@ default_clock_applies(Compilation &compilation, const std::string &name)
   return witnesses > 0;
 }
 
-std::string slang_clock_mode(const cmdlinet &cmd)
-{
-  const auto mode = cmd.value_opt("slang-clock-mode").value_or("auto");
-  if(
-    cmd.isset("slang-clock-mode") &&
-    (cmd.get_values("slang-clock-mode").size() != 1 ||
-     (mode != "auto" && mode != "single" && mode != "multi")))
-    throw ebmc_errort{}.with_exit_code(2)
-      << "--slang-clock-mode expects auto, single or multi";
-  if(!cmd.isset("slang-multi-clock"))
-    return mode;
-  if(mode == "single")
-    throw ebmc_errort{}.with_exit_code(2)
-      << "--slang-multi-clock conflicts with --slang-clock-mode single";
-  return "multi";
-}
-
 // INJECT: the top module that gets the default clocking, in the one retry. That
 // run returns nothing on any error or gap, and the original run resumes at its
 // AssertionNoClock site: the outcome is exactly the one without the option.
 static std::optional<verilog_elaborationt> elaborate(
   const cmdlinet &cmdline,
   message_handlert &handler,
-  const std::optional<std::string> &inject)
+  const std::optional<std::string> &inject,
+  std::unique_ptr<typed_frontend_sessiont> *session)
 {
   const auto mode = slang_clock_mode(cmdline);
   const bool force_multi = mode == "multi";
-  const auto *open = dynamic_cast<const slang_open_cmdlinet *>(&cmdline);
   const bool four_state = cmdline.isset("four-state");
   if(
     (force_multi || four_state) &&
@@ -219,7 +201,7 @@ static std::optional<verilog_elaborationt> elaborate(
      (cmdline.get_value("frontend") != "slang" &&
       cmdline.get_value("frontend") != "slang-strict") ||
      cmdline.isset("slang-default-clock") || cmdline.isset("clock-aliases") ||
-     cmdline.isset("clock-gate-contract") || (open && four_state) ||
+     cmdline.isset("clock-gate-contract") || (session && four_state) ||
      cmdline.get_values("top").size() + cmdline.get_values("module").size() >
        1))
     throw ebmc_errort{}.with_exit_code(2)
@@ -660,7 +642,8 @@ static std::optional<verilog_elaborationt> elaborate(
           auto result = elaborate(
             cmdline,
             handler,
-            std::string(compilation->getRoot().topInstances.front()->name)))
+            std::string(compilation->getRoot().topInstances.front()->name),
+            session))
           return result;
       }
       catch(const ebmc_errort &)
@@ -741,7 +724,7 @@ static std::optional<verilog_elaborationt> elaborate(
       cmdline,
       analysis,
       result,
-      open && !multi_clock ? &scopes : nullptr);
+      session && !multi_clock ? &scopes : nullptr);
     // A module-local cycle check can miss different origins in siblings.
     check_edges();
     if(result.clock_gate)
@@ -753,8 +736,8 @@ static std::optional<verilog_elaborationt> elaborate(
                              ? " | initial low required"
                              : "")
                        << messaget::eom;
-    if(open)
-      open->scopes = std::move(scopes);
+    if(session && !multi_clock)
+      *session = std::make_unique<slang_sessiont>(strict, std::move(scopes));
     if(inject)
     {
       if(!diagnostics.empty())
@@ -790,5 +773,13 @@ static std::optional<verilog_elaborationt> elaborate(
 std::optional<verilog_elaborationt>
 slang_elaborate(const cmdlinet &cmdline, message_handlert &handler)
 {
-  return elaborate(cmdline, handler, std::nullopt);
+  return elaborate(cmdline, handler, std::nullopt, nullptr);
+}
+
+std::optional<verilog_elaborationt> slang_frontendt::elaborate(
+  const cmdlinet &cmdline,
+  message_handlert &handler,
+  std::unique_ptr<typed_frontend_sessiont> *session)
+{
+  return ::elaborate(cmdline, handler, std::nullopt, session);
 }
