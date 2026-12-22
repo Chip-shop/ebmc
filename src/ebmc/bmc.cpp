@@ -570,7 +570,7 @@ static std::optional<property_checker_resultt> resident_bmc(
 
   std::unique_ptr<cnft> backend;
   std::optional<resident_boolbvt> sat_solver;
-  std::optional<smt2_dect> smt2_solver;
+  std::optional<finite_array_smt2t<smt2_dect>> smt2_solver;
   std::optional<guarded_decision_proceduret> guarded;
   decision_proceduret *solver;
 

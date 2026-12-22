@@ -21,6 +21,39 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <fstream>
 #include <memory>
 
+/// Replace the constant arrays in \p expr by the list of their elements
+exprt finite_arrays(const exprt &expr);
+
+/// An SMT2 converter that enumerates the cells of constant arrays when the
+/// solver has no syntax for them. The converter would otherwise define such
+/// an array with a quantifier, which the logic QF_AUFBV does not allow. Z3
+/// gets no logic and accepts the quantifier, which is much faster for large
+/// arrays, so it only gets the cells if \p always is set.
+template <typename Base, bool always = false>
+class finite_array_smt2t : public Base
+{
+public:
+  using Base::Base;
+
+  exprt handle(const exprt &expr) override
+  {
+    return Base::handle(finite(expr));
+  }
+
+  void set_to(const exprt &expr, bool value) override
+  {
+    Base::set_to(finite(expr), value);
+  }
+
+private:
+  exprt finite(const exprt &expr) const
+  {
+    return this->use_as_const || (!always && !this->emit_set_logic)
+             ? expr
+             : finite_arrays(expr);
+  }
+};
+
 class ebmc_solvert final
 {
 public:
