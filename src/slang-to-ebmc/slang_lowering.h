@@ -40,13 +40,11 @@ private:
   verilog_statementt for_loop(const ForLoopStatement &loop);
   verilog_statementt
   statement(const Statement &s, bool interface_scope = false);
-  exprt
-  event_term(const TimingControl &timing, const Symbol *reset = nullptr) const;
+  exprt event_term(const TimingControl &timing) const;
   exprt explicit_event(const TimedStatement &) const;
   void timed_initial(const ProceduralBlockSymbol &, const TimingControl &);
   verilog_statementt timed_body(const TimedStatement &);
-  exprt legacy_event(const TimingControl &timing, const Symbol *reset = nullptr)
-    const;
+  exprt legacy_event(const TimingControl &timing) const;
   void check_recursion(const SubroutineSymbol &sub) const;
   void check_subroutine_exit(SourceLocation at) const;
   static irep_idt local_lifetime(const VariableSymbol &var);

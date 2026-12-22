@@ -454,6 +454,47 @@ void loweringt::declaration(
   current.items.module_items().push_back(std::move(decl));
 }
 
+// The array or vector with the given elements, in the order of their index.
+// Unpacked arrays and concatenations start at the left bound, packed arrays
+// at the lowest index.
+static exprt join_elements(
+  exprt::operandst elements,
+  const ConstantRange &range,
+  const typet &type)
+{
+  if(
+    range.isDescending() &&
+    type.get(ID_C_verilog_type) != ID_verilog_packed_array)
+    std::reverse(elements.begin(), elements.end());
+  if(type.id() == ID_array)
+    return array_exprt{std::move(elements), to_verilog_array_type(type)};
+  return concatenation_exprt{std::move(elements), type};
+}
+
+// Whether a loop variable of a process is read elsewhere, where the value
+// that the reset arm leaves in it would be one cycle late.
+static bool
+read_elsewhere(const ValueSymbol &var, const ProceduralBlockSymbol &p)
+{
+  bool read = false;
+  p.getParentScope()->getContainingInstance()->visit(makeVisitor(
+    [&](auto &v, const ProceduralBlockSymbol &other)
+    {
+      if(&other != &p)
+        v.visitDefault(other);
+    },
+    [&](auto &v, const ForLoopStatement &loop)
+    {
+      if(const auto [i, init] = loop_initializer(loop); i == &var && init)
+        return init->visit(v);
+      v.visitDefault(loop);
+    },
+    [&](auto &, const NamedValueExpression &e) { read |= &e.symbol == &var; },
+    [&](auto &, const HierarchicalValueExpression &e)
+    { read |= &e.symbol == &var; }));
+  return read;
+}
+
 // Collect the complete set before lowering any writer, including initial
 // blocks and subroutines that precede the owning always_ff.
 void loweringt::declare_reset(
@@ -464,6 +505,8 @@ void loweringt::declare_reset(
   const auto reset = timed ? async_reset(*timed) : std::nullopt;
   if(!reset || (design.clocks && design.clocks->data_use(reset->edge->expr)))
     return; // The clock-gate contract handles its own reset targets.
+  if(p.procedureKind == ProceduralBlockKind::Always && !reset->governed)
+    return; // The clock audit rejects it.
   if(ctx.semantics.multi_clock)
   {
     // Event mode already tracks static packed slices. Split only banks
@@ -547,21 +590,23 @@ void loweringt::declare_reset(
     }
     // Build the asynchronous image only for a complete, injective set
     // of constant packed stores. The clocked body still executes normally.
-    if(const auto *loop = stmt.as_if<ForLoopStatement>();
-       loop && ctx.semantics.four_state)
+    if(const auto *loop = stmt.as_if<ForLoopStatement>())
     {
+      const auto [var, init] = loop_initializer(*loop);
       if(
-        in_loop || arm || reset->tests.size() != 1 ||
-        loop->loopVars.size() != 1 || !loop->stopExpr ||
-        loop->steps.size() != 1 || has_effect(*loop->stopExpr, false))
+        in_loop || arm || reset->tests.size() != 1 || !init ||
+        !loop->stopExpr || loop->steps.size() != 1 ||
+        has_effect(*loop->stopExpr, false) || has_effect(*init, false) ||
+        (loop->loopVars.empty() && read_elsewhere(*var, p)))
         reject();
-      const auto *var = loop->loopVars.front();
-      const auto *init = var->getInitializer();
-      const auto *step = loop->steps.front()->as_if<UnaryExpression>();
-      if(
-        !init || has_effect(*init, false) || !step ||
-        !OpInfo::isLValue(step->op) ||
-        step->operand().getSymbolReference() != var)
+      const auto *step = loop->steps.front();
+      const auto *unary = step->as_if<UnaryExpression>();
+      const auto *assign = step->as_if<AssignmentExpression>();
+      const Expression *stepped =
+        unary && OpInfo::isLValue(unary->op)            ? &unary->operand()
+        : assign && !has_effect(assign->right(), false) ? &assign->left()
+                                                        : nullptr;
+      if(!stepped || stepped->getSymbolReference() != var)
         reject();
       eval.pushEmptyFrame();
       auto start = init->eval(eval);
@@ -593,13 +638,14 @@ void loweringt::declare_reset(
         if(parts.size() != range.width() || !target.branches.empty())
           reject();
         exprt::operandst values;
-        for(auto it = parts.rbegin(); it != parts.rend(); ++it)
-          values.push_back(std::move(it->second));
+        for(auto &[index, value] : parts)
+          values.push_back(std::move(value));
         target.branches.emplace_back(
           reset->tests[arm]->conditions[0].expr, nullptr);
-        target.packed_reset = concatenation_exprt{
+        target.packed_reset = join_elements(
           std::move(values),
-          ctx.symbols.lookup_ref(ctx.identifiers.at(symbol)).type};
+          range,
+          ctx.symbols.lookup_ref(ctx.identifiers.at(symbol)).type);
       }
       lanes.clear();
       return;
@@ -627,7 +673,10 @@ void loweringt::declare_reset(
     if(in_loop)
     {
       if(
-        !select || !lhs->type->isPackedArray() || !lhs->type->isFourState() ||
+        !select ||
+        !(lhs->type->isPackedArray() ||
+          (lhs->type->isUnpackedArray() && lhs->type->hasFixedRange())) ||
+        (ctx.semantics.four_state && !select->type->isFourState()) ||
         !constant.isInteger() || has_effect(a->right(), false) ||
         has_effect(select->selector(), false))
         reject();
@@ -641,7 +690,7 @@ void loweringt::declare_reset(
         !eval.getAllDiagnostics().empty() ||
         !lanes[&lhs->symbol]
            .emplace(
-             range.translateIndex(*index),
+             *index,
              types.literal(
                constant.integer(),
                types.type(*select->type, p.location),
@@ -806,23 +855,14 @@ void loweringt::declaration_item(const ValueSymbol &s)
     else
     {
       // All generated processes are indexed now. Never manufacture values
-      // for unowned lanes. Unpacked arrays and concatenations start at the
-      // left bound, packed arrays at the right.
+      // for unowned lanes.
       const auto range = s.getType().getFixedRange();
       if(elements.size() != range.width())
         ctx.timing_gap(s.location, "async-reset always_ff body not canonical");
       exprt::operandst parts;
       for(const auto &[index, target] : elements)
         parts.push_back(mux(target));
-      if(
-        range.isDescending() !=
-        (symbol.type.get(ID_C_verilog_type) == ID_verilog_packed_array))
-        std::reverse(parts.begin(), parts.end());
-      if(symbol.type.id() == ID_array)
-        visible =
-          array_exprt{std::move(parts), to_verilog_array_type(symbol.type)};
-      else
-        visible = concatenation_exprt{std::move(parts), symbol.type};
+      visible = join_elements(std::move(parts), range, symbol.type);
     }
     initializer = nullptr;
     verilog_module_itemt item{ID_continuous_assign};
@@ -1963,10 +2003,13 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
           (p->procedureKind == ProceduralBlockKind::Always &&
            !p->isFromAssertion))
           declare_latch(*p);
+        // Event mode replays a legacy process on each of its edges.
+        const bool ff = p->procedureKind == ProceduralBlockKind::AlwaysFF;
+        const bool legacy = p->procedureKind == ProceduralBlockKind::Always;
         if(
-          (!ctx.semantics.multi_clock || ctx.semantics.four_state) &&
           !p->isFromAssertion &&
-          p->procedureKind == ProceduralBlockKind::AlwaysFF)
+          (ctx.semantics.multi_clock ? ff && ctx.semantics.four_state
+                                     : ff || legacy))
           declare_reset(*p, declarations->builder);
       }
       else if(const auto *sub = s.as_if<SubroutineSymbol>())

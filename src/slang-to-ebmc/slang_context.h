@@ -136,6 +136,9 @@ const ClockingBlockSymbol *clocking_reference(const TimingControl &);
 const Symbol *process_edge(const TimingControl &timing);
 std::optional<async_resett>
 async_reset(const TimedStatement &, bool allow_negedge = false);
+// The variable of a loop with a single initializer, and its first value.
+std::pair<const ValueSymbol *, const Expression *>
+loop_initializer(const ForLoopStatement &);
 clock_auditt audit_clock_domains(Compilation &compilation);
 
 // On a retry, native decides abort exactness; the other hazards stay.
