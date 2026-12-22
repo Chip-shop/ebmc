@@ -33,8 +33,16 @@ SCENARIO("Checking whether an SVA sequence admits an empty match")
 
   GIVEN("p[+]")
   {
-    auto seq = sva_sequence_repetition_plus_exprt{p}.lower();
+    auto seq = sva_sequence_repetition_plus_exprt{p};
     REQUIRE(admits_empty(seq) == false);
+    REQUIRE(admits_empty(seq.lower()) == false);
+  }
+
+  GIVEN("(p[*])[+]")
+  {
+    auto star = sva_sequence_repetition_star_exprt{p};
+    auto seq = sva_sequence_repetition_plus_exprt{star};
+    REQUIRE(admits_empty(seq) == true);
   }
 
   GIVEN("p[*]")
