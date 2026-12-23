@@ -1,0 +1,9 @@
+CORE
+coi-seed-cone.sv
+--k-induction --bound 2 --coi-seed
+^main\.p: certifying witness loop within 48 transitions of the cone$
+^\[main\.p\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^main\.p: certifying witness loop within 48 transitions$

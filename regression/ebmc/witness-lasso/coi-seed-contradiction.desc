@@ -1,0 +1,9 @@
+CORE
+coi-seed-cone.sv
+--k-induction --bound 2 --coi-seed -D CONTRADICTION
+^main\.p: certifying witness loop within 48 transitions$
+^\[main\.p\] .*: INCONCLUSIVE$
+^EXIT=10$
+^SIGNAL=0$
+--
+^\[main\.p\] .*: REFUTED$
