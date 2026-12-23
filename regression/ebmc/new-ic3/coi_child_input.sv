@@ -1,6 +1,6 @@
-// A child input port is bound by `c.in == cnt'. With --coi-seed and outside
-// the cone of a property, the binding is a definition that the cone of
-// influence omits, so the driver cnt is not retained either.
+// A child input port is bound by `c.in == cnt'. Outside the cone of a
+// property, the binding is a definition that the cone of influence omits,
+// so the driver cnt is not retained either.
 module child(input logic clk, input logic [7:0] in, output logic [7:0] out);
   always_ff @(posedge clk) out <= in;
 endmodule

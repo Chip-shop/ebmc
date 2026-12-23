@@ -116,18 +116,17 @@ static netlistt make_ic3_netlist(
   auto &symbols = transition_system.symbol_table;
   const auto &module = transition_system.main_symbol->name;
   auto removable_driver =
-    [&symbols, &module, &transition_system, seed](const equal_exprt &equality)
+    [&symbols, &module, &transition_system](const equal_exprt &equality)
   {
     const auto &lhs = equality.lhs();
     const auto *symbol = symbols.lookup(lhs.get(ID_identifier));
     if(!symbol || symbol->module != module)
       return false;
-    // Other inputs are free or constrained. With --coi-seed, a bound child
-    // input port is defined by its port connection.
+    // A bound child input port is defined by its port connection.
+    // Other inputs are free or constrained.
     if(
-      symbol->is_input &&
-      (!seed || lhs.id() != ID_symbol ||
-       !is_bound_child_input(transition_system, *symbol)))
+      symbol->is_input && (lhs.id() != ID_symbol ||
+                           !is_bound_child_input(transition_system, *symbol)))
     {
       return false;
     }
