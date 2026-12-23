@@ -74,6 +74,10 @@ var_mapt build_netlist_var_map(
     {
       return; // ignore arrays of module instances, e.g., of interfaces
     }
+    else if(symbol.type.id() == ID_verilog_untyped)
+    {
+      return; // ignore untyped ports of sequences and properties
+    }
     else if(symbol.type.id() == ID_named_block)
     {
       return; // ignore Verilog named blocks

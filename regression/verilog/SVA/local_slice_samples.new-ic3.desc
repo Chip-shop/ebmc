@@ -1,0 +1,9 @@
+CORE
+local_slice_samples.sv
+--new-ic3
+^\[main\.p_saved\].*: FAILURE: property not supported by new IC3 engine$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+The untyped property port expected_low has no bits in the netlist.
