@@ -20,12 +20,11 @@ Author: Daniel Kroening, daniel.kroening@inf.ethz.ch
 #include <temporal-logic/ltl.h>
 #include <temporal-logic/sva_to_ltl.h>
 #include <temporal-logic/temporal_logic.h>
-#include <trans-netlist/aig_prop.h>
-#include <trans-netlist/instantiate_netlist.h>
 #include <trans-netlist/trans_trace_netlist.h>
 #include <trans-netlist/unwind_netlist.h>
 
 #include "bdd_model_checker.h"
+#include "instrument_past.h"
 #include "netlist.h"
 
 #include <algorithm>
@@ -169,12 +168,8 @@ property_checker_resultt bdd_enginet::operator()()
 
     message.status() << "Building netlist" << messaget::eom;
 
-    netlist = make_netlist(
-      transition_system, properties, cmdline, message.get_message_handler());
-
-    message.statistics() << "Latches: " << netlist.var_map.latches.size()
-                         << ", nodes: " << netlist.number_of_nodes()
-                         << messaget::eom;
+    instrument_past(transition_system, properties);
+    auto netlist_properties = properties.make_property_map();
 
     // Determine whether any assumption is unsupported by the BDD engine.
     // Such assumptions cannot be added to the transition relation, and so
@@ -205,6 +200,34 @@ property_checker_resultt bdd_enginet::operator()()
         }
       }
     }
+
+    // The atomic propositions are converted together with the design. The
+    // flattening may introduce fresh variables and constraints, e.g., for the
+    // value of a[i], which need to be shared, and need to be in the var_map.
+    const auto atom_identifier = [](std::size_t nr)
+    { return "bdd::atomic_proposition::" + std::to_string(nr); };
+
+    std::size_t atom_nr = 0;
+    for(const auto &[expr, _] : atomic_propositions)
+      netlist_properties.emplace(atom_identifier(atom_nr++), expr);
+
+    netlist = make_netlist(
+      transition_system.symbol_table,
+      transition_system.main_symbol->name,
+      transition_system.trans_expr,
+      netlist_properties,
+      cmdline,
+      message.get_message_handler());
+
+    atom_nr = 0;
+    for(auto &[_, atom] : atomic_propositions)
+      atom.l = to_literal_expr(
+                 netlist.properties.at(atom_identifier(atom_nr++)).value())
+                 .get_literal();
+
+    message.statistics() << "Latches: " << netlist.var_map.latches.size()
+                         << ", nodes: " << netlist.number_of_nodes()
+                         << messaget::eom;
 
     message.status() << "Building BDD for netlist" << messaget::eom;
 
@@ -772,24 +795,11 @@ void bdd_enginet::get_atomic_propositions(const exprt &expr)
       if(op.type().id() == ID_bool)
         get_atomic_propositions(op);
   }
-  else
+  else if(!has_temporal_operator(expr)) // otherwise, CTL() reports an error
   {
-    // do we have it already?  
-    if(atomic_propositions.find(expr)!=
-       atomic_propositions.end())
-      return; // yes
-  
     assert(expr.type().id()==ID_bool);
-
-    aig_prop_constraintt aig_prop(netlist, message.get_message_handler());
-
-    literalt l = instantiate_convert(
-      aig_prop, netlist.var_map, expr, ns, message.get_message_handler());
-
-    atomic_propositiont &a=atomic_propositions[expr];
-    
-    a.l=l;
-    a.bdd=mgr.False();
+    atomic_propositions.emplace(
+      expr, atomic_propositiont{const_literal(false), mgr.False()});
   }
 }
 
