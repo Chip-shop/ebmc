@@ -15,6 +15,7 @@ Author: EBMC contributors
 #include <util/invariant.h>
 #include <util/ui_message.h>
 
+#include <verilog/settle_disable_iff.h>
 #include <verilog/typed_frontend.h>
 
 #include "build_transition_system.h"
@@ -616,6 +617,9 @@ resident_sessiont::run_check(
         if(transition_system.symbol_table.add(symbol))
           throw ebmc_errort{}.with_exit_code(2)
             << "property identifier `" << symbol.base_name << "' already used";
+        else if(disable_iff_reads_register(transition_system, symbol.value))
+          throw verilog_injection_unsupportedt{
+            "the disable condition reads a register"};
     }
 
     auto selected = properties(

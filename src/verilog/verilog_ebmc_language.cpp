@@ -27,6 +27,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <trans-word-level/show_module_hierarchy.h>
 
 #include "cutpoints.h"
+#include "settle_disable_iff.h"
 #include "top_level_modules.h"
 #include "typed_frontend.h"
 #include "verilog_bind.h"
@@ -1022,6 +1023,8 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
   // --cutpoint given? Cut before the reset logic.
   if(cmdline.isset("cutpoint"))
     apply_cutpoint_options(transition_system);
+
+  settle_disable_iff(transition_system);
 
   // --reset given?
   if(cmdline.isset("reset"))

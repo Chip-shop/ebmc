@@ -8,9 +8,10 @@ module main(input bit clk);
   wire keep = frame >= 2 && frame <= 10;
   wire finish = frame == 11;
   wire early_finish = frame == 2;
-  wire reset_between = frame == 2;
-  wire reset_at_due = frame == 3;
-  wire reset_after_due = frame == 4;
+  // A disable condition is read after the clock edge (1800-2017 16.12).
+  wire reset_between = frame == 3;
+  wire reset_at_due = frame == 4;
+  wire reset_after_due = frame == 5;
 
   // This match takes the empty branch of the internal repeat.
   zero_overlap: assert property (@(posedge clk) disable iff (reset_at_due)
