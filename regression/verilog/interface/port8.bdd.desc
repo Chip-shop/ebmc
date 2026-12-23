@@ -1,0 +1,10 @@
+CORE
+port8.sv
+--bdd
+^\[main\.p0\] .*: REFUTED$
+^\[main\.p1\] .*: PROVED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^SAT solver says UNSAT!$
+--

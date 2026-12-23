@@ -1,4 +1,4 @@
-KNOWNBUG
+CORE
 wire_array_structs1.sv
 --aig --bound 1
 ^\[main\.p0\] .*: PROVED up to bound 1$
@@ -8,7 +8,5 @@ wire_array_structs1.sv
 --
 ^Invariant check failed$
 --
-The netlist converter leaves the definitions of the elements of an array
-of structs unsplit. The aig engine then refutes p0, and fails a
-precondition in bitstring_to_expr when it builds the counterexample. The
-same holds on main.
+The definitions of the elements of an array of structs are not split, and are
+read while they are converted.
