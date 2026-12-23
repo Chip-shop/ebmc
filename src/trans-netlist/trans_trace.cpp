@@ -8,6 +8,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "trans_trace.h"
 
+#include <util/c_types.h>
 #include <util/ebmc_util.h>
 #include <util/expr_util.h>
 #include <util/json_irep.h>
@@ -21,9 +22,11 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <langapi/language_util.h>
 
 #include <verilog/aval_bval_encoding.h>
+#include <verilog/verilog_types.h>
 
 #include "instantiate_netlist.h"
 
+#include <algorithm>
 #include <cassert>
 #include <ctime>
 #include <iostream>
@@ -113,7 +116,10 @@ static std::string source_digits(const typet &type, const exprt &rhs)
   {
     std::string digits;
     size_t index = 0;
-    for(const auto &element : rhs.operands())
+    auto elements = rhs.operands();
+    if(is_stored_right_to_left(type))
+      std::reverse(elements.begin(), elements.end());
+    for(const auto &element : elements)
     {
       const auto &component =
         type.id() == ID_array
@@ -542,6 +548,11 @@ static mp_integer vcd_width(
 
     return result;
   }
+  else if(type.id() == ID_union && !to_union_type(type).components().empty())
+  {
+    // the first component gives the value, see as_vcd_binary
+    return vcd_width(to_union_type(type).components().front().type(), ns);
+  }
   else if(type.id()==ID_bool)
     return 1;
   else if(type.id()==ID_integer)
@@ -570,6 +581,8 @@ static std::string as_vcd_binary(
 
   if(expr.id()==ID_constant)
   {
+    if(type.id() == ID_bool)
+      return expr.is_true() ? "1" : "0";
     if(is_four_valued(type))
       return id2string(to_constant_expr(expr).get_value());
     if(type.id() == ID_bv || type.id() == ID_fixedbv || type.id() == ID_floatbv)
@@ -592,8 +605,12 @@ static std::string as_vcd_binary(
   {
     std::string result;
 
-    forall_operands(it, expr)
-      result+=as_vcd_binary(*it, ns);
+    auto elements = expr.operands();
+    if(is_stored_right_to_left(type))
+      std::reverse(elements.begin(), elements.end());
+
+    for(const auto &element : elements)
+      result += as_vcd_binary(element, ns);
 
     return result;
   }
@@ -609,6 +626,13 @@ static std::string as_vcd_binary(
   else if(expr.id()==ID_union)
   {
     return as_vcd_binary(to_union_expr(expr).op(), ns);
+  }
+  else if(expr.id() == ID_typecast)
+  {
+    // the SMT backends give the value of a union as a cast of its bits
+    const auto &op = to_typecast_expr(expr).op();
+    if(vcd_width(op.type(), ns) == vcd_width(type, ns))
+      return as_vcd_binary(op, ns);
   }
 
   // build "xxx"
@@ -791,7 +815,9 @@ static std::string vcd_suffix(
 
     return "["+integer2string(left_bound)+":"+integer2string(right_bound)+"]";
   }
-  else if(type.id()==ID_array)
+  else if(
+    type.id() == ID_array &&
+    type.get(ID_C_verilog_type) != ID_verilog_packed_array)
   {
     // get size
     auto &array_type = to_array_type(type);
@@ -817,11 +843,9 @@ static std::string vcd_suffix(
     return "";
   else
   {
-    mp_integer width=vcd_width(type, ns);
-    mp_integer left_bound, right_bound;
-    left_bound=0;
-    right_bound=left_bound+width-1;
-    return "["+integer2string(left_bound)+":"+integer2string(right_bound)+"]";
+    // Packed arrays and structs are one vector (1800-2017 21.7.5),
+    // with bit 0 on the right (7.2.1, 7.4.1).
+    return "[" + integer2string(vcd_width(type, ns) - 1) + ":0]";
   }
 }
 
