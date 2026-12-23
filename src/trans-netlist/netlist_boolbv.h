@@ -47,6 +47,17 @@ public:
     const exprt &expr,
     const std::optional<std::size_t> expected_width = {}) override;
 
+  // While the netlist is built, a conversion may read bits of a wire that
+  // do not have a literal yet, if its value does not depend on them: the
+  // conversion of w[0][1] converts all of w[0]. The cached conversion of
+  // w[0] must not be used once its other bits are defined.
+  void drop_undefined_bits()
+  {
+    if(read_undefined_bit)
+      clear_cache();
+    read_undefined_bit = false;
+  }
+
   using boolbvt::get_literal;
   literalt get_literal(const std::string &symbol, const unsigned bit);
 
@@ -63,6 +74,7 @@ protected:
   }
 
   const var_mapt &var_map;
+  bool read_undefined_bit = false;
 };
 
 #endif // CPROVER_TRANS_NETLIST_NETLIST_BOOLBV_H
