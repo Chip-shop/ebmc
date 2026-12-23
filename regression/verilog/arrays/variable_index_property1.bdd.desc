@@ -1,0 +1,10 @@
+CORE
+variable_index_property1.sv
+--bdd
+^\[main\.p0\] .*: PROVED$
+^\[main\.p1\] .*: REFUTED$
+^\[main\.p2\] .*: PROVED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
