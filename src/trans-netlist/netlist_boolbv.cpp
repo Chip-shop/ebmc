@@ -108,8 +108,16 @@ bvt netlist_boolbvt::convert_bitvector(const exprt &expr)
       bv.resize(width);
 
       for(std::size_t i = 0; i < width; i++)
+      {
         bv[i] = next ? var_map.get_next(identifier, i)
                      : var_map.get_current(identifier, i);
+
+        if(bv[i].var_no() == literalt::unused_var_no())
+        {
+          bv[i] = const_literal(false);
+          read_undefined_bit = true;
+        }
+      }
 
       return bv;
     }

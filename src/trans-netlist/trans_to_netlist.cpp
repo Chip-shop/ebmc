@@ -217,12 +217,10 @@ void convert_trans_to_netlistt::allocate_state_variables(netlistt &dest)
 
     for(auto &bit : var.bits)
     {
-      // just initialize with something
-      bit.current = const_literal(false);
-      bit.next = const_literal(false);
-
-      if(var.is_input() || var.is_latch())
-        bit.current = dest.new_var_node();
+      // The bits that finalize_lhs defines do not have a literal yet.
+      bit.current =
+        var.is_input() || var.is_latch() ? dest.new_var_node() : literalt{};
+      bit.next = var.is_latch() ? literalt{} : const_literal(false);
     }
   }
 }
@@ -572,10 +570,10 @@ void convert_trans_to_netlistt::finalize_lhs(lhs_mapt::iterator root)
       {
         // The next-state value of a latch, which is constrained to
         // equal its definition below.
-        if(lhs.bit->next.is_constant())
+        if(lhs.bit->next == literalt{})
           lhs.bit->next = dest.new_var_node();
       }
-      else if(lhs.bit->current.is_constant())
+      else if(lhs.bit->current == literalt{})
         lhs.bit->current = dest.new_var_node();
       return;
     }
@@ -646,6 +644,7 @@ void convert_trans_to_netlistt::finalize_lhs(lhs_mapt::iterator root)
 
         // now we can convert
         rhs_entry.bv = solver.convert_bv(rhs_entry.expr);
+        solver.drop_undefined_bits();
 
         DATA_INVARIANT(
           rhs_entry.bv.size() == rhs_entry.width, "bit-width match");
@@ -669,7 +668,7 @@ void convert_trans_to_netlistt::finalize_lhs(lhs_mapt::iterator root)
         {
           // Was the next-state value read while it was converted? Then
           // the value that was read must equal the definition.
-          if(!lhs.bit->next.is_constant())
+          if(lhs.bit->next != literalt{})
           {
             transition_constraints.push_back(
               aig_prop.lequal(lhs.bit->next, lhs.l));
