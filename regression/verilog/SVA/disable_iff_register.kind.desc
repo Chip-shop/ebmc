@@ -1,0 +1,11 @@
+CORE
+disable_iff_register.sv
+--top main --k-induction --bound 2 --property main.p_false --property main.p_true --property main.w_true
+^\[main\.p_false\] .*: REFUTED$
+^\[main\.p_true\] .*: PROVED$
+^\[main\.w_true\] .*: PROVED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+--

@@ -1,0 +1,25 @@
+CORE
+disable_iff_register.sv
+--top main --bound 6
+^\[main\.p_false\] .*: REFUTED$
+^\[main\.p_true\] .*: PROVED up to bound 6$
+^\[main\.c_false\] .*: REFUTED up to bound 6$
+^\[main\.c_true\] .*: PROVED$
+^\[main\.w_false\] .*: REFUTED$
+^\[main\.w_true\] .*: PROVED up to bound 6$
+^\[main\.i_true\] .*: PROVED up to bound 6$
+^\[main\.i_false\] .*: REFUTED$
+^\[main\.m_before\] .*: REFUTED$
+^\[main\.m_start\] .*: PROVED up to bound 6$
+^\[main\.m_end\] .*: PROVED up to bound 6$
+^\[main\.m_after\] .*: REFUTED$
+^\[main\.o_true\] .*: PROVED up to bound 6$
+^\[main\.o_false\] .*: REFUTED$
+^\[main\.x_first\] .*: PROVED up to bound 6$
+^\[main\.x_mixed\] .*: UNSUPPORTED: disable iff combines registers and inputs$
+^\[main\.x_rose\] .*: UNSUPPORTED: disable iff reads a register and a sampled value$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+--

@@ -4,12 +4,13 @@ module main(input bit clk);
     if (cycle != 7)
       cycle <= cycle + 1;
 
-  wire rst = cycle == 0;
-  wire rst_mid = rst || cycle == 2;
+  // A disable condition is read after the clock edge (1800-2017 16.12).
+  wire rst = cycle == 1;
+  wire rst_mid = rst || cycle == 3;
   wire start = cycle == 1;
   wire finish = cycle == 3;
   wire hold = cycle == 2;
-  wire inv = !rst;
+  wire inv = cycle != 0;
 
   // The predicate conjunct fails immediately even if the consequent holds.
   immediate: assert property (@(posedge clk) disable iff (rst)

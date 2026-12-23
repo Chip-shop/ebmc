@@ -3,6 +3,7 @@ SRC = aval_bval_encoding.cpp \
       convert_literals.cpp \
       expr2verilog.cpp \
       flex_interface.cpp \
+      settle_disable_iff.cpp \
       sva_expr.cpp \
       top_level_modules.cpp \
       typed_frontend.cpp \

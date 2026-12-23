@@ -18,6 +18,6 @@ module main(input clk);
   p1: cover property (counter == 1 and s_nexttime counter == 3);
 
   // expected to fail
-  p2: cover property (disable iff (counter == 1) s_nexttime counter == 2);
+  p2: cover property (disable iff (counter == 2) s_nexttime counter == 2);
 
 endmodule

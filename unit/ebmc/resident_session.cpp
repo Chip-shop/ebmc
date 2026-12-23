@@ -94,6 +94,19 @@ TEST_CASE("resident session", "[core][ebmc][resident]")
   REQUIRE_FALSE(error.message.empty());
   REQUIRE(error.state == resident_worker_statet::CLEAN);
 
+  // The value of a register after the clock edge needs an auxiliary wire,
+  // which can't be added to the open design.
+  request.properties = {"main.p"};
+  request.inject = {
+    {"main", "p: assert property (@(posedge clk) disable iff (in[0]) x < 9);"}};
+  REQUIRE(std::holds_alternative<resident_check_resultt>(
+    session->check(request, message_handler)));
+  request.inject = {
+    {"main", "p: assert property (@(posedge clk) disable iff (x[0]) x < 9);"}};
+  REQUIRE(
+    std::get<resident_errort>(session->check(request, message_handler)).kind ==
+    kindt::BAD_REQUEST);
+
   REQUIRE_FALSE(session->poisoned());
   session.reset(); // close
 }

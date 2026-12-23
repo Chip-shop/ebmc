@@ -7,10 +7,11 @@ module top(input bit clk);
   wire matched = tick == 2;
   wire c_overlap = tick == 2;
   wire c_next = tick == 3;
-  wire at_start = tick == 1;
-  wire at_match = tick == 2;
-  wire at_due = tick == 3;
-  wire after_due = tick == 4;
+  // A disable condition is read after the clock edge (1800-2017 16.12).
+  wire at_start = tick == 2;
+  wire at_match = tick == 3;
+  wire at_due = tick == 4;
+  wire after_due = tick == 5;
 
   overlap_ok: assert property (@(posedge clk) disable iff (after_due)
     (start ##1 matched) |-> c_overlap);
@@ -40,7 +41,7 @@ module top(input bit clk);
     (recurring ##1 match_recurring) |=> tick == 7);
 
   wire flexible = matched || tick == 3;
-  multi_bad: assert property (@(posedge clk) disable iff (tick == 5)
+  multi_bad: assert property (@(posedge clk) disable iff (tick == 6)
     (start ##[1:2] flexible) |=> c_next);
   multi_abort_late: assert property (@(posedge clk) disable iff (after_due)
     (start ##[1:2] flexible) |=> c_next);

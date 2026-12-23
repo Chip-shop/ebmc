@@ -9,7 +9,7 @@ module main(input clk);
   // never passes, owing to disable iff
   p0: cover sequence (disable iff (1) 1);
 
-  // passes when reaching x=10
+  // passes at x=9, since x is 10 after the clock edge
   p1: cover sequence (disable iff (x<10) 1);
 
 endmodule
