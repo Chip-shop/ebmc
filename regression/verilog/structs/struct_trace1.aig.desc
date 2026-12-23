@@ -1,0 +1,11 @@
+CORE
+struct_trace1.sv
+--aig --bound 1 --trace
+^\[main\.p0\] .*: REFUTED$
+^  main\.s = '\{ a: 2'b10, b: 1 \}$
+^  main\.r = '\{ e: \{ '\{ a: 2'b01, b: 0 \}, '\{ a: 2'b00, b: 1 \} \} \}$
+^  main\.u = '\{ w: 2'b10 \}$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
