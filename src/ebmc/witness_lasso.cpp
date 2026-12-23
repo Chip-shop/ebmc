@@ -336,6 +336,23 @@ std::optional<wire_locationt> wire_location(const exprt &expr)
       return {};
     offset = *part * *width;
   }
+  else if(expr.id() == ID_member)
+  {
+    const auto &member = to_member_expr(expr);
+    base = &member.struct_op();
+    if(base->type().id() != ID_struct)
+      return {};
+    offset = 0;
+    for(const auto &component : to_struct_type(base->type()).components())
+    {
+      width = packed_width(component.type());
+      if(!width)
+        return {};
+      if(component.get_name() == member.get_component_name())
+        break;
+      *offset += *width;
+    }
+  }
   else if(expr.id() == ID_extractbit || expr.id() == ID_extractbits)
   {
     base = &expr.operands().front();
@@ -511,10 +528,14 @@ private:
 // is a total function of the current frame and sampled history. Initial
 // conditions do not constrain successors. State constraints that are not
 // discharged by a forced successor value must pass the definition check.
+// With FIXED, nothing may define a symbol in it, and constructors are split.
+// Otherwise they are not, as the caller may rely on an engine trace that has
+// not been checked on the word-level model.
 bool total_transition(
   const transition_systemt &system,
   const transt &tr,
-  total_valuet &total_value)
+  total_valuet &total_value,
+  const std::set<irep_idt> *fixed = nullptr)
 {
   // A complete monitor can be composed independently of the design and the
   // other monitors. Only use its construction proof while both exact factors
@@ -548,7 +569,8 @@ bool total_transition(
       pending.pop_back();
       if(transition && complete.count(expr))
       {
-        if(!assigned.insert(complete.at(expr)).second)
+        const auto &state = complete.at(expr);
+        if((fixed && fixed->count(state)) || !assigned.insert(state).second)
           return false;
       }
       else if(expr.id() == ID_and)
@@ -576,8 +598,8 @@ bool total_transition(
          const bool stutter =
            eq.rhs().id() == ID_symbol && eq.rhs().get(ID_identifier) == id;
          if(
-           !sym || !sym->is_state_var || !assigned.insert(id).second ||
-           (!stutter && !total_value(eq.rhs())))
+           !sym || !sym->is_state_var || (fixed && fixed->count(id)) ||
+           !assigned.insert(id).second || (!stutter && !total_value(eq.rhs())))
            return false;
          if(eq.rhs().is_true())
            successor_true.insert(id);
@@ -593,7 +615,9 @@ bool total_transition(
     if(location)
     {
       const auto *symbol = system.symbol_table.lookup(location->name);
-      if(symbol && !symbol->is_state_var)
+      if(
+        symbol && !symbol->is_state_var &&
+        !(fixed && fixed->count(location->name)))
         return location;
     }
     return {};
@@ -609,10 +633,32 @@ bool total_transition(
                                   [&](const wire_definitiont &d)
                                   { return location.overlaps(d.target); });
   };
-  const auto define = [&](const wire_locationt &target, const exprt &rhs)
+  const std::function<bool(const wire_locationt &, const exprt &)> define =
+    [&](const wire_locationt &target, const exprt &rhs)
   {
     if(occupied(target))
       return false;
+    // An element of a constructor depends on its own operand only.
+    if(
+      fixed && (rhs.id() == ID_array || rhs.id() == ID_struct) &&
+      rhs.has_operands() &&
+      std::all_of(
+        rhs.operands().begin(),
+        rhs.operands().end(),
+        [](const exprt &op)
+        { return packed_width(op.type()).value_or(0) > 0; }))
+    {
+      auto offset = target.slice ? target.slice->lower : mp_integer{0};
+      return std::all_of(
+        rhs.operands().begin(),
+        rhs.operands().end(),
+        [&](const exprt &op)
+        {
+          const auto lower = offset;
+          offset += *packed_width(op.type());
+          return define({target.name, {{lower, offset - 1}}}, op);
+        });
+    }
     wires[target.name].push_back({target, &rhs});
     return true;
   };
@@ -705,6 +751,64 @@ void collect_boundary(const exprt &expr, std::set<exprt> &boundary)
     });
 }
 
+// The cone of the seeds, if every run of it extends to a run of TRANS: the
+// constraints that it leaves out can always be met, without a change to the
+// symbols of the cone. A prefix must be checked on TRANS for their INIT.
+std::optional<transt> extendable_cone(
+  const transition_systemt &system,
+  const transt &trans,
+  const exprt::operandst &seeds)
+{
+  auto cone = cone_of_influence(trans, seeds, {}, {}, true).trans;
+  const auto left_out = [](const exprt &all, const exprt &kept)
+  {
+    std::set<exprt> skip;
+    exprt::operandst result;
+    std::vector<const exprt *> pending{&kept};
+    const auto conjuncts = [&](const auto &leaf)
+    {
+      while(!pending.empty())
+      {
+        const auto &expr = *pending.back();
+        pending.pop_back();
+        if(expr.id() == ID_and)
+          for(const auto &op : expr.operands())
+            pending.push_back(&op);
+        else
+          leaf(expr);
+      }
+    };
+    conjuncts([&](const exprt &expr) { skip.insert(expr); });
+    pending.push_back(&all);
+    conjuncts(
+      [&](const exprt &expr)
+      {
+        if(!skip.count(expr))
+          result.push_back(expr);
+      });
+    return conjunction(std::move(result));
+  };
+  const transt rest{
+    ID_trans,
+    left_out(trans.invar(), cone.invar()),
+    left_out(trans.init(), cone.init()),
+    left_out(trans.trans(), cone.trans()),
+    trans.type()};
+
+  std::set<exprt> symbols;
+  collect_boundary(cone, symbols);
+  for(const auto &seed : seeds)
+    collect_boundary(seed, symbols);
+  std::set<irep_idt> fixed;
+  for(const auto &symbol : symbols)
+    if(symbol.id() == ID_symbol)
+      fixed.insert(symbol.get(ID_identifier));
+  total_valuet total_value;
+  if(!total_transition(system, rest, total_value, &fixed))
+    return {};
+  return cone;
+}
+
 // A deterministic monitor assigns next(state) with a priority mux over its
 // current state. SMT define-fun expansion of large muxes across time frames
 // is costly in CVC5. Equalities to distinct integer state numbers are mutually
@@ -758,6 +862,8 @@ void split_state_muxes(exprt &trans)
 }
 
 /// Returns the reason tag if the property becomes INCONCLUSIVE.
+/// With CONE, the loop is one of the cone. With LAST_BAD, the bad frame is at
+/// most that one, and TRANS holds up to it.
 const char *certify(
   const transition_systemt &system,
   const transt &trans,
@@ -769,11 +875,14 @@ const char *certify(
   const ebmc_solver_factoryt &factory,
   bool memory_budget,
   message_handlert &messages,
-  const witness_lasso_observert &observe_lasso)
+  const witness_lasso_observert &observe_lasso,
+  const transt *cone = nullptr,
+  std::optional<std::size_t> last_bad = {})
 {
   messaget message{messages};
   message.status() << property.name << ": certifying witness loop within "
-                   << end << " transitions" << messaget::eom;
+                   << end << " transitions" << (cone ? " of the cone" : "")
+                   << messaget::eom;
   const namespacet ns{system.symbol_table};
   auto backend = factory(ns, messages);
   auto &solver = backend.decision_procedure();
@@ -803,14 +912,21 @@ const char *certify(
       end = *bmc_bound;
   }
   const auto frames = end + 1;
-  unwind(trans, messages, solver, frames, ns);
+  unwind(cone ? *cone : trans, messages, solver, frames, ns);
+  if(last_bad)
+    unwind(trans, messages, solver, *last_bad + 1, ns);
 
   std::set<exprt> boundary;
-  for(const auto &reg : system.state_variables())
-    boundary.insert(reg);
-  for(const auto &input : system.inputs())
-    boundary.insert(input);
-  collect_boundary(system.trans_expr, boundary);
+  if(cone)
+    collect_boundary(*cone, boundary);
+  else
+  {
+    for(const auto &reg : system.state_variables())
+      boundary.insert(reg);
+    for(const auto &input : system.inputs())
+      boundary.insert(input);
+    collect_boundary(system.trans_expr, boundary);
+  }
   for(const auto *assumption : assumptions)
   {
     const auto &predicate = to_unary_expr(assumption->normalized_expr).op();
@@ -831,7 +947,8 @@ const char *certify(
   else
   {
     const auto &predicate = to_unary_expr(property.normalized_expr).op();
-    for(std::size_t t = 0; t < end; ++t)
+    const auto search = last_bad ? *last_bad + 1 : end;
+    for(std::size_t t = 0; t < search; ++t)
       predicates.push_back(solver.handle(instantiate(predicate, t, frames)));
   }
   solver.set_to_false(conjunction(predicates));
@@ -1055,6 +1172,9 @@ void certify_pending_lassos(
                   ? std::min(budget, p.witness_trace->states.size() - 1)
                   : budget;
     }
+    auto last_bad = p.witness_trace
+                      ? p.witness_trace->get_min_failing_timeframe()
+                      : std::optional<std::size_t>{};
     p.witness_trace.reset();
     if(!supported_assumptions || (!horizon && !invariant(p.normalized_expr)))
     {
@@ -1067,18 +1187,52 @@ void certify_pending_lassos(
       continue;
     }
 
-    property_tag = certify(
-      system,
-      trans,
-      namespacet{original_system.symbol_table},
-      assumptions,
-      p,
-      budget,
-      horizon,
-      ebmc_solver_factory(solver_options),
-      solver_options.isset("witness-lasso-memory"),
-      messages,
-      observe_lasso);
+    const auto search = [&](
+                          ebmc_propertiest::propertyt &goal,
+                          const transt *cone,
+                          std::optional<std::size_t> last)
+    {
+      return certify(
+        system,
+        trans,
+        namespacet{original_system.symbol_table},
+        assumptions,
+        goal,
+        budget,
+        horizon,
+        ebmc_solver_factory(solver_options),
+        solver_options.isset("witness-lasso-memory"),
+        messages,
+        observe_lasso,
+        cone,
+        last);
+    };
+
+    // An engine that used a cone gets its loop from one, if possible.
+    if(
+      !horizon && !observe_lasso &&
+      (solver_options.isset("coi") || solver_options.isset("coi-seed")))
+    {
+      exprt::operandst seeds{p.normalized_expr};
+      for(const auto *assumption : assumptions)
+        seeds.push_back(assumption->normalized_expr);
+      if(const auto cone = extendable_cone(system, trans, seeds))
+      {
+        auto goal = p;
+        if(!last_bad && !search(goal, &*cone, {}) && goal.witness_trace)
+          last_bad = goal.witness_trace->get_min_failing_timeframe();
+        goal = p;
+        if(
+          last_bad && *last_bad < budget && !search(goal, &*cone, last_bad) &&
+          goal.witness_trace)
+        {
+          p = std::move(goal);
+          continue;
+        }
+      }
+    }
+
+    property_tag = search(p, nullptr, {});
   }
   auto source = batch.properties.begin();
   for(auto &p : result.properties)
