@@ -1,9 +1,10 @@
-KNOWNBUG
+CORE broken-smt-backend
 enum6.smv
-
-^EXIT=0$
+--bdd --numbered-trace
+^\[spec1\] AG x != c: REFUTED$
+^x@2 = \w+$
+^EXIT=10$
 ^SIGNAL=0$
 --
 ^warning: ignoring
 --
-This crashes when generating the trace.

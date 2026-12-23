@@ -64,6 +64,15 @@ exprt bitstring_to_expr(
     mp_integer from = string2integer(type.get_string(ID_from));
     return constant_exprt(integer2string(i + from), type);
   }
+  else if(type.id() == ID_enumeration)
+  {
+    // the encoding is the index of the element, as in boolbvt
+    auto &elements = to_enumeration_type(type).elements();
+    const auto index = binary2integer(src, false);
+    if(index >= elements.size())
+      return nil_exprt{};
+    return constant_exprt{elements[index.to_ulong()].id(), type};
+  }
   else if(type.id()==ID_bool)
   {
     if(src=="0")
