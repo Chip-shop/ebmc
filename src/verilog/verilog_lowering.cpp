@@ -657,6 +657,19 @@ exprt to_bitvector(const exprt &src)
   }
 }
 
+/// The lowered operand of a conversion to real as a two-valued number, which
+/// is what floatbv_typecast takes. Bits that are x or z become zero
+/// (1800-2017 6.12.2).
+static exprt real_conversion_operand(const exprt &op)
+{
+  if(is_aval_bval(op))
+    return aval_bval(typecast_exprt{op, aval_bval_underlying(op.type())});
+  else if(op.is_boolean())
+    return typecast_exprt{op, unsignedbv_typet{1}};
+  else
+    return op;
+}
+
 exprt verilog_lowering_system_function(const function_call_exprt &call)
 {
   auto base_name = to_verilog_identifier_expr(call.function()).base_name();
@@ -694,7 +707,7 @@ exprt verilog_lowering_system_function(const function_call_exprt &call)
       arguments.size(), id2string(base_name) + " takes one argument");
     // No rounding required, any 32-bit integer will fit into double.
     return floatbv_typecast_exprt{
-      arguments[0],
+      real_conversion_operand(arguments[0]),
       ieee_floatt::rounding_mode_expr(
         ieee_floatt::rounding_modet::ROUND_TO_ZERO),
       verilog_lowering(call.type())};
@@ -752,11 +765,23 @@ exprt verilog_lowering_cast(typecast_exprt expr)
     return to_verilog_event_type(dest_type).null_expr();
   }
 
+  const bool from_real =
+    src_type.id() == ID_verilog_real || src_type.id() == ID_verilog_shortreal ||
+    src_type.id() == ID_verilog_realtime || src_type.id() == ID_floatbv;
+
+  if(from_real && is_four_valued(dest_type))
+  {
+    // the two-valued integer first
+    const auto encoded_type = lower_to_aval_bval(dest_type);
+    return aval_bval_conversion(
+      verilog_lowering_cast(
+        typecast_exprt{expr.op(), aval_bval_underlying(encoded_type)}),
+      encoded_type);
+  }
+
   // float to int
   if(
-    (src_type.id() == ID_verilog_real ||
-     src_type.id() == ID_verilog_shortreal ||
-     src_type.id() == ID_verilog_realtime || src_type.id() == ID_floatbv) &&
+    from_real &&
     (dest_type.id() == ID_signedbv || dest_type.id() == ID_unsignedbv ||
      dest_type.id() == ID_bool))
   {
@@ -787,7 +812,7 @@ exprt verilog_lowering_cast(typecast_exprt expr)
     // float to integer.
     expr.type() = verilog_lowering(dest_type);
     auto new_cast = floatbv_typecast_exprt{
-      expr.op(),
+      real_conversion_operand(expr.op()),
       ieee_floatt::rounding_mode_expr(
         ieee_floatt::rounding_modet::ROUND_TO_AWAY),
       verilog_lowering(dest_type)};
