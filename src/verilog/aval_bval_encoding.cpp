@@ -1023,18 +1023,7 @@ exprt aval_bval(const if_exprt &expr)
 
   // Is the condition four-valued?
   if(is_aval_bval(expr.cond().type()))
-  {
-    auto cond_aval = aval(expr.cond());
-
-    auto cond_aval_zero = to_bv_type(cond_aval.type()).all_zeros_expr();
-
-    auto two_valued_if = if_exprt{
-      notequal_exprt{cond_aval, cond_aval_zero},
-      expr.true_case(),
-      expr.false_case()};
-
-    return if_exprt{has_xz(expr.cond()), make_x(type), two_valued_if};
-  }
+    return four_state_conditional(expr);
   else
   {
     DATA_INVARIANT(

@@ -5447,22 +5447,12 @@ exprt verilog_typecheck_exprt::convert_trinary_expr(
     tc_binary_expr(expr, expr.op1(), expr.op2());
     expr.type()=expr.op1().type();
 
-    // anything four valued?
-    if(is_four_valued(expr.op0().type()) || is_four_valued(expr.type()))
+    // An x condition may yield x (1800-2017 11.4.11), also for scalars.
+    if(is_four_valued(expr.op0().type()))
     {
-      if(expr.type().id() == ID_signedbv)
-      {
-        expr.type() =
-          verilog_signedbv_typet{to_signedbv_type(expr.type()).get_width()};
-      }
-      else if(expr.type().id() == ID_unsignedbv)
-      {
-        expr.type() =
-          verilog_unsignedbv_typet{to_unsignedbv_type(expr.type()).get_width()};
-      }
-
-      expr.op1() = typecast_exprt::conditional_cast(expr.op1(), expr.type());
-      expr.op2() = typecast_exprt::conditional_cast(expr.op2(), expr.type());
+      expr.type() = four_valued(expr.type());
+      downwards_type_propagation(expr.op1(), expr.type());
+      downwards_type_propagation(expr.op2(), expr.type());
     }
 
     if(same_enum)
