@@ -131,8 +131,7 @@ protected:
 static bool property_supported(const exprt &expr)
 {
   return expr.id() == ID_sva_always &&
-         (to_sva_always_expr(expr).op().id() == ID_sva_eventually ||
-          to_sva_always_expr(expr).op().id() == ID_sva_s_eventually);
+         to_sva_always_expr(expr).op().id() == ID_sva_s_eventually;
 }
 
 /// returns true iff the given assumption can be used as-is,
