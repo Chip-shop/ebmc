@@ -1,12 +1,13 @@
 CORE
 related-init.sv
 --aiger
-^aag [0-9]+ 2 4 0 [0-9]+ 2 1$
+^aag [0-9]+ 2 4 0 [0-9]+ 2 4$
 ^b0 Verilog::\$root.main.first_only$
 ^b1 Verilog::\$root.main.every_frame$
 ^EXIT=0$
 ^SIGNAL=0$
 --
 --
-The fourth latch activates the initial-state constraint only in frame zero.
+The fourth latch activates the initial-state constraints only in frame zero.
+There is one for each conjunct over seed and the first two latches.
 The two original latches initialized from seed remain free in their resets.

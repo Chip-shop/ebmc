@@ -8,7 +8,9 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include "output_aiger.h"
 
+#include <util/irep_hash.h>
 #include <util/output_file.h>
+#include <util/prefix.h>
 
 #include <solvers/prop/literal_expr.h>
 #include <trans-netlist/netlist.h>
@@ -16,12 +18,16 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "ebmc_error.h"
 #include "ebmc_properties.h"
 
+#include <algorithm>
+#include <filesystem>
 #include <limits>
 #include <map>
 #include <memory>
 #include <ostream>
 #include <string>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 extern "C"
 {
@@ -88,7 +94,8 @@ invariant_literal(const std::optional<exprt> &netlist_expr)
 struct aiger_initialt
 {
   std::map<unsigned, unsigned> resets;
-  bool needs_guard = false;
+  // the conjuncts that are not given by the resets
+  bvt guarded;
 };
 
 // A conjunction of signed latch literals can be represented by native resets.
@@ -107,13 +114,13 @@ static aiger_initialt classify_initial(const netlistt &netlist)
       continue;
 
     if(literal.is_false())
-      result.needs_guard = true;
+      result.guarded.push_back(literal);
     else if(netlist.var_map.latches.count(literal.var_no()) != 0)
     {
       const unsigned reset = literal.sign() ? aiger_false : aiger_true;
       const auto entry = result.resets.emplace(literal.var_no(), reset).first;
       if(entry->second != reset)
-        result.needs_guard = true;
+        result.guarded.push_back(literal);
     }
     else if(!literal.sign() && netlist.get_node(literal).is_and())
     {
@@ -125,7 +132,7 @@ static aiger_initialt classify_initial(const netlistt &netlist)
       }
     }
     else
-      result.needs_guard = true;
+      result.guarded.push_back(literal);
   }
   return result;
 }
@@ -145,9 +152,6 @@ static void add_initial_guard(aiger *aig, const bvt &initial)
 
   for(auto literal : initial)
   {
-    if(literal.is_true())
-      continue;
-
     // started || literal holds unconditionally from frame 1 onward.
     const auto violated = fresh_aiger_literal(*aig);
     aiger_add_and(aig, violated, started ^ 1, to_aiger_lit(!literal));
@@ -155,13 +159,12 @@ static void add_initial_guard(aiger *aig, const bvt &initial)
   }
 }
 
-void output_aiger(
-  const netlistt &netlist,
-  const ebmc_propertiest &properties,
-  const std::string &filename)
+using aiger_ptrt = std::unique_ptr<aiger, decltype(&aiger_reset)>;
+
+static aiger_ptrt
+make_aiger(const netlistt &netlist, const ebmc_propertiest &properties)
 {
-  const std::unique_ptr<aiger, decltype(&aiger_reset)> model(
-    aiger_init(), aiger_reset);
+  aiger_ptrt model(aiger_init(), aiger_reset);
   auto *aig = model.get();
 
   // The netlist stores normalized expressions without the assume wrapper.
@@ -252,8 +255,8 @@ void output_aiger(
     aiger_add_constraint(aig, lit, nullptr);
   }
 
-  if(initial.needs_guard)
-    add_initial_guard(aig, netlist.initial);
+  if(!initial.guarded.empty())
+    add_initial_guard(aig, initial.guarded);
 
   // Add module outputs. These are circuit outputs in the AIGER
   // sense (e.g. the product bits of a multiplier), as consumed by
@@ -275,7 +278,12 @@ void output_aiger(
     }
   }
 
-  // Write in ASCII mode to the stream
+  return model;
+}
+
+static void
+write_aiger(aiger &model, aiger_mode mode, const std::string &filename)
+{
   output_filet output_file{filename};
   auto &out = output_file.stream();
   auto put_fn = [](char ch, void *s) -> int
@@ -285,5 +293,257 @@ void output_aiger(
     return os->good() ? static_cast<unsigned char>(ch) : EOF;
   };
 
-  aiger_write_generic(aig, aiger_ascii_mode, &out, put_fn);
+  if(!aiger_write_generic(&model, mode, &out, put_fn))
+    throw ebmc_errort{} << "failed to write " << filename;
+}
+
+void output_aiger(
+  const netlistt &netlist,
+  const ebmc_propertiest &properties,
+  const std::string &filename)
+{
+  const auto model = make_aiger(netlist, properties);
+  write_aiger(*model, aiger_ascii_mode, filename);
+}
+
+/// The variables of the AIGER inputs of a netlist, in order
+static std::vector<literalt::var_not> aiger_inputs(const var_mapt &var_map)
+{
+  std::vector<literalt::var_not> result(
+    var_map.inputs.begin(), var_map.inputs.end());
+  result.insert(result.end(), var_map.nondets.begin(), var_map.nondets.end());
+  return result;
+}
+
+/// Finds the node of a netlist for each node of its reduction to a cone of
+/// influence. Both are converted from the same expressions, hence a property,
+/// next-state function or constraint has the same structure in both. The
+/// properties, latches and inputs have names. The nondeterministic values do
+/// not, and are found by following the pairs down to the inputs.
+class corresponding_nodest
+{
+public:
+  corresponding_nodest(const netlistt &_full, const netlistt &_reduced)
+    : full(_full), reduced(_reduced), nodes(reduced.nodes.size())
+  {
+    follow(named_literals());
+
+    // Some values, e.g., those of memory reads, may occur in constraints only.
+    for(auto pairs = constraints(); !pairs.empty(); pairs = constraints())
+      follow(std::move(pairs));
+  }
+
+  std::optional<literalt::var_not> operator()(literalt::var_not var_no) const
+  {
+    return nodes[var_no];
+  }
+
+private:
+  const netlistt &full, &reduced;
+  std::vector<std::optional<literalt::var_not>> nodes;
+
+  // first the literal of the full netlist
+  using pairst = std::vector<std::pair<literalt, literalt>>;
+
+  void follow(pairst todo)
+  {
+    while(!todo.empty())
+    {
+      const auto [a, b] = todo.back();
+      todo.pop_back();
+      if(
+        a.is_constant() || b.is_constant() || a.sign() != b.sign() ||
+        nodes[b.var_no()].has_value())
+        continue;
+
+      nodes[b.var_no()] = a.var_no();
+      const auto &a_node = full.get_node(a), &b_node = reduced.get_node(b);
+      if(a_node.is_and() && b_node.is_and())
+      {
+        todo.emplace_back(a_node.a, b_node.a);
+        todo.emplace_back(a_node.b, b_node.b);
+      }
+    }
+  }
+
+  /// The latches and inputs are last, and are hence followed first.
+  pairst named_literals() const
+  {
+    pairst result, sources;
+    for(const auto &[id, expr] : reduced.properties)
+    {
+      const auto entry = full.properties.find(id);
+      if(entry == full.properties.end())
+        continue;
+      const auto a = invariant_literal(entry->second);
+      const auto b = invariant_literal(expr);
+      if(a.has_value() && b.has_value())
+        result.emplace_back(*a, *b);
+    }
+
+    for(const auto &[id, var] : reduced.var_map.map)
+    {
+      const auto entry = full.var_map.map.find(id);
+      // the converter numbers the inputs for undriven signals
+      if(
+        (!var.is_latch() && !var.is_input()) ||
+        entry == full.var_map.map.end() ||
+        has_prefix(id2string(id), "convert::"))
+        continue;
+
+      for(std::size_t i = 0; i < var.bits.size(); i++)
+      {
+        const auto &bit = var.bits[i], &full_bit = entry->second.bits.at(i);
+        sources.emplace_back(full_bit.current, bit.current);
+        if(var.is_latch())
+          result.emplace_back(full_bit.next, bit.next);
+      }
+    }
+
+    result.insert(result.end(), sources.begin(), sources.end());
+    return result;
+  }
+
+  /// The constraints of a netlist by the hash of their structure, in which
+  /// only the inputs in \p known are told apart.
+  static std::map<std::size_t, bvt> by_structure(
+    const netlistt &netlist,
+    const std::vector<std::optional<literalt::var_not>> &known)
+  {
+    std::vector<std::size_t> hash(netlist.nodes.size());
+    const auto of = [&hash](literalt l) -> std::size_t
+    {
+      return l.is_constant() ? l.is_true()
+                             : hash_combine(hash[l.var_no()], l.sign());
+    };
+    // in dependency order
+    for(std::size_t n = 0; n < hash.size(); n++)
+    {
+      const auto &node = netlist.nodes[n];
+      hash[n] = node.is_and()          ? hash_combine(of(node.a), of(node.b))
+                : known[n].has_value() ? hash_combine(2, *known[n])
+                                       : 3;
+    }
+
+    bvt constraints = netlist.constraints;
+    const auto initial = classify_initial(netlist).guarded;
+    constraints.insert(constraints.end(), initial.begin(), initial.end());
+    std::map<std::size_t, bvt> result;
+    for(const auto l : constraints)
+      result[of(l)].push_back(l);
+    return result;
+  }
+
+  /// Pairs of constraints of the same structure that have not been followed.
+  /// Those of the same structure are in the same order. When the reduction
+  /// lacks some of them, the choice may be wrong, hence these come last.
+  pairst constraints() const
+  {
+    std::vector<std::optional<literalt::var_not>> full_known(full.nodes.size());
+    for(const auto &node : nodes)
+      if(node.has_value())
+        full_known[*node] = *node;
+    const auto full_constraints = by_structure(full, full_known);
+
+    pairst result, unclear;
+    for(const auto &[hash, literals] : by_structure(reduced, nodes))
+    {
+      const auto entry = full_constraints.find(hash);
+      if(entry == full_constraints.end())
+        continue;
+      const auto &others = entry->second;
+      auto &pairs = others.size() == literals.size() ? result : unclear;
+      for(std::size_t i = 0; i < std::min(others.size(), literals.size()); i++)
+      {
+        const auto l = literals[i];
+        if(!l.is_constant() && !nodes[l.var_no()].has_value())
+          pairs.emplace_back(others[i], l);
+      }
+    }
+    return result.empty() ? unclear : result;
+  }
+};
+
+/// Write a line with the index in \p full of each element of \p reduced.
+static void output_places(
+  std::ostream &out,
+  const std::string &name,
+  const std::vector<literalt::var_not> &full,
+  const std::vector<literalt::var_not> &reduced,
+  const corresponding_nodest &nodes)
+{
+  std::map<literalt::var_not, std::size_t> unused;
+  for(std::size_t i = 0; i < full.size(); i++)
+    unused.emplace(full[i], i);
+
+  std::vector<std::optional<std::size_t>> places;
+  for(const auto var_no : reduced)
+  {
+    const auto node = nodes(var_no);
+    const auto place = node.has_value() ? unused.find(*node) : unused.end();
+    places.emplace_back();
+    if(place != unused.end())
+    {
+      places.back() = place->second;
+      unused.erase(place);
+    }
+  }
+
+  out << name;
+  for(auto &place : places)
+  {
+    // An input that no signal depends on can be any of the others.
+    if(!place.has_value())
+    {
+      if(unused.empty())
+        throw ebmc_errort{} << "no counterpart for the reduced " << name;
+      place = unused.begin()->second;
+      unused.erase(unused.begin());
+    }
+    out << ' ' << *place;
+  }
+}
+
+void output_coi_certificate(
+  const netlistt &full,
+  const netlistt &reduced,
+  const ebmc_propertiest &properties,
+  const std::string &directory)
+{
+  const auto full_model = make_aiger(full, properties);
+  const auto reduced_model = make_aiger(reduced, properties);
+
+  std::error_code error;
+  const std::filesystem::path path{directory};
+  std::filesystem::create_directories(path, error);
+  if(error)
+    throw ebmc_errort{} << "failed to create " << directory << ": "
+                        << error.message();
+
+  output_filet map_file{(path / "coi.map").string()};
+  auto &map = map_file.stream();
+  const corresponding_nodest nodes(full, reduced);
+  const auto &latches = full.var_map.latches;
+  const auto &reduced_latches = reduced.var_map.latches;
+  output_places(
+    map,
+    "latches",
+    {latches.begin(), latches.end()},
+    {reduced_latches.begin(), reduced_latches.end()},
+    nodes);
+  // the latch of add_initial_guard
+  if(reduced_model->num_latches > reduced_latches.size())
+    map << ' ' << latches.size();
+  map << '\n';
+  output_places(
+    map,
+    "inputs",
+    aiger_inputs(full.var_map),
+    aiger_inputs(reduced.var_map),
+    nodes);
+  map << '\n';
+
+  // This renumbers the variables, but keeps the order of latches and inputs.
+  write_aiger(*full_model, aiger_binary_mode, (path / "full.aig").string());
+  write_aiger(*reduced_model, aiger_binary_mode, (path / "red.aig").string());
 }

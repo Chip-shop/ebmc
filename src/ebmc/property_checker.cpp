@@ -701,6 +701,19 @@ void check_coi_seed_options(
   const cmdlinet &cmdline,
   const transition_systemt *transition_system)
 {
+  // the engine that property_checker selects, in its order
+  const bool bit_level = cmdline.isset("bdd") || cmdline.isset("show-bdds") ||
+                         cmdline.isset("aig") || cmdline.isset("dimacs");
+  const bool k_induction = !bit_level && cmdline.isset("k-induction");
+  const bool new_ic3 = !bit_level && !k_induction && !cmdline.isset("ic3") &&
+                       cmdline.isset("new-ic3");
+
+  if(
+    cmdline.isset("coi-cert-dir") &&
+    (!new_ic3 || (!cmdline.isset("coi") && !cmdline.isset("coi-seed"))))
+    throw ebmc_errort()
+      << "--coi-cert-dir requires --new-ic3 with --coi or --coi-seed";
+
   if(!cmdline.isset("coi-seed"))
     return;
 
@@ -734,13 +747,7 @@ void check_coi_seed_options(
       throw ebmc_errort() << "--coi-seed is not supported with --" << mode;
   }
 
-  // the engine that property_checker selects, in its order
-  const bool engine_supported =
-    !cmdline.isset("bdd") && !cmdline.isset("show-bdds") &&
-    !cmdline.isset("aig") && !cmdline.isset("dimacs") &&
-    (cmdline.isset("k-induction") ||
-     (!cmdline.isset("ic3") && cmdline.isset("new-ic3")));
-  if(!engine_supported)
+  if(!new_ic3 && !k_induction)
     throw ebmc_errort()
       << "--coi-seed is supported with --new-ic3 and --k-induction";
 
