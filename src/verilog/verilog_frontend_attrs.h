@@ -89,6 +89,24 @@ inline const irep_idt &scalar_bitwise(const exprt &expr)
   return expr.get("#verilog_scalar_bitwise");
 }
 
+// A packed array, struct or union that is signed when it is used as a vector
+// (1800-2017 7.2.1, 7.3.1 and 7.4.1).
+
+inline void set_packed_signed(typet &type)
+{
+  type.set("#verilog_packed_signed", true);
+}
+
+inline bool is_packed_signed(const typet &type)
+{
+  return type.get_bool("#verilog_packed_signed");
+}
+
+inline void clear_packed_signed(typet &type)
+{
+  type.remove("#verilog_packed_signed");
+}
+
 // The conversion of an operand to the type of its context. If that context
 // turns out to be an operand of a larger one, the operand itself is
 // converted again (1800-2017 11.8.2).
