@@ -71,6 +71,13 @@ bool is_tristate_net_type(const typet &type, bool four_state)
 
 namespace
 {
+/// Reals and strings have no width, and are never x or z.
+bool has_width(const exprt &value)
+{
+  return value.type().id() == ID_bv ||
+         verilog_bits_opt(value.type()).has_value();
+}
+
 std::size_t width_of(const exprt &value)
 {
   if(value.type().id() == ID_bv)
@@ -421,7 +428,7 @@ private:
     }
     else if(id == ID_if)
       return conditional(to_if_expr(e), width);
-    else if(is_verilog_drive_operator(id))
+    else if(is_verilog_drive_operator(id) && has_width(e.operands().front()))
       return logic(e, width);
     else if(id == ID_concatenation)
     {
@@ -633,6 +640,8 @@ exprt verilog_sample_drive(
   const exprt &e,
   const std::function<exprt(const typet &)> &fresh)
 {
+  if(!has_width(e))
+    return e;
   const auto width = width_of(e);
   const auto type = make_two_valued(e.type());
   if(e.id() == ID_verilog_unbased_unsized_literal)
