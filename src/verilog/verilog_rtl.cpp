@@ -776,7 +776,7 @@ exprt verilog_rtl_buildert::fold_system_functions(exprt expr) const
   {
     auto &call = to_function_call_expr(expr);
 
-    if(call.is_system_function_call())
+    if(call.is_system_function_call() && !is_undecided_isunknown(call))
     {
       verilog_typecheck_exprt verilog_typecheck_expr(
         standard, false, ns, message_handler);

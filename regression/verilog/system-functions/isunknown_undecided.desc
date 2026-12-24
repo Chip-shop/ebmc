@@ -1,0 +1,29 @@
+CORE
+isunknown_undecided.sv
+--bound 2
+^\[main\.u_var\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^\[main\.u_not\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^\[main\.u_bit\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^\[main\.u_expr\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^\[main\.u_field\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^\[main\.u_let\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^\[main\.u_fun\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^\[main\.u_past\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^\[main\.u_disable\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^\[main\.u_div\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^\[main\.u_power\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^\[main\.u_range\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^\[main\.u_index\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^\[main\.r_net\] .*: REFUTED$
+^\[main\.r_net_not\] .*: REFUTED$
+^\[main\.p_two\] .*: PROVED up to bound 2$
+^\[main\.p_field\] .*: PROVED up to bound 2$
+^\[main\.p_cast\] .*: PROVED up to bound 2$
+^\[main\.p_eq\] .*: PROVED up to bound 2$
+^\[main\.p_literal\] .*: PROVED up to bound 2$
+^\[main\.p_div\] .*: PROVED up to bound 2$
+^\[main\.p_index\] .*: PROVED up to bound 2$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring

@@ -9,7 +9,7 @@ isunknown2.sv
 ^\[main\.p5\] .*: PROVED.*$
 ^\[main\.p6\] .*: PROVED.*$
 ^\[main\.p7\] .*: PROVED.*$
-^\[main\.p8\] .*: PROVED.*$
-^EXIT=0$
+^\[main\.p8\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^EXIT=10$
 ^SIGNAL=0$
 --

@@ -12,7 +12,8 @@ module main(input clk);
 
   // a two-state variable never holds x or z; x and z are converted to 0
   bit [3:0] b = 4'b1x00;
-  // a four-state variable holding a known value
+  // a four-state variable holding a known value: not decided, since
+  // the variable is stored with two-valued bits
   logic [3:0] k = 4'b1010;
 
   always @(posedge clk) begin

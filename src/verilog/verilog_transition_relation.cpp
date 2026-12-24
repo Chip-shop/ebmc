@@ -96,6 +96,8 @@ protected:
   message_handlert &message_handler;
 
   std::size_t nondet_count = 0;
+  /// A call of $isunknown that has no certain answer was lowered.
+  bool undecided_isunknown = false;
   struct history_staget
   {
     symbolt symbol;
@@ -561,7 +563,15 @@ exprt verilog_transition_relationt::lower_system_functions(
       // aval/bval encoding at this point; has_xz tests the bval bits.
       DATA_INVARIANT(
         call.arguments().size() == 1, "$isunknown must have one argument");
-      return has_xz(call.arguments()[0]);
+      auto known_xz = has_xz(call.arguments()[0]);
+      if(!is_undecided_isunknown(call))
+        return known_xz;
+      undecided_isunknown = true;
+      return or_exprt{
+        std::move(known_xz),
+        nondet_symbol_exprt{
+          id2string(module) + "::nondet::" + std::to_string(nondet_count++),
+          bool_typet{}}};
     }
     else if(base_name == "$countbits")
     {
@@ -1789,6 +1799,7 @@ void verilog_transition_relationt::convert_properties(const verilog_rtlt &rtl)
 
     // Observe each atom before property negation or implication. Keep
     // the original SVA above for the property description.
+    undecided_isunknown = false;
     auto cond = semantics.four_state &&
                     property.condition.type().id() == ID_verilog_sva_property
                   ? lower(trivial_sva(property.condition))
@@ -1811,6 +1822,13 @@ void verilog_transition_relationt::convert_properties(const verilog_rtlt &rtl)
         cond = sva_cover_exprt{sva_sequence_property_exprt{cond}};
       else
         cond = sva_cover_exprt{cond};
+    }
+
+    if(undecided_isunknown)
+    {
+      set_unsupported_property(symbol.type, "four-state $isunknown argument");
+      if(property.is_assume())
+        set_unsupported_assumption(symbol.type);
     }
 
     // 1800-2017 16.12.2 Sequence property

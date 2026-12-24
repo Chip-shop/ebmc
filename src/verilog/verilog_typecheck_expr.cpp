@@ -1486,6 +1486,103 @@ constant_exprt verilog_typecheck_exprt::isunknown(const constant_exprt &expr)
   return false_exprt{};
 }
 
+/// Can the value have x/z bits that come from a variable, a net or a function?
+/// These are stored with two-valued bits. The x/z of constants is not lost.
+bool verilog_typecheck_exprt::may_be_unknown(const exprt &expr)
+{
+  auto has_four_state_bits = [this](const typet &type)
+  {
+    return has_subtype(
+      type, [](const typet &t) { return is_four_state_vector(t); }, ns);
+  };
+
+  if(
+    expr.is_constant() || expr.id() == ID_verilog_unbased_unsized_literal ||
+    expr.id() == ID_verilog_based_unsized_literal ||
+    expr.id() == ID_verilog_case_equality ||
+    expr.id() == ID_verilog_case_inequality || expr.id() == ID_onehot ||
+    expr.id() == ID_onehot0)
+    return false;
+  if(expr.id() == ID_symbol)
+  {
+    const symbolt *symbol;
+    if(!ns.lookup(to_symbol_expr(expr).get_identifier(), symbol))
+    {
+      // a parameter, or a let
+      if(symbol->is_macro)
+        return may_be_unknown(symbol->value);
+      return has_four_state_bits(symbol->type);
+    }
+  }
+  else if(expr.id() == ID_member || expr.id() == ID_verilog_explicit_type_cast)
+    return has_four_state_bits(expr.type());
+  else if(expr.id() == ID_div || expr.id() == ID_mod)
+  {
+    // x if the divisor is zero (1800-2017 11.4.3)
+    const auto divisor =
+      is_constant_integer_post_convert(to_binary_expr(expr).rhs());
+    if(!divisor.has_value() || *divisor == 0)
+      return true;
+  }
+  else if(expr.id() == ID_power)
+  {
+    // x for a negative power of zero (1800-2017 11.4.3)
+    const auto &power = to_power_expr(expr);
+    const auto base = is_constant_integer_post_convert(power.base());
+    const auto exponent = is_constant_integer_post_convert(power.exponent());
+    if(
+      (!base.has_value() || *base == 0) &&
+      (exponent.has_value() ? *exponent < 0
+                            : power.exponent().type().id() != ID_unsignedbv))
+      return true;
+  }
+  else if(
+    expr.id() == ID_verilog_bit_select ||
+    expr.id() == ID_verilog_non_indexed_part_select ||
+    expr.id() == ID_verilog_indexed_part_select_plus ||
+    expr.id() == ID_verilog_indexed_part_select_minus)
+  {
+    const auto &base = expr.operands().front();
+    const auto &index = expr.operands()[1];
+    const bool is_array = base.type().id() == ID_array;
+    // An untyped parameter has no declared range and no named type.
+    const bool four_state =
+      has_four_state_bits(base.type()) ||
+      (!is_array && base.type().get(ID_C_offset).empty() &&
+       base.type().get(ID_C_verilog_type).empty());
+    // x if the index is x or out of range (1800-2017 11.5.1). The storage
+    // keeps the latter for arrays and part selects.
+    if(
+      four_state && !is_constant_integer_post_convert(index).has_value() &&
+      ((expr.id() == ID_verilog_bit_select && !is_array) ||
+       may_be_unknown(index)))
+      return true;
+    return may_be_unknown(base);
+  }
+  else if(expr.id() == ID_function_call)
+  {
+    const auto &call = to_function_call_expr(expr);
+    if(!call.is_system_function_call())
+      return has_four_state_bits(expr.type());
+    const auto name = to_verilog_identifier_expr(call.function()).base_name();
+    if(
+      name == "$countones" || name == "$countbits" || name == "$onehot" ||
+      name == "$onehot0" || name == "$isunknown" || name == "$bits")
+      return false;
+    return std::any_of(
+      call.arguments().begin(),
+      call.arguments().end(),
+      [this](const exprt &e) { return may_be_unknown(e); });
+  }
+
+  if(expr.operands().empty())
+    return true;
+  return std::any_of(
+    expr.operands().begin(),
+    expr.operands().end(),
+    [this](const exprt &e) { return may_be_unknown(e); });
+}
+
 /*******************************************************************\
 
 Function: verilog_typecheck_exprt::bits
@@ -2004,6 +2101,8 @@ exprt verilog_typecheck_exprt::convert_system_function(function_call_exprt expr)
     }
 
     expr.type() = bool_typet();
+    if(may_be_unknown(arguments.front()))
+      set_undecided_isunknown(expr);
 
     return std::move(expr);
   }
