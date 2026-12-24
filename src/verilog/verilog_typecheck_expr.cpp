@@ -3373,6 +3373,7 @@ void verilog_typecheck_exprt::make_boolean(exprt &expr)
   else if(expr.type().id() != ID_bool)
   {
     // everything else can be converted to Boolean
+    decay_to_vector(expr);
     mp_integer value;
     if(!to_integer_non_constant(expr, value))
       expr = make_boolean_expr(value != 0);
@@ -4667,6 +4668,7 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
     {
       unevaluatedt unevaluated{*this, short_circuit};
       convert_expr(op);
+      decay_to_vector(op);
       if(!short_circuit && constant_condition(op) == controlling)
         short_circuit = true;
     }
@@ -4701,6 +4703,8 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
     // 1800 2017 11.4.7 Logical operators
     convert_expr(expr.lhs());
     convert_expr(expr.rhs());
+    decay_to_vector(expr.lhs());
+    decay_to_vector(expr.rhs());
 
     // These return 'x' if either of the operands contains x or z.
     if(
