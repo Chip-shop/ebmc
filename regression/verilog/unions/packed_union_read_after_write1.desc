@@ -1,0 +1,8 @@
+CORE
+packed_union_read_after_write1.sv
+--bound 0
+^\[main\.p0\] always main\.o == \{ main\.i, 3'b000 \}: PROVED up to bound 0$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
