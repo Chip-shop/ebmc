@@ -219,6 +219,62 @@ void ic3_solvert::collect_latches_and_inputs(
   lit_activity.resize(latches.size(), 0.0f);
 }
 
+void ic3_solvert::initialize_next_property(
+  const netlistt &netlist,
+  const bmc_mapt &bmc_map,
+  literalt prop_netlist_lit)
+{
+  next_cnf = std::make_unique<recording_cnft>(message_handler);
+  next_cnf->set_no_variables(base_cnf->no_variables());
+
+  // Copy the cone of the property and the constraints, with the next-state
+  // values for the latches. The nodes are in dependency order.
+  bvt roots = netlist.constraints;
+  roots.push_back(prop_netlist_lit);
+
+  std::vector<bool> cone(netlist.number_of_nodes());
+  const auto mark = [&cone](literalt l)
+  {
+    if(!l.is_constant())
+      cone[l.var_no()] = true;
+  };
+
+  for(auto root : roots)
+    mark(root);
+
+  for(std::size_t n = cone.size(); n-- > 0;)
+    if(cone[n] && netlist.nodes[n].is_and())
+    {
+      mark(netlist.nodes[n].a);
+      mark(netlist.nodes[n].b);
+    }
+
+  std::vector<literalt> copy(cone.size());
+  const auto next = [&copy](literalt l)
+  { return l.is_constant() ? l : copy[l.var_no()] ^ l.sign(); };
+
+  for(std::size_t n = 0; n < cone.size(); n++)
+  {
+    if(!cone[n])
+      continue;
+
+    const auto &node = netlist.nodes[n];
+    const auto current = bmc_map.translate(0, literalt(n, false));
+
+    if(node.is_and())
+      copy[n] = next_cnf->land(next(node.a), next(node.b));
+    else if(current_to_latch.count(current.var_no()) != 0)
+      copy[n] = to_next(current);
+    else
+      copy[n] = next_cnf->new_variable();
+  }
+
+  // As prop_current, weakened by the constraints.
+  prop_next = next(prop_netlist_lit);
+  for(auto c : netlist.constraints)
+    prop_next = next_cnf->lor(prop_next, !next(c));
+}
+
 void ic3_solvert::initialize_init_solver()
 {
   // Create the initial state solver.
@@ -300,6 +356,7 @@ ic3_solvert::ic3_solvert(
   bmc_mapt bmc_map(netlist, 1, *base_cnf);
   initialize_base_cnf(netlist, bmc_map, prop_netlist_lit);
   collect_latches_and_inputs(netlist, bmc_map);
+  initialize_next_property(netlist, bmc_map, prop_netlist_lit);
   initialize_init_solver();
   collect_fixed_initial_values(netlist, bmc_map);
 
@@ -420,6 +477,8 @@ IctMinisat::Solver &ic3_solvert::get_solver(std::size_t level)
     fs = new_minisat_solver();
     if(!constraint_lit.is_true())
       add_minisat_clause(*fs, {constraint_lit});
+    if(level <= inductive_level)
+      add_minisat_clause(*fs, {prop_current});
     if(level == 0)
       for(auto l : init_units)
         add_minisat_clause(*fs, {l});
@@ -722,6 +781,41 @@ std::optional<cubet> ic3_solvert::solve_bad(std::size_t level)
   return std::nullopt;
 }
 
+/// Decides whether F_level and the property imply the property in the
+/// successor state. Then the property holds in F_{level+1}, although its
+/// clauses may not say so: a word-level relation such as a <= b has no
+/// short CNF over the latches, and blocking the bad states one cube at a
+/// time takes exponentially many clauses.
+/// The answer is `false' if the conflict limit is reached.
+bool ic3_solvert::property_is_inductive(std::size_t level)
+{
+  if(prop_next.is_true())
+    return true;
+
+  IctMinisat::Solver S;
+  while(S.nVars() < (int)next_cnf->no_variables())
+    S.newVar();
+
+  for(const auto &clause : base_cnf->get_clauses())
+    add_minisat_clause(S, clause);
+  for(const auto &clause : next_cnf->get_clauses())
+    add_minisat_clause(S, clause);
+  for(std::size_t j = level; j < frame_clauses.size(); j++)
+    for(const auto &cl : frame_clauses[j])
+      add_minisat_clause(S, cl.clause);
+  if(level == 0)
+    for(auto l : init_units)
+      add_minisat_clause(S, {l});
+
+  add_minisat_clause(S, {constraint_lit});
+  add_minisat_clause(S, {prop_current});
+  add_minisat_clause(S, {!prop_next});
+
+  num_queries++;
+  S.setConfBudget(INDUCTIVE_CONFLICTS);
+  return S.solveLimited({}) == IctMinisat::l_False;
+}
+
 bool ic3_solvert::ctg_down(
   std::size_t level,
   cubet &cand,
@@ -774,6 +868,21 @@ bool ic3_solvert::ctg_down(
   }
 }
 
+/// Has generalize given up before at a cube with the same latches and other
+/// values? Then a few essential literals hide that the other ones can be
+/// dropped, and there would be one clause for each value of a word.
+bool ic3_solvert::enumerates_values(cubet cube)
+{
+  std::sort(cube.begin(), cube.end());
+  std::vector<unsigned> variables;
+  variables.reserve(cube.size());
+  for(auto l : cube)
+    variables.push_back(l.var_no());
+
+  const auto entry = given_up.emplace(std::move(variables), cube);
+  return entry.first->second != cube;
+}
+
 cubet ic3_solvert::generalize(std::size_t level, cubet cube)
 {
   std::size_t ctg_budget = CTG_MAX;
@@ -797,10 +906,14 @@ cubet ic3_solvert::generalize(std::size_t level, cubet cube)
   // remainder is still relatively inductive. On success, ctg_down has
   // shrunk the candidate further via the unsatisfiable core. Literals
   // are ordered by activity, so after several consecutive failures the
-  // remaining literals are unlikely to be droppable — give up early.
+  // remaining literals are unlikely to be droppable — give up early,
+  // unless the clauses enumerate the values of the same latches.
   std::size_t i = 0, consecutive_fails = 0;
-  while(cube.size() > 1 && i < cube.size() && consecutive_fails < MIC_FAIL_MAX)
+  while(cube.size() > 1 && i < cube.size())
   {
+    if(consecutive_fails == MIC_FAIL_MAX && !enumerates_values(cube))
+      break;
+
     cubet cand;
     cand.reserve(cube.size() - 1);
     for(std::size_t j = 0; j < cube.size(); j++)
@@ -923,11 +1036,29 @@ std::optional<ic3_resultt> ic3_solvert::block_frame(std::size_t k)
     return chain.size() - 1;
   };
 
+  // the number of bad cubes found in this frame
+  std::size_t bad_cubes = 0;
+
   while(true)
   {
+    // Try to avoid blocking many bad cubes, and again whenever their number
+    // has doubled.
+    if(
+      bad_cubes >= INDUCTIVE_CUBES && (bad_cubes & (bad_cubes - 1)) == 0 &&
+      property_is_inductive(k - 1))
+    {
+      for(std::size_t i = 0; i <= k && i < frame_solvers.size(); i++)
+        if(frame_solvers[i])
+          add_minisat_clause(*frame_solvers[i], {prop_current});
+      inductive_level = k;
+      return std::nullopt;
+    }
+
     auto bad_cube = solve_bad(k);
     if(!bad_cube.has_value())
       return std::nullopt;
+
+    bad_cubes++;
 
     // the queue is empty: earlier roots are blocked
     chain.clear();

@@ -1,0 +1,10 @@
+CORE
+wide_relation1.sv
+--top main --new-ic3
+^\[main\.p\] always main\.a <= main\.b: PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+a <= b has no short CNF over the bits of a and b, but it is inductive.
