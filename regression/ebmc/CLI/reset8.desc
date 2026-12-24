@@ -1,0 +1,7 @@
+CORE
+reset8.sv
+--reset main.s --bound 1
+^\[main\.p0\] .*: REFUTED$
+^\[main\.p1\] .*: PROVED up to bound 1$
+^EXIT=10$
+^SIGNAL=0$
