@@ -60,12 +60,11 @@ exprt aval_bval(const verilog_logical_equality_exprt &);
 exprt aval_bval(const verilog_logical_inequality_exprt &);
 
 /// Persistent four-state expressions with already encoded operands.
+/// lowering for !, <-> and ->
 exprt four_state_logical(const exprt &);
 exprt four_state_equality(const binary_exprt &);
 exprt four_state_conditional(const if_exprt &);
 
-/// lowering for !
-exprt aval_bval(const not_exprt &);
 /// lowering for && (logical and)
 exprt aval_bval_logical_and(const and_exprt &);
 /// lowering for || (logical or)
@@ -88,10 +87,6 @@ exprt aval_bval(const verilog_wildcard_equality_exprt &);
 exprt aval_bval(const verilog_wildcard_inequality_exprt &);
 /// lowering for **
 exprt aval_bval(const power_exprt &);
-/// lowering for <->
-exprt aval_bval(const verilog_iff_exprt &);
-/// lowering for ->
-exprt aval_bval(const verilog_implies_exprt &);
 /// lowering for typecasts
 exprt aval_bval(const typecast_exprt &);
 /// lowering for shifts

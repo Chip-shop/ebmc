@@ -1857,11 +1857,9 @@ exprt verilog_lowering_node(exprt expr)
   }
   else if(expr.id() == ID_not)
   {
-    auto &not_expr = to_not_expr(expr);
-
     // encode into aval/bval
     if(is_four_valued(node.type()))
-      return aval_bval(not_expr);
+      return four_state_logical(expr);
     else
       return expr; // leave as is
   }
@@ -1943,7 +1941,7 @@ exprt verilog_lowering_node(exprt expr)
     if(is_four_valued(iff.type()))
     {
       // encode into aval/bval
-      return aval_bval(iff);
+      return four_state_logical(expr);
     }
     else
     {
@@ -1961,7 +1959,7 @@ exprt verilog_lowering_node(exprt expr)
     if(is_four_valued(implies.type()))
     {
       // encode into aval/bval
-      return aval_bval(implies);
+      return four_state_logical(expr);
     }
     else
     {
