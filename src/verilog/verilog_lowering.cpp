@@ -667,7 +667,7 @@ exprt verilog_lowering_system_function(const function_call_exprt &call)
     // lower to typecast
     DATA_INVARIANT(
       arguments.size() == 1, id2string(base_name) + " takes one argument");
-    return typecast_exprt{arguments[0], call.type()};
+    return verilog_lowering_cast(typecast_exprt{arguments[0], call.type()});
   }
   else if(base_name == "$value$plusargs" || base_name == "$test$plusargs")
   {

@@ -1,0 +1,11 @@
+CORE
+signed_x1.sv
+--bound 0
+^\[main\.0\.p1\] .*: PROVED up to bound 0$
+^\[main\.0\.p2\] .*: PROVED up to bound 0$
+^\[main\.0\.p3\] .*: PROVED up to bound 0$
+^\[main\.p4\] .*: PROVED up to bound 0$
+^\[main\.p5\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--

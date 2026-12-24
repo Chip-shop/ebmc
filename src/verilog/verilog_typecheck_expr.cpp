@@ -1797,15 +1797,20 @@ exprt verilog_typecheck_exprt::convert_system_function(function_call_exprt expr)
     exprt &argument=arguments.front();
     decay_to_vector(argument);
 
-    if(argument.type().id()==ID_signedbv)
+    if(
+      argument.type().id() == ID_signedbv ||
+      argument.type().id() == ID_verilog_signedbv)
     {
       expr.type() = argument.type();
       return std::move(expr);
     }
-    else if(argument.type().id()==ID_unsignedbv)
+    else if(
+      argument.type().id() == ID_unsignedbv ||
+      argument.type().id() == ID_verilog_unsignedbv)
     {
       typet new_type = argument.type();
-      new_type.id(ID_signedbv);
+      new_type.id(
+        is_four_valued(argument.type()) ? ID_verilog_signedbv : ID_signedbv);
       expr.type() = new_type;
       return std::move(expr);
     }
@@ -1833,15 +1838,21 @@ exprt verilog_typecheck_exprt::convert_system_function(function_call_exprt expr)
     exprt &argument=arguments.front();
     decay_to_vector(argument);
 
-    if(argument.type().id()==ID_unsignedbv)
+    if(
+      argument.type().id() == ID_unsignedbv ||
+      argument.type().id() == ID_verilog_unsignedbv)
     {
       expr.type() = argument.type();
       return std::move(expr);
     }
-    else if(argument.type().id()==ID_signedbv)
+    else if(
+      argument.type().id() == ID_signedbv ||
+      argument.type().id() == ID_verilog_signedbv)
     {
       typet new_type = argument.type();
-      new_type.id(ID_unsignedbv);
+      new_type.id(
+        is_four_valued(argument.type()) ? ID_verilog_unsignedbv
+                                        : ID_unsignedbv);
       expr.type() = new_type;
       return std::move(expr);
     }
