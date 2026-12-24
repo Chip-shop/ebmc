@@ -4847,6 +4847,11 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
       // ID_verilog_logical_inequality.
       expr.type() = verilog_unsignedbv_typet(1);
     }
+    else if(is_real_type(expr.lhs().type()))
+    {
+      // The ID stays, as this is not equality of the bits, e.g., for -0.0.
+      expr.type() = bool_typet{};
+    }
     else
     {
       // On two-valued logic, it's the same as proper equality.

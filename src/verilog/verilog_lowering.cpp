@@ -1315,6 +1315,11 @@ exprt verilog_four_state_lowering(exprt expr)
     return notequal_exprt{known, to_bv_type(known.type()).all_zeros_expr()};
   }
   if(
+    (id == ID_verilog_logical_equality ||
+     id == ID_verilog_logical_inequality) &&
+    expr.operands().front().type().id() == ID_floatbv)
+    return verilog_lowering_node(std::move(expr));
+  if(
     id == ID_verilog_logical_equality || id == ID_verilog_logical_inequality ||
     id == ID_verilog_wildcard_equality ||
     id == ID_verilog_wildcard_inequality ||
@@ -1819,6 +1824,17 @@ exprt verilog_lowering_node(exprt expr)
   {
     // Result is two-valued, comparing x/z as given.
     return to_verilog_case_inequality_expr(expr).lower();
+  }
+  else if(
+    (expr.id() == ID_verilog_logical_equality ||
+     expr.id() == ID_verilog_logical_inequality) &&
+    expr.operands().front().type().id() == ID_floatbv)
+  {
+    const auto &operands = expr.operands();
+    exprt equal = ieee_float_equal_exprt{operands[0], operands[1]};
+    return expr.id() == ID_verilog_logical_equality
+             ? equal
+             : static_cast<exprt>(not_exprt{std::move(equal)});
   }
   else if(expr.id() == ID_verilog_logical_equality)
   {
