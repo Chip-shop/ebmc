@@ -1,0 +1,9 @@
+CORE
+isunknown_assume.sv
+--bound 1
+^\[main\.assume\.1\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^\[main\.p0\] .*: PROVED up to bound 1$
+^\[main\.p1\] .*: INCONCLUSIVE$
+^EXIT=10$
+^SIGNAL=0$
+--

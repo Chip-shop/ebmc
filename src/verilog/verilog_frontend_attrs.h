@@ -107,6 +107,19 @@ inline void clear_packed_signed(typet &type)
   type.remove("#verilog_packed_signed");
 }
 
+// A call of $isunknown (1800-2017 20.9) whose argument may hold x/z that
+// two-valued storage has lost, so that the answer is not known.
+
+inline void set_undecided_isunknown(exprt &call)
+{
+  call.set("#undecided_isunknown", true);
+}
+
+inline bool is_undecided_isunknown(const exprt &call)
+{
+  return call.get_bool("#undecided_isunknown");
+}
+
 // The conversion of an operand to the type of its context. If that context
 // turns out to be an operand of a larger one, the operand itself is
 // converted again (1800-2017 11.8.2).
