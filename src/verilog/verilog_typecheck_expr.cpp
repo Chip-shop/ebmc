@@ -866,9 +866,13 @@ void verilog_typecheck_exprt::downwards_type_propagation(
       type.id() == ID_verilog_signedbv || type.id() == ID_verilog_unsignedbv)
     {
       auto new_width = numeric_cast_v<std::size_t>(get_width(type));
-      expr = typecast_exprt::conditional_cast(
-        to_verilog_unbased_unsized_literal_expr(expr).with_context(new_width),
-        type);
+      expr =
+        to_verilog_unbased_unsized_literal_expr(expr).with_context(new_width);
+      if(expr.type() != type)
+      {
+        expr = typecast_exprt{expr, type};
+        set_context_conversion(expr);
+      }
       return;
     }
   }
@@ -882,9 +886,13 @@ void verilog_typecheck_exprt::downwards_type_propagation(
        type.id() == ID_verilog_signedbv || type.id() == ID_verilog_unsignedbv))
     {
       auto new_width = numeric_cast_v<std::size_t>(get_width(type));
-      expr = typecast_exprt::conditional_cast(
-        to_verilog_based_unsized_literal_expr(expr).with_context(new_width),
-        type);
+      expr =
+        to_verilog_based_unsized_literal_expr(expr).with_context(new_width);
+      if(expr.type() != type)
+      {
+        expr = typecast_exprt{expr, type};
+        set_context_conversion(expr);
+      }
       return;
     }
   }

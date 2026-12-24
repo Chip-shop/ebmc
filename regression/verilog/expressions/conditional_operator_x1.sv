@@ -27,5 +27,9 @@ module main(input clk, input p, q, input [1:0] a, input signed [1:0] s);
     ((1'bx ? ~a : ~a) | 8'd0) === {6'h3f, ~a});
   signed_context: assert property (@(posedge clk)
     ((1'bx ? s : s) | 4'd0) === {2'd0, s});
+  unbased_literal: assert property (@(posedge clk)
+    ((q ? '1 : 1'bx) | 8'd0) === (q ? 8'hff : 8'b0000000x));
+  based_literal: assert property (@(posedge clk)
+    ((q ? 'sbx : 32'bz) | 40'd0) === (q ? 40'bx : {8'd0, 32'bx}));
 
 endmodule
