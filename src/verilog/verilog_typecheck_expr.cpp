@@ -38,6 +38,12 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <cstdlib>
 #include <functional>
 
+/// realtime is elaborated to real
+static bool is_real_type(const typet &type)
+{
+  return type.id() == ID_verilog_real || type.id() == ID_verilog_shortreal;
+}
+
 /*******************************************************************\
 
 Function: verilog_typecheck_exprt::hierarchical_identifier
@@ -4084,7 +4090,9 @@ verilog_typecheck_exprt::constant_condition(const exprt &condition)
        condition,
        [&](const exprt &operand)
        {
-         if(is_four_valued(operand.type()) || operand.id() == ID_function_call)
+         if(
+           is_four_valued(operand.type()) || is_real_type(operand.type()) ||
+           operand.id() == ID_function_call)
            return true;
          if(operand.id() != ID_symbol)
            return false;
@@ -4721,6 +4729,8 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
       unevaluatedt unevaluated{*this, short_circuit};
       convert_expr(op);
       decay_to_vector(op);
+      if(is_real_type(op.type()))
+        make_boolean(op);
       if(!short_circuit && constant_condition(op) == controlling)
         short_circuit = true;
     }
