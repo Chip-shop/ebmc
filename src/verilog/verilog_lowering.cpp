@@ -769,6 +769,15 @@ exprt verilog_lowering_cast(typecast_exprt expr)
     src_type.id() == ID_verilog_real || src_type.id() == ID_verilog_shortreal ||
     src_type.id() == ID_verilog_realtime || src_type.id() == ID_floatbv;
 
+  if(from_real && dest_type.id() == ID_bool)
+  {
+    // the truth value (1800-2017 12.4), not a conversion to an integer
+    return ieee_float_notequal_exprt{
+      expr.op(),
+      ieee_float_valuet::zero(to_floatbv_type(verilog_lowering(src_type)))
+        .to_expr()};
+  }
+
   if(from_real && is_four_valued(dest_type))
   {
     // the two-valued integer first
@@ -782,8 +791,7 @@ exprt verilog_lowering_cast(typecast_exprt expr)
   // float to int
   if(
     from_real &&
-    (dest_type.id() == ID_signedbv || dest_type.id() == ID_unsignedbv ||
-     dest_type.id() == ID_bool))
+    (dest_type.id() == ID_signedbv || dest_type.id() == ID_unsignedbv))
   {
     // 1800-2017 6.12.2 requires rounding away from zero when converting
     // to integers.
