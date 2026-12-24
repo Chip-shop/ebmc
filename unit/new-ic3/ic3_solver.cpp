@@ -12,6 +12,8 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <new-ic3/initial_model_cache.h>
 #include <testing-utils/use_catch.h>
 
+#include <random>
+
 /// Helper: build a netlist with a single 1-bit latch. The latch's
 /// current-state is AIG node 0, next-state is `next_lit`. The
 /// property literal is `prop_lit`. Initial state is constrained to
@@ -368,4 +370,109 @@ TEST_CASE("An IC3 initial SAT cache matches one signed model")
 
   (void)solver.new_variable();
   CHECK_FALSE(cache.matches(solver, cube));
+}
+
+TEST_CASE("The invariant of a proof satisfies the three proof obligations")
+{
+  // Random netlists with four latches, two inputs and up to two constraints,
+  // small enough to try all states and inputs
+  constexpr std::size_t latches = 4, variables = 6, gates = 14;
+  std::mt19937 random{1};
+  std::size_t proved = 0, clauses = 0;
+
+  for(std::size_t run = 0; run < 1000; run++)
+  {
+    netlistt netlist;
+    const auto literal = [&](std::size_t nodes)
+    { return literalt(random() % nodes, random() % 2 != 0); };
+
+    for(std::size_t i = 0; i < variables; i++)
+      netlist.new_input();
+    for(std::size_t i = 0; i < gates; i++)
+    {
+      const auto a = literal(netlist.number_of_nodes());
+      netlist.new_and_node(a, literal(netlist.number_of_nodes()));
+    }
+    const auto nodes = netlist.number_of_nodes();
+
+    for(std::size_t i = 0; i < variables; i++)
+    {
+      using vartypet = var_mapt::vart::vartypet;
+      var_mapt::vart var;
+      var.vartype = i < latches ? vartypet::LATCH : vartypet::INPUT;
+      var.type = bool_typet{};
+      // the literal of a latch may be negated
+      const literalt current(i, i == 1);
+      var.bits.push_back({current, i < latches ? literal(nodes) : current});
+      const auto name = "v" + std::to_string(i);
+      netlist.var_map.map.emplace(name, var);
+      netlist.var_map.add(name, 0, var);
+      if(i < latches && random() % 4 != 0)
+        netlist.initial.push_back(literalt(i, random() % 2 != 0));
+    }
+    for(auto i = random() % 3; i > 0; i--)
+      netlist.constraints.push_back(literal(nodes));
+    const auto property = literal(nodes);
+
+    null_message_handlert mh;
+    ic3_solvert solver(netlist, property, mh);
+    if(solver.solve().outcome != ic3_resultt::outcomet::PROVED)
+      continue;
+    const auto invariant = solver.invariant(netlist);
+    REQUIRE(!solver.needs_property());
+    proved++;
+    clauses += invariant.size();
+
+    // the values of all nodes for each value of the latches and inputs
+    std::vector<std::vector<bool>> values;
+    for(std::size_t v = 0; v < (1u << variables); v++)
+    {
+      std::vector<bool> value;
+      const auto of = [&](literalt l)
+      { return l.is_constant() ? l.is_true() : value[l.var_no()] != l.sign(); };
+      for(std::size_t n = 0; n < nodes; n++)
+        value.push_back(
+          n < variables ? (v >> n) % 2 != 0
+                        : of(netlist.nodes[n].a) && of(netlist.nodes[n].b));
+      values.push_back(std::move(value));
+    }
+
+    const auto all = [&](std::size_t v, const bvt &literals)
+    {
+      return std::all_of(
+        literals.begin(),
+        literals.end(),
+        [&](literalt l) { return values[v][l.var_no()] != l.sign(); });
+    };
+    const auto invariant_holds = [&](std::size_t v)
+    {
+      return std::none_of(
+        invariant.begin(),
+        invariant.end(),
+        [&](const clauset &clause) { return all(v, negate_cube(clause)); });
+    };
+
+    for(std::size_t v = 0; v < values.size(); v++)
+    {
+      if(!all(v, netlist.constraints))
+        continue;
+      if(all(v, netlist.initial))
+        CHECK(invariant_holds(v));
+      if(!invariant_holds(v))
+        continue;
+      CHECK(all(v, {property}));
+      std::size_t next = 0;
+      for(std::size_t i = 0; i < latches; i++)
+      {
+        const auto &bit =
+          netlist.var_map.map.at("v" + std::to_string(i)).bits[0];
+        if(all(v, {bit.next}) != bit.current.sign())
+          next |= std::size_t{1} << i;
+      }
+      CHECK(invariant_holds(next));
+    }
+  }
+
+  CHECK(proved > 100);
+  CHECK(clauses > 100);
 }

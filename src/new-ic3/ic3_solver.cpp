@@ -427,6 +427,36 @@ ic3_solvert::latch_bit(literalt l) const
     id, bit, l.sign() == latches[it->second].current.sign());
 }
 
+std::vector<clauset> ic3_solvert::invariant(const netlistt &netlist) const
+{
+  // propagate has stopped at the first level without clauses of its own
+  std::size_t level = 1;
+  while(!frame_clauses.at(level).empty())
+    level++;
+
+  std::vector<clauset> result;
+  for(std::size_t j = level; j < frame_clauses.size(); j++)
+    for(const auto &frame_clause : frame_clauses[j])
+    {
+      auto &clause = result.emplace_back();
+      for(auto l : frame_clause.clause)
+      {
+        const auto bit = latch_bit(l);
+        INVARIANT(bit.has_value(), "frame clauses are over the latches");
+        const auto &[id, bit_nr, value] = *bit;
+        clause.push_back(netlist.var_map.get_current(id, bit_nr) ^ !value);
+      }
+    }
+  return result;
+}
+
+bool ic3_solvert::needs_property() const
+{
+  // Otherwise, the clauses of the last frame, and hence the invariant, imply
+  // the property.
+  return inductive_level + 1 == frame_clauses.size();
+}
+
 cubet ic3_solvert::extract_state(const IctMinisat::Solver &S)
 {
   cubet cube;

@@ -107,6 +107,13 @@ public:
   std::optional<std::tuple<irep_idt, std::size_t, bool>>
     latch_bit(literalt) const;
 
+  /// After PROVED, the clauses of the frame that has converged, over the
+  /// latches of the netlist. They hold in all initial states that satisfy the
+  /// constraints. With needs_property(), only their conjunction with the
+  /// property is inductive.
+  std::vector<clauset> invariant(const netlistt &) const;
+  bool needs_property() const;
+
   /// Keep the obligation chain so that a refutation carries its cubes.
   bool record_chain = false;
 
