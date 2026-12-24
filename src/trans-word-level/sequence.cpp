@@ -143,10 +143,24 @@ write_local_slice(exprt &local, const sva_local_referencet &ref, exprt value)
     local.set(ID_unassigned, integer2string(holes, 16));
 }
 
+/// The times at which a sequence is evaluated
+struct sequence_timest
+{
+  /// matches that end at this time or later are pending
+  mp_integer end;
+  /// if set, the times are those of the infinite path
+  std::optional<bmc_lassot> lasso;
+
+  mp_integer frame(const mp_integer &t) const
+  {
+    return lasso.has_value() ? lasso->frame(t) : t;
+  }
+};
+
 static void capture_locals(
   const exprt &items,
   const mp_integer &t,
-  const mp_integer &no_timeframes,
+  const sequence_timest &times,
   sva_local_valuest &values)
 {
   // Match items are blocking assignments, in source order (1800-2017 16.10).
@@ -154,11 +168,12 @@ static void capture_locals(
   {
     const auto &assignment = to_binary_expr(item);
     const auto ref = local_reference(assignment.lhs()).value();
-    auto value =
-      assignment.rhs().is_nil()
-        ? nil_exprt{}
-        : instantiate(
-            bind_sva_locals(assignment.rhs(), values), t, no_timeframes);
+    auto value = assignment.rhs().is_nil()
+                   ? nil_exprt{}
+                   : instantiate(
+                       bind_sva_locals(assignment.rhs(), values),
+                       times.frame(t),
+                       times.end);
     // The target may already carry a sample from an earlier match endpoint.
     auto &local =
       values.try_emplace(ref.local.get(ID_identifier), ref.local).first->second;
@@ -182,15 +197,6 @@ parallel_locals(const sequence_matcht &lhs, const sequence_matcht &rhs)
       throw ebmc_errort{} << "assertion local variable assigned in both "
                              "parallel sequence branches";
   return values;
-}
-
-// true iff there is a pending match in the given set
-static bool has_pending(const sequence_matchest &matches)
-{
-  for(auto &m : matches)
-    if(m.is_pending())
-      return true;
-  return false;
 }
 
 // condition on counters for ocurrences of non-consecutive repetitions
@@ -253,9 +259,9 @@ typet sequence_count_type(
 sequence_matchest instantiate_sequence_rec(
   exprt expr,
   const mp_integer &t,
-  const mp_integer &no_timeframes)
+  const sequence_timest &times)
 {
-  PRECONDITION(t < no_timeframes);
+  PRECONDITION(t < times.end);
 
   if(expr.id() == ID_sva_sequence_match_items)
   {
@@ -271,9 +277,9 @@ sequence_matchest instantiate_sequence_rec(
     if(expr.get_bool(ID_initial))
     {
       sva_local_valuest initial;
-      capture_locals(items.rhs(), t, no_timeframes, initial);
+      capture_locals(items.rhs(), t, times, initial);
       auto matches = instantiate_sequence_rec(
-        bind_sva_locals(items.lhs(), initial), t, no_timeframes);
+        bind_sva_locals(items.lhs(), initial), t, times);
       // Declaration locals have the lifetime of this sequence invocation.
       for(auto &match : matches)
         for(const auto &local : initial)
@@ -281,11 +287,10 @@ sequence_matchest instantiate_sequence_rec(
       return matches;
     }
 
-    auto matches = instantiate_sequence_rec(items.lhs(), t, no_timeframes);
+    auto matches = instantiate_sequence_rec(items.lhs(), t, times);
     for(auto &match : matches)
       if(!match.is_pending() && !match.empty_match())
-        capture_locals(
-          items.rhs(), match.end_time(), no_timeframes, match.locals);
+        capture_locals(items.rhs(), match.end_time(), times, match.locals);
     matches.erase(
       std::remove_if(
         matches.begin(),
@@ -310,7 +315,7 @@ sequence_matchest instantiate_sequence_rec(
     else
     {
       lhs_matches =
-        instantiate_sequence_rec(sva_cycle_delay_expr.lhs(), t, no_timeframes);
+        instantiate_sequence_rec(sva_cycle_delay_expr.lhs(), t, times);
     }
 
     sequence_matchest result;
@@ -342,7 +347,7 @@ sequence_matchest instantiate_sequence_rec(
       else if(sva_cycle_delay_expr.is_unbounded()) // ##[from:$] something
       {
         // one beyond the bound
-        t_rhs_to = no_timeframes;
+        t_rhs_to = std::max(t_rhs_from, times.end);
       }
       else // ##[from:to] something
       {
@@ -355,7 +360,7 @@ sequence_matchest instantiate_sequence_rec(
       for(mp_integer t_rhs = t_rhs_from; t_rhs <= t_rhs_to; ++t_rhs)
       {
         // Do we exceed the bound?
-        if(t_rhs >= no_timeframes)
+        if(t_rhs >= times.end)
         {
           result.push_back(
             sequence_matcht::pending_match(lhs_match.condition()));
@@ -365,7 +370,7 @@ sequence_matchest instantiate_sequence_rec(
           const auto rhs_matches = instantiate_sequence_rec(
             bind_sva_locals(sva_cycle_delay_expr.rhs(), lhs_match.locals),
             t_rhs,
-            no_timeframes);
+            times);
 
           for(auto &rhs_match : rhs_matches)
           {
@@ -398,12 +403,12 @@ sequence_matchest instantiate_sequence_rec(
   else if(expr.id() == ID_sva_cycle_delay_star) // ##[*] something
   {
     auto &cycle_delay_star = to_sva_cycle_delay_star_expr(expr);
-    return instantiate_sequence_rec(cycle_delay_star.lower(), t, no_timeframes);
+    return instantiate_sequence_rec(cycle_delay_star.lower(), t, times);
   }
   else if(expr.id() == ID_sva_cycle_delay_plus) // ##[+] something
   {
     auto &cycle_delay_plus = to_sva_cycle_delay_plus_expr(expr);
-    return instantiate_sequence_rec(cycle_delay_plus.lower(), t, no_timeframes);
+    return instantiate_sequence_rec(cycle_delay_plus.lower(), t, times);
   }
   else if(expr.id() == ID_sva_sequence_intersect)
   {
@@ -415,25 +420,26 @@ sequence_matchest instantiate_sequence_rec(
     auto &intersect = to_sva_sequence_intersect_expr(expr);
 
     const auto lhs_matches =
-      instantiate_sequence_rec(intersect.lhs(), t, no_timeframes);
+      instantiate_sequence_rec(intersect.lhs(), t, times);
     const auto rhs_matches =
-      instantiate_sequence_rec(intersect.rhs(), t, no_timeframes);
+      instantiate_sequence_rec(intersect.rhs(), t, times);
 
     sequence_matchest result;
-
-    exprt::operandst concrete_match_conditions;
 
     for(auto &lhs_match : lhs_matches)
     {
       for(auto &rhs_match : rhs_matches)
       {
-        if(!lhs_match.is_pending() && !rhs_match.is_pending())
+        auto cond = and_exprt{lhs_match.condition(), rhs_match.condition()};
+
+        // A pending match can only have the length of another pending one.
+        if(lhs_match.is_pending() && rhs_match.is_pending())
+          result.push_back(sequence_matcht::pending_match(std::move(cond)));
+        else if(!lhs_match.is_pending() && !rhs_match.is_pending())
         {
           // Same length?
           if(lhs_match.end_time() == rhs_match.end_time())
           {
-            auto cond = and_exprt{lhs_match.condition(), rhs_match.condition()};
-            concrete_match_conditions.push_back(cond);
             result.emplace_back(
               lhs_match.end_time(),
               std::move(cond),
@@ -443,17 +449,6 @@ sequence_matchest instantiate_sequence_rec(
       }
     }
 
-    // If either operand has a pending match, the intersect might
-    // still match beyond the bound. The pending condition is:
-    // no concrete match has fired.
-    if(has_pending(lhs_matches) || has_pending(rhs_matches))
-    {
-      auto no_concrete = concrete_match_conditions.empty()
-                           ? static_cast<exprt>(true_exprt{})
-                           : not_exprt{disjunction(concrete_match_conditions)};
-      result.push_back(sequence_matcht::pending_match(no_concrete));
-    }
-
     return result;
   }
   else if(expr.id() == ID_sva_sequence_first_match)
@@ -461,7 +456,7 @@ sequence_matchest instantiate_sequence_rec(
     auto &first_match = to_sva_sequence_first_match_expr(expr);
 
     const auto matches =
-      instantiate_sequence_rec(first_match.sequence(), t, no_timeframes);
+      instantiate_sequence_rec(first_match.sequence(), t, times);
 
     // first_match(seq): the match of seq with the earliest ending
     // clock tick. In the symbolic setting, we must encode that a
@@ -524,30 +519,30 @@ sequence_matchest instantiate_sequence_rec(
     auto &throughout = to_sva_sequence_throughout_expr(expr);
 
     const auto matches =
-      instantiate_sequence_rec(throughout.sequence(), t, no_timeframes);
+      instantiate_sequence_rec(throughout.sequence(), t, times);
 
     sequence_matchest result;
 
     for(auto &match : matches)
     {
-      if(match.is_pending())
-      {
-        // Propagate pending status.
-        result.push_back(match);
-        continue;
-      }
-
       exprt::operandst conjuncts = {match.condition()};
 
-      for(mp_integer new_t = t; new_t <= match.end_time(); ++new_t)
+      // A pending match covers all times up to the bound.
+      const auto last = match.is_pending() ? times.end - 1 : match.end_time();
+
+      for(mp_integer new_t = t; new_t <= last; ++new_t)
       {
-        auto lhs_inst =
-          instantiate_state_predicate(throughout.lhs(), new_t, no_timeframes);
+        auto lhs_inst = instantiate_state_predicate(
+          throughout.lhs(), times.frame(new_t), times.end);
         conjuncts.push_back(lhs_inst);
       }
 
-      result.emplace_back(
-        match.end_time(), conjunction(conjuncts), match.locals);
+      if(match.is_pending())
+        result.push_back(
+          sequence_matcht::pending_match(conjunction(conjuncts)));
+      else
+        result.emplace_back(
+          match.end_time(), conjunction(conjuncts), match.locals);
     }
 
     return result;
@@ -559,24 +554,24 @@ sequence_matchest instantiate_sequence_rec(
 
     auto &within_expr = to_sva_sequence_within_expr(expr);
     const auto matches_rhs =
-      instantiate_sequence_rec(within_expr.rhs(), t, no_timeframes);
+      instantiate_sequence_rec(within_expr.rhs(), t, times);
 
     sequence_matchest result;
-    bool has_pending = false;
-    exprt::operandst concrete_match_conditions;
 
     for(auto &match_rhs : matches_rhs)
     {
+      // Only a pending containing interval can extend 'within' beyond the
+      // bound. A pending inner match cannot extend a completed RHS interval.
       if(match_rhs.is_pending())
       {
-        has_pending = true;
+        result.push_back(match_rhs);
         continue;
       }
 
       for(auto start_lhs = t; start_lhs <= match_rhs.end_time(); ++start_lhs)
       {
         auto matches_lhs =
-          instantiate_sequence_rec(within_expr.lhs(), start_lhs, no_timeframes);
+          instantiate_sequence_rec(within_expr.lhs(), start_lhs, times);
 
         for(auto &match_lhs : matches_lhs)
         {
@@ -594,23 +589,12 @@ sequence_matchest instantiate_sequence_rec(
           {
             // return the rhs end_time
             auto cond = and_exprt{match_lhs.condition(), match_rhs.condition()};
-            concrete_match_conditions.push_back(cond);
             // Only the containing sequence exports its locals (16.10.2).
             result.emplace_back(
               match_rhs.end_time(), std::move(cond), match_rhs.locals);
           }
         }
       }
-    }
-
-    // Only a pending containing interval can extend 'within' beyond the
-    // bound. A pending inner match cannot extend a completed RHS interval.
-    if(has_pending)
-    {
-      auto no_concrete = concrete_match_conditions.empty()
-                           ? static_cast<exprt>(true_exprt{})
-                           : not_exprt{disjunction(concrete_match_conditions)};
-      result.push_back(sequence_matcht::pending_match(no_concrete));
     }
 
     return result;
@@ -623,39 +607,27 @@ sequence_matchest instantiate_sequence_rec(
     // 3. The end time of the composite sequence is
     //    the end time of the operand sequence that completes last.
     auto &and_expr = to_sva_and_expr(expr);
-    auto matches_lhs =
-      instantiate_sequence_rec(and_expr.lhs(), t, no_timeframes);
-    auto matches_rhs =
-      instantiate_sequence_rec(and_expr.rhs(), t, no_timeframes);
+    auto matches_lhs = instantiate_sequence_rec(and_expr.lhs(), t, times);
+    auto matches_rhs = instantiate_sequence_rec(and_expr.rhs(), t, times);
 
     sequence_matchest result;
-    exprt::operandst concrete_match_conditions;
 
     for(auto &match_lhs : matches_lhs)
       for(auto &match_rhs : matches_rhs)
       {
-        if(!match_lhs.is_pending() && !match_rhs.is_pending())
+        auto cond = and_exprt{match_lhs.condition(), match_rhs.condition()};
+
+        if(match_lhs.is_pending() || match_rhs.is_pending())
+          result.push_back(sequence_matcht::pending_match(std::move(cond)));
+        else
         {
           auto end_time = std::max(match_lhs.end_time(), match_rhs.end_time());
-          auto cond = and_exprt{match_lhs.condition(), match_rhs.condition()};
-          concrete_match_conditions.push_back(cond);
           result.emplace_back(
             std::move(end_time),
             std::move(cond),
             parallel_locals(match_lhs, match_rhs));
         }
       }
-
-    // If either operand has a pending match, the 'and' might
-    // still match beyond the bound. The pending condition is:
-    // no concrete match has fired.
-    if(has_pending(matches_lhs) || has_pending(matches_rhs))
-    {
-      auto no_concrete = concrete_match_conditions.empty()
-                           ? static_cast<exprt>(true_exprt{})
-                           : not_exprt{disjunction(concrete_match_conditions)};
-      result.push_back(sequence_matcht::pending_match(no_concrete));
-    }
 
     return result;
   }
@@ -667,7 +639,7 @@ sequence_matchest instantiate_sequence_rec(
     sequence_matchest result;
 
     for(auto &op : expr.operands())
-      for(auto &match : instantiate_sequence_rec(op, t, no_timeframes))
+      for(auto &match : instantiate_sequence_rec(op, t, times))
       {
         result.push_back(match);
       }
@@ -685,23 +657,24 @@ sequence_matchest instantiate_sequence_rec(
     else if(repetition.is_unbounded() && repetition.repetitions_given())
     {
       // op[*from:$] -> op[*from:to]
-      // with to = no_timeframes - t
-      auto to = from_integer(no_timeframes - t, integer_typet{});
+      // where the last repetition is beyond the bound
+      const auto to = std::max(
+        numeric_cast_v<mp_integer>(repetition.from()), times.end - t + 1);
       auto new_repetition = sva_sequence_repetition_star_exprt{
-        repetition.op(), repetition.from(), to};
+        repetition.op(), repetition.from(), from_integer(to, integer_typet{})};
 
-      return instantiate_sequence_rec(new_repetition.lower(), t, no_timeframes);
+      return instantiate_sequence_rec(new_repetition.lower(), t, times);
     }
     else
     {
       // [*], [*n], [*x:y]
-      return instantiate_sequence_rec(repetition.lower(), t, no_timeframes);
+      return instantiate_sequence_rec(repetition.lower(), t, times);
     }
   }
   else if(expr.id() == ID_sva_sequence_repetition_plus) // [+]
   {
     auto &repetition = to_sva_sequence_repetition_plus_expr(expr);
-    return instantiate_sequence_rec(repetition.lower(), t, no_timeframes);
+    return instantiate_sequence_rec(repetition.lower(), t, times);
   }
   else if(
     expr.id() == ID_sva_sequence_goto_repetition ||          // [->...]
@@ -714,15 +687,15 @@ sequence_matchest instantiate_sequence_rec(
 
     // We add up the number of matches of 'op' starting from
     // timeframe u, until the end of our unwinding.
-    const auto type = sequence_count_type(repetition, no_timeframes);
+    const auto type = sequence_count_type(repetition, times.end);
     const auto zero = from_integer(0, type);
     const auto one = from_integer(1, type);
     exprt matches = zero;
 
-    for(mp_integer u = t; u < no_timeframes; ++u)
+    for(mp_integer u = t; u < times.end; ++u)
     {
       // match of op in timeframe u?
-      auto rec_op = instantiate(condition, u, no_timeframes);
+      auto rec_op = instantiate(condition, times.frame(u), times.end);
 
       // add up
       matches = plus_exprt{matches, if_exprt{rec_op, one, zero}};
@@ -737,14 +710,19 @@ sequence_matchest instantiate_sequence_rec(
         result.emplace_back(u, count_cond);
     }
 
-    // Weak semantics: the sequence could still complete beyond the
-    // bound. Add a pending match when the count hasn't yet reached
-    // the required minimum.
-    auto min = repetition.is_range()
-                 ? numeric_cast_v<mp_integer>(repetition.from())
-                 : numeric_cast_v<mp_integer>(repetition.repetitions());
-    result.push_back(sequence_matcht::pending_match(binary_relation_exprt{
-      matches, ID_lt, from_integer(min, matches.type())}));
+    // The sequence can still complete beyond the bound, unless there are too
+    // many matches of 'op' already.
+    exprt may_continue = true_exprt{};
+    if(!repetition.is_unbounded())
+    {
+      const auto max = numeric_cast_v<mp_integer>(
+        repetition.is_range() ? repetition.to() : repetition.repetitions());
+      may_continue = binary_relation_exprt{
+        matches,
+        expr.id() == ID_sva_sequence_goto_repetition ? ID_lt : ID_le,
+        from_integer(max, type)};
+    }
+    result.push_back(sequence_matcht::pending_match(std::move(may_continue)));
 
     return result;
   }
@@ -753,7 +731,7 @@ sequence_matchest instantiate_sequence_rec(
     // a state predicate
     auto &predicate = to_sva_boolean_expr(expr).op();
     auto instantiated =
-      instantiate_state_predicate(predicate, t, no_timeframes);
+      instantiate_state_predicate(predicate, times.frame(t), times.end);
     return {{t, instantiated}};
   }
   else
@@ -766,8 +744,12 @@ sequence_matchest instantiate_sequence_rec(
 sequence_matchest instantiate_sequence(
   exprt expr,
   const mp_integer &t,
-  const mp_integer &no_timeframes)
+  const mp_integer &no_timeframes,
+  const std::optional<bmc_lassot> &lasso)
 {
   auto rewritten = rewrite_sva_sequence(expr);
-  return instantiate_sequence_rec(rewritten, t, no_timeframes);
+  sequence_timest times{no_timeframes, lasso};
+  if(lasso.has_value())
+    times.end = lasso->end + (lasso->end - lasso->start); // one more turn
+  return instantiate_sequence_rec(rewritten, t, times);
 }

@@ -1,0 +1,11 @@
+CORE
+sequence_lasso1.sv
+--bound 8
+^\[main\.a0\] .*: PROVED up to bound 8$
+^\[main\.a1\] .*: PROVED up to bound 8$
+^\[main\.a2\] .*: PROVED up to bound 8$
+^\[main\.a3\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring

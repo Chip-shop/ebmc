@@ -15,6 +15,19 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include <solvers/decision_procedure.h>
 
+/// Timeframe index of the start and end of the loop of the lasso.
+struct bmc_lassot
+{
+  // State 'start' is required to be equal to state 'end'.
+  mp_integer start, end;
+
+  /// The timeframe that has the state of the infinite path at time t.
+  mp_integer frame(const mp_integer &t) const
+  {
+    return t < end ? t : start + (t - start) % (end - start);
+  }
+};
+
 /// Adds a constraint that can be used to determine whether the
 /// given state has already been seen earlier in the trace.
 void lasso_constraints(
