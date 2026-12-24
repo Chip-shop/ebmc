@@ -106,10 +106,11 @@ property_checker_resultt ic3_enginet::operator()()
       return property_checker_resultt::error();
     }
 
-    // No support for assumptions
+    // No support for assumptions, other than those that hold trivially
+    const namespacet ns(transition_system.symbol_table);
     for(auto &property : properties.properties)
     {
-      if(property.is_assumed())
+      if(property.is_assumed() && !property.is_trivial_assumption(ns))
       {
         message.error() << "no support for assumptions" << messaget::eom;
         return property_checker_resultt::error();
@@ -120,7 +121,7 @@ property_checker_resultt ic3_enginet::operator()()
 
     for(auto &property : properties.properties)
     {
-      if(property.is_disabled())
+      if(property.is_disabled() || property.is_assumed())
         continue;
 
       // Is it supported by the IC3 engine?

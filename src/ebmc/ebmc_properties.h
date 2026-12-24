@@ -225,6 +225,10 @@ public:
     {
       return original_expr.id() == ID_sva_assume;
     }
+
+    /// An assumption that holds in every state of every design,
+    /// e.g., assume property (@(posedge clk) 1'b1)
+    bool is_trivial_assumption(const namespacet &) const;
   };
 
   typedef std::list<propertyt> propertiest;

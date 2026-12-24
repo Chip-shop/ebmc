@@ -1,0 +1,9 @@
+CORE
+assume_true1.sv
+--ic3
+^\[main\.a\] always 1: ASSUMED$
+^\[main\.p\] always main\.n != 3: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
