@@ -17,6 +17,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <solvers/sat/satcheck.h>
 #include <trans-netlist/netlist.h>
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <tuple>
@@ -118,6 +119,7 @@ private:
 
   void initialize_base_cnf(const netlistt &, const bmc_mapt &, literalt);
   void collect_latches_and_inputs(const netlistt &, const bmc_mapt &);
+  void initialize_next_property(const netlistt &, const bmc_mapt &, literalt);
   void initialize_init_solver();
   void collect_fixed_initial_values(const netlistt &, const bmc_mapt &);
 
@@ -125,7 +127,9 @@ private:
   std::optional<ic3_resultt> block_frame(std::size_t level);
   std::optional<cubet> solve_relative(std::size_t level, const cubet &);
   std::optional<cubet> solve_bad(std::size_t level);
+  bool property_is_inductive(std::size_t level);
   cubet generalize(std::size_t level, cubet cube);
+  bool enumerates_values(cubet);
   bool init_intersects(const cubet &);
   bool is_blocked(const cubet &, std::size_t level);
   void add_clause(std::size_t level, const clauset &clause);
@@ -182,6 +186,15 @@ private:
 
   literalt prop_current;
 
+  // The property in the successor state, for any inputs in that state.
+  // Its gates are in next_cnf, whose variables extend those of base_cnf.
+  literalt prop_next;
+  std::unique_ptr<recording_cnft> next_cnf;
+
+  // The property has been shown to hold in the frames up to this level
+  // by property_is_inductive, and need not follow from their clauses.
+  std::size_t inductive_level = 0;
+
   // Max CTG (counterexample-to-generalization) attempts per generalize call
   static constexpr std::size_t CTG_MAX = 0;
   // Max join steps (intersection with predecessor) before giving up
@@ -189,7 +202,16 @@ private:
   // Max consecutive MIC literal-drop failures before early termination
   static constexpr std::size_t MIC_FAIL_MAX = 2;
 
+  // Bad cubes to block in a frame before property_is_inductive is tried.
+  // Clauses learned from a few cubes help later frames to converge.
+  static constexpr std::size_t INDUCTIVE_CUBES = 32;
+  // Conflict limit for property_is_inductive
+  static constexpr int INDUCTIVE_CONFLICTS = 20000;
+
   static constexpr bool WITH_NEGATED_CUBE = true;
+
+  // The cubes at which generalize gave up, by the variables of their latches.
+  std::map<std::vector<unsigned>, cubet> given_up;
 
   std::vector<float> lit_activity;
 
