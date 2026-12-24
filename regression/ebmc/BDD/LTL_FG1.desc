@@ -1,0 +1,9 @@
+CORE buechi
+LTL_FG1.smv
+--bdd --buechi
+^\[spec1\] F G !\(x & !y\): PROVED$
+^\[spec2\] F G !x: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
