@@ -837,6 +837,15 @@ exprt verilog_lowering_cast(typecast_exprt expr)
         src_type.id() == ID_struct || src_type.id() == ID_union ||
         src_type.id() == ID_array)
       {
+        // 'true' is a nonzero value (1800-2017 12.4), not bit 0
+        if(dest_type.id() == ID_bool)
+        {
+          auto width = numeric_cast_v<std::size_t>(verilog_bits(src_type));
+          return typecast_exprt{
+            extract(to_bitvector(expr.op()), 0, unsignedbv_typet{width}),
+            dest_type};
+        }
+
         return extract(to_bitvector(expr.op()), 0, dest_type);
       }
     }
