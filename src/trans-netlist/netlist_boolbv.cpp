@@ -14,6 +14,20 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <ebmc/ebmc_error.h>
 #include <verilog/sva_expr.h>
 
+/// Symbols that the flattening introduces itself, e.g., for a read
+/// with a non-constant index from an array constructor
+/// (__CPROVER_internal_actual_array_...), are not state variables of the
+/// netlist; they are given fresh literals.
+static bool is_internal_symbol(const exprt &expr, const var_mapt &var_map)
+{
+  if(expr.id() != ID_symbol)
+    return false;
+
+  auto &identifier = to_symbol_expr(expr).identifier();
+  return has_prefix(id2string(identifier), CPROVER_PREFIX "internal_") &&
+         var_map.map.find(identifier) == var_map.map.end();
+}
+
 /*******************************************************************\
 
 Function: netlist_boolbvt::convert_bool
@@ -28,7 +42,11 @@ Function: netlist_boolbvt::convert_bool
 
 literalt netlist_boolbvt::convert_bool(const exprt &expr)
 {
-  if(expr.id() == ID_symbol || expr.id() == ID_next_symbol)
+  if(is_internal_symbol(expr, var_map))
+  {
+    return SUB::convert_bool(expr);
+  }
+  else if(expr.id() == ID_symbol || expr.id() == ID_next_symbol)
   {
     bvt result = convert_bitvector(expr);
 
@@ -75,17 +93,8 @@ bvt netlist_boolbvt::convert_bitvector(const exprt &expr)
 
     std::size_t width = boolbv_width(expr.type());
 
-    // Symbols that the flattening introduces itself, e.g., for a read
-    // with a non-constant index from an array constructor
-    // (__CPROVER_internal_actual_array_...), are not state variables of the
-    // netlist; they are given fresh literals.
-    if(
-      expr.id() == ID_symbol &&
-      has_prefix(id2string(identifier), CPROVER_PREFIX "internal_") &&
-      var_map.map.find(identifier) == var_map.map.end())
-    {
+    if(is_internal_symbol(expr, var_map))
       return SUB::convert_bitvector(expr);
-    }
 
     // Only latches have a next-state value in the netlist. The next-state
     // value of an input, a wire or an output belongs to the next time
