@@ -1722,7 +1722,10 @@ void verilog_typecheckt::elaborate_symbol_rec(irep_idt identifier)
       // A parameter without an explicit type takes the type of its final
       // value (1800-2017 6.20.2).
       if(is_let)
+      {
         symbol.type = symbol.value.type();
+        set_let_body(symbol.value);
+      }
       else
       {
         auto folded = elaborate_constant_expression_check(symbol.value);

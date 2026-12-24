@@ -790,6 +790,22 @@ void verilog_typecheck_exprt::downwards_type_propagation(
   if(is_context_conversion(expr))
     expr = exprt{to_unary_expr(expr).op()};
 
+  // The body of a let is part of the expression that uses it
+  // (1800-2017 11.12), and hence context-determined.
+  if(expr.id() == ID_symbol && expr.type() != type)
+  {
+    const symbolt *symbol;
+    if(
+      !ns.lookup(to_symbol_expr(expr).identifier(), symbol) &&
+      is_let_body(symbol->value))
+    {
+      expr = symbol->value;
+      clear_let_body(expr);
+      downwards_type_propagation(expr, type);
+      return;
+    }
+  }
+
   if(expr.type() == type)
     return;
 
@@ -2802,8 +2818,10 @@ exprt verilog_typecheck_exprt::elaborate_constant_expression_rec(exprt expr)
           << "parameter " << symbol.display_name() << " without value";
       }
 
-      // A parameter or local parameter. Replace by its value.
-      return symbol.value;
+      // A parameter or local parameter, or a let. Replace by its value.
+      auto value = symbol.value;
+      clear_let_body(value);
+      return value;
     }
 
     exprt value=var_value(identifier);

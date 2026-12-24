@@ -103,6 +103,23 @@ inline bool is_context_conversion(const exprt &expr)
   return expr.get_bool("#verilog_context_conversion");
 }
 
+// The body of a let declaration, on the value of its symbol.
+
+inline void set_let_body(exprt &value)
+{
+  value.set("#verilog_let_body", true);
+}
+
+inline bool is_let_body(const exprt &value)
+{
+  return value.get_bool("#verilog_let_body");
+}
+
+inline void clear_let_body(exprt &value)
+{
+  value.remove("#verilog_let_body");
+}
+
 // The literal of a constant as written in the source, for display.
 
 inline void set_literal_spelling(exprt &expr, const irep_idt &text)
