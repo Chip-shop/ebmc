@@ -1530,6 +1530,7 @@ void verilog_typecheckt::convert_case(verilog_case_statement_baset &statement)
   exprt &case_operand = statement.case_operand();
 
   convert_expr(case_operand);
+  decay_to_vector(case_operand);
 
   // Per 1800-2017 12.5, the bit length of all expressions in
   // a case statement shall be the maximum of all of them.
@@ -1549,6 +1550,7 @@ void verilog_typecheckt::convert_case(verilog_case_statement_baset &statement)
       for(auto &op : values.operands())
       {
         convert_expr(op);
+        decay_to_vector(op);
         max_t = max_type(max_t, op.type());
       }
     }
