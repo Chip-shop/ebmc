@@ -2607,8 +2607,11 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
         if(whole.lower <= slice.lower && slice.higher <= whole.higher)
         {
           auto slice_value = sub_slice_value(value_it->second, slice, symbol);
-          return typecast_exprt::conditional_cast(
-            std::move(slice_value), expr.type());
+          // the range of the type, needed by an enclosing select, is
+          // invisible to type comparison
+          if(!slice_value.type().full_eq(expr.type()))
+            slice_value = typecast_exprt{std::move(slice_value), expr.type()};
+          return slice_value;
         }
       }
     }

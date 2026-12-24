@@ -1,0 +1,10 @@
+CORE
+packed_blocking_offset1.sv
+--bound 0
+^\[main\.p0\] always main\.ra == main\.i\[4 \+ main\.j\]: PROVED up to bound 0$
+^\[main\.p1\] always main\.rb == main\.i\[7 - main\.j\]: PROVED up to bound 0$
+^\[main\.p2\] always main\.rc == main\.i\[4 \+ main\.j\]: PROVED up to bound 0$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
