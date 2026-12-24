@@ -225,5 +225,13 @@ std::vector<sva_sequence_matcht> LTL_sequence_matches(const exprt &sequence)
 {
   // rewrite, then do recursion
   auto rewritten = rewrite_sva_sequence(sequence);
-  return sva_sequence_matches_rec(rewritten);
+  if(!admits_empty(sequence))
+    return sva_sequence_matches_rec(rewritten);
+
+  // the rewriting has removed the empty match
+  std::vector<sva_sequence_matcht> matches;
+  if(rewritten != sva_boolean_exprt{false_exprt{}, sequence.type()})
+    matches = sva_sequence_matches_rec(rewritten);
+  matches.push_back(sva_sequence_matcht::true_match(0));
+  return matches;
 }

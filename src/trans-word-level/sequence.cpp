@@ -751,5 +751,9 @@ sequence_matchest instantiate_sequence(
   sequence_timest times{no_timeframes, lasso};
   if(lasso.has_value())
     times.end = lasso->end + (lasso->end - lasso->start); // one more turn
-  return instantiate_sequence_rec(rewritten, t, times);
+  auto matches = instantiate_sequence_rec(rewritten, t, times);
+  // the rewriting has removed the empty match
+  if(admits_empty(expr))
+    matches.push_back(sequence_matcht::empty_match(t));
+  return matches;
 }

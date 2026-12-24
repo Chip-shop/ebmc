@@ -556,6 +556,10 @@ ltl_sva_to_stringt::rec(const exprt &expr, modet mode)
 
     if(delay.lhs().is_nil())
     {
+      // ##0 rhs is `true ##0 rhs, which does not match if rhs is empty
+      if(delay.from().is_zero() && admits_empty(delay.rhs()))
+        throw ltl_sva_to_string_unsupportedt{expr};
+
       auto new_expr = unary_exprt{expr.id(), delay.rhs()};
 
       if(delay.is_range()) // ##[from:to] rhs
@@ -690,16 +694,12 @@ ltl_sva_to_stringt::rec(const exprt &expr, modet mode)
         mode);
     }
     else
-    {
-      auto new_expr =
-        unary_exprt{ID_sva_cycle_delay_star, cycle_delay_expr.rhs()};
-      return prefix("1[*] ; ", new_expr, mode);
-    }
+      return rec(cycle_delay_expr.lower(), mode);
   }
   else if(expr.id() == ID_sva_cycle_delay_plus) // ##[+] something
   {
     // ##[+] x ---> 1[+] ; x
-    // w ##[+] x ---> w : 1[+] ; x
+    // w ##[+] x ---> w ; 1[*] ; x, as w may be an empty match
     PRECONDITION(mode == SEQUENCE);
 
     auto &cycle_delay_expr = to_sva_cycle_delay_plus_expr(expr);
@@ -709,7 +709,7 @@ ltl_sva_to_stringt::rec(const exprt &expr, modet mode)
         cycle_delay_expr.lhs(),
         ID_sva_cycle_delay_plus,
         cycle_delay_expr.rhs()};
-      return infix(" : 1[+] ; ", new_expr, mode);
+      return infix(" ; 1[*] ; ", new_expr, mode);
     }
     else
     {
