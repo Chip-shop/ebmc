@@ -666,6 +666,7 @@ void ebmc_parse_optionst::help()
     " {y--coi}                       \t reduce the model to the cone of influence of the properties (word-level BMC, k-induction, and new IC3)\n"
     " {y--coi-seed}                  \t keep only the general constraints connected to the properties (k-induction and new IC3); refutations are certified on the full model\n"
     " {y--coi-cert-dir} {udir}       \t write the full netlist, the reduced one that the engine works on, and the map between them (full.aig, red.aig, coi.map) (new IC3 with {y--coi} or {y--coi-seed})\n"
+    " {y--ic3-cert-dir} {udir}       \t for each proved property, write the model and the inductive invariant in a subdirectory, as a proof bundle for vmc-check (new IC3)\n"
     "\n"
     "Methods:\n"
     " {y--finite-prefix}             \t use the original engine's finite-prefix witness semantics\n"

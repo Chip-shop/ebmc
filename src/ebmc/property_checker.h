@@ -87,7 +87,8 @@ property_checker_resultt property_checker(
   ebmc_propertiest &,
   message_handlert &);
 
-/// Rejects --coi-cert-dir unless new IC3 uses a cone of influence, and
+/// Rejects --coi-cert-dir unless new IC3 uses a cone of influence,
+/// --ic3-cert-dir unless new IC3 checks the given properties, and
 /// --coi-seed unless the options select new IC3 or k-induction in
 /// the dispatch order of property_checker, with strict certification and no
 /// output mode that returns before checking. With \p transition_system,

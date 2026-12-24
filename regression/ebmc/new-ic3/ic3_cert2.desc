@@ -1,0 +1,19 @@
+CORE
+
+ic3_cert1.sv --new-ic3 --coi --property main.p1 --ic3-cert-dir ic3_cert2-dir.out | cat - ic3_cert2-dir.out/3_main.p1/manifest.json ic3_cert2-dir.out/3_main.p1/coi.map ic3_cert2-dir.out/3_main.p1/red.aig ic3_cert2-dir.out/3_main.p1/strengthened.aig
+^\[main\.p1\] .*: PROVED$
+^  "top": "full\.aig"$
+^    "circuit": "red\.aig",$
+^    "map": "coi\.map"$
+^      "circuit": "strengthened\.aig",$
+^      "latches": \[ 2, 4, 6 \],$
+^      "now": \[ 0 \],$
+^latches 0 1 5$
+^aig \d+ 0 3 0 \d+ 1 1$
+^EXIT=0$
+^SIGNAL=0$
+--
+"invariant"
+--
+Only the assumption excludes initial states with a == b, so that the invariant
+does not hold in all reset states.

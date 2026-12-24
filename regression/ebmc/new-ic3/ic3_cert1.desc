@@ -1,0 +1,21 @@
+CORE
+
+ic3_cert1.sv --new-ic3 --ic3-cert-dir ic3_cert1-dir.out | cat - ic3_cert1-dir.out/index.json ic3_cert1-dir.out/1_main.p0/manifest.json ic3_cert1-dir.out/1_main.p0/model.aig ic3_cert1-dir.out/1_main.p0/inv.aig
+^Wrote the certificate for main\.p0 to ic3_cert1-dir\.out/1_main\.p0$
+^\[main\.p0\] .*: PROVED$
+^\[main\.p1\] .*: PROVED$
+^\[main\.p2\] .*: REFUTED$
+^no certificate for the cover property main\.c0$
+^    "directory": "1_main\.p0",$
+^    "directory": "3_main\.p1",$
+^  "top": "model\.aig"$
+^  "invariant": "inv\.aig",$
+^aig \d+ 2 6 0 \d+ 1 1$
+^aig 7 6 0 1 1$
+^EXIT=0$
+^SIGNAL=0$
+--
+^    "directory": "[24]
+"strengthened"
+--
+The invariant for p0 is one clause over the six latches: cnt is neither 6 nor 7.

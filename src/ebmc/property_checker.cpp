@@ -714,6 +714,14 @@ void check_coi_seed_options(
     throw ebmc_errort()
       << "--coi-cert-dir requires --new-ic3 with --coi or --coi-seed";
 
+  // these replace the property by one of another model
+  if(
+    cmdline.isset("ic3-cert-dir") &&
+    (!new_ic3 || cmdline.isset("liveness-to-safety") ||
+     cmdline.isset("buechi")))
+    throw ebmc_errort() << "--ic3-cert-dir requires --new-ic3 without "
+                           "--liveness-to-safety and --buechi";
+
   if(!cmdline.isset("coi-seed"))
     return;
 

@@ -12,6 +12,8 @@
   the declared range performs no operation
 * --coi-cert-dir writes the full and the reduced netlist of --new-ic3 with
   --coi or --coi-seed, and the map between them, for an external checker
+* --ic3-cert-dir writes the inductive invariant of each property that
+  --new-ic3 proves, as a certificate for an external checker
 
 # EBMC 6.2
 

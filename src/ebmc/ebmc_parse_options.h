@@ -46,7 +46,7 @@ Author: Daniel Kroening, kroening@kroening.com
   "(random-traces)(trace-steps):(random-seed):(traces):"                       \
   "(random-trace)(random-waveform)(trace-assumptions)"                         \
   "(bmc-with-assumptions)"                                                     \
-  "(coi)(coi-seed)(coi-cert-dir):"                                             \
+  "(coi)(coi-seed)(coi-cert-dir):(ic3-cert-dir):"                              \
   "(liveness-to-safety)(buechi)"                                               \
   "f:"                                                                         \
   "I:(incdir):D:(define):"                                                     \

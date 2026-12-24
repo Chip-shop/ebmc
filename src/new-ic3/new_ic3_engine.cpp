@@ -17,6 +17,8 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include <util/bitvector_expr.h>
 #include <util/expr_util.h>
+#include <util/json.h>
+#include <util/output_file.h>
 
 #include <ebmc/ebmc_error.h>
 #include <ebmc/instrument_past.h>
@@ -38,6 +40,8 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "ic3_solver.h"
 
 #include <algorithm>
+#include <cctype>
+#include <filesystem>
 #include <new>
 #include <sstream>
 
@@ -240,7 +244,8 @@ static ic3_resultt check_property(
   const ebmc_propertiest::propertyt &property,
   const namespacet &ns,
   message_handlert &message_handler,
-  std::optional<trans_tracet> *chain = nullptr)
+  std::optional<trans_tracet> *chain = nullptr,
+  ic3_invariantt *invariant = nullptr)
 {
   // Add the property cone to a local copy of the netlist and obtain
   // the property literal in the AIG variable space.
@@ -256,6 +261,11 @@ static ic3_resultt check_property(
     auto result = solver.solve();
     if(chain && result.outcome == ic3_resultt::outcomet::REFUTED)
       *chain = cube_trace(netlist, solver, result, message_handler);
+    if(invariant && result.outcome == ic3_resultt::outcomet::PROVED)
+    {
+      invariant->clauses = solver.invariant(prop_netlist);
+      invariant->needs_property = solver.needs_property();
+    }
     return result;
   }
   catch(const IctMinisat::OutOfMemoryException &)
@@ -263,6 +273,106 @@ static ic3_resultt check_property(
     throw std::bad_alloc();
   }
 }
+
+/// The certificates of --ic3-cert-dir: one directory for each proved property,
+/// and an index of them
+class ic3_certificatest
+{
+public:
+  /// \p netlist is the one of the engine, before the assumptions are added.
+  ic3_certificatest(
+    const cmdlinet &cmdline,
+    transition_systemt &transition_system,
+    ebmc_propertiest &properties,
+    const netlistt &netlist,
+    message_handlert &message_handler)
+    : directory(cmdline.get_value("ic3-cert-dir")),
+      netlist(netlist),
+      properties(properties),
+      message(message_handler)
+  {
+    // before the proofs, to report errors early and to replace an old index
+    std::error_code error;
+    std::filesystem::create_directories(directory, error);
+    write_index();
+
+    if(cmdline.isset("coi") || cmdline.isset("coi-seed"))
+      full =
+        make_netlist(transition_system, properties, cmdline, message_handler);
+
+    if(!transition_system.ic3_state_hint.is_true())
+    {
+      aig_prop_constraintt aig_prop(this->netlist, message_handler);
+      hint = instantiate_convert(
+        aig_prop,
+        this->netlist.var_map,
+        transition_system.ic3_state_hint,
+        namespacet{transition_system.symbol_table},
+        message_handler);
+    }
+  }
+
+  void
+  add(const ebmc_propertiest::propertyt &property, ic3_invariantt invariant)
+  {
+    // The proof is about the dual of a cover property.
+    if(property.is_exists_path())
+    {
+      message.status() << "no certificate for the cover property "
+                       << property.name << messaget::eom;
+      return;
+    }
+
+    // the assumptions of the proof and this property only
+    ebmc_propertiest selected = properties;
+    std::size_t position = 0, number = 0;
+    for(auto &p : selected.properties)
+    {
+      position++;
+      if(p.identifier == property.identifier)
+        number = position;
+      else if(!p.is_assumed())
+        p.disable();
+    }
+
+    std::string name = std::to_string(number) + '_' + id2string(property.name);
+    name.resize(std::min<std::size_t>(name.size(), 100));
+    for(auto &ch : name)
+      if(!isalnum(static_cast<unsigned char>(ch)) && ch != '.' && ch != '-')
+        ch = '_';
+
+    invariant.hint = hint;
+    output_ic3_certificate(
+      netlist,
+      full.has_value() ? &*full : nullptr,
+      selected,
+      invariant,
+      directory + '/' + name);
+    message.status() << "Wrote the certificate for " << property.name << " to "
+                     << directory << '/' << name << messaget::eom;
+
+    json_objectt entry;
+    entry["property"] = json_stringt(property.identifier);
+    entry["directory"] = json_stringt(name);
+    index.push_back(std::move(entry));
+    write_index();
+  }
+
+private:
+  void write_index() const
+  {
+    output_filet file{directory + "/index.json"};
+    file.stream() << index << '\n';
+  }
+
+  const std::string directory;
+  netlistt netlist;
+  std::optional<netlistt> full;
+  std::optional<literalt> hint;
+  const ebmc_propertiest &properties;
+  messaget message;
+  json_arrayt index;
+};
 
 static void apply_result(
   ebmc_propertiest::propertyt &property,
@@ -375,6 +485,11 @@ static property_checker_resultt new_ic3_engine_on(
                      << messaget::eom;
   }
 
+  std::optional<ic3_certificatest> certificates;
+  if(cmdline.isset("ic3-cert-dir"))
+    certificates.emplace(
+      cmdline, transition_system, properties, netlist, message_handler);
+
   // Convert invariant assumptions to netlist constraints.
   for(auto &property : properties.properties)
   {
@@ -422,10 +537,16 @@ static property_checker_resultt new_ic3_engine_on(
     std::optional<trans_tracet> chain;
     const bool want_chain = finite_prefix_eligible(transition_system, property);
     std::optional<ic3_resultt> result;
+    ic3_invariantt invariant;
     try
     {
       result = check_property(
-        netlist, property, ns, message_handler, want_chain ? &chain : nullptr);
+        netlist,
+        property,
+        ns,
+        message_handler,
+        want_chain ? &chain : nullptr,
+        certificates ? &invariant : nullptr);
     }
     catch(const std::bad_alloc &)
     {
@@ -435,6 +556,8 @@ static property_checker_resultt new_ic3_engine_on(
       property.inconclusive();
       continue;
     }
+    if(certificates && result->outcome == ic3_resultt::outcomet::PROVED)
+      certificates->add(property, std::move(invariant));
     apply_result(property, result->outcome);
     if(chain && property.is_refuted())
     {
