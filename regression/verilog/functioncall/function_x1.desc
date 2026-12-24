@@ -1,0 +1,28 @@
+CORE
+function_x1.sv
+--bound 2
+^\[main\.r_fun\] .*: REFUTED$
+^\[main\.r_not\] .*: REFUTED$
+^\[main\.r_z\] .*: REFUTED$
+^\[main\.r_merge\] .*: REFUTED$
+^\[main\.r_arg\] .*: REFUTED$
+^\[main\.r_op\] .*: REFUTED$
+^\[main\.r_struct\] .*: REFUTED$
+^\[main\.r_index\] .*: REFUTED$
+^\[main\.r_tern\] .*: REFUTED$
+^\[main\.r_past\] .*: REFUTED$
+^\[main\.0\.r_imm\] .*: REFUTED$
+^\[main\.r_comb\] .*: REFUTED$
+^\[main\.r_case\] .*: REFUTED$
+^\[main\.r_ff\] .*: REFUTED$
+^\[main\.p_known\] .*: PROVED up to bound 2$
+^\[main\.p_branch\] .*: PROVED up to bound 2$
+^\[main\.p_bit\] .*: PROVED up to bound 2$
+^\[main\.p_field\] .*: PROVED up to bound 2$
+^\[main\.p_ones\] .*: PROVED up to bound 2$
+^\[main\.p_if\] .*: PROVED up to bound 2$
+^\[main\.p_bus\] .*: PROVED up to bound 2$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring

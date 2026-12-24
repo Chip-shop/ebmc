@@ -125,6 +125,10 @@ protected:
   /// called from module-level properties.
   bool bind_values = false;
   bool combinational = false;
+  /// The value drives a net: the resolution of the drivers handles its x/z.
+  bool driving_net = false;
+  /// An x/z literal was read since the start of the process or property.
+  bool unknown_seen = false;
 
   /// the auxiliary wires, per value, to share a wire between the
   /// identical values that are merged in the maps of a state
@@ -659,6 +663,11 @@ protected:
   /// and expand function calls
   exprt substitute(exprt, statet &);
 
+  /// Gives the x/z bits of a value that an operator reads from a function or
+  /// a variable fresh unconstrained values. The type of these is two-valued,
+  /// so that the operator would take the bits as 0.
+  exprt sample_read_unknowns(exprt);
+
   /// inline a function call in an rvalue
   exprt expand_function_call(const function_call_exprt &, statet &);
 
@@ -736,7 +745,7 @@ protected:
   /// The width of the entire identifier as a slice. Types without
   /// a fixed number of bits, e.g. chandles, are treated as a single
   /// slice; they are always assigned as a whole.
-  verilog_rtl_slicet whole_slice(const symbol_exprt &symbol)
+  verilog_rtl_slicet whole_slice(const exprt &symbol)
   {
     auto bits_opt = verilog_bits_opt(symbol.type());
     if(bits_opt.has_value())
@@ -2541,6 +2550,110 @@ Function: verilog_rtl_buildert::substitute
 
 \*******************************************************************/
 
+/// The range of the operands whose value the operator computes with, rather
+/// than passing them on, or counting their known bits (1800-2017 20.9).
+static std::pair<std::size_t, std::size_t> operands_read(const exprt &expr)
+{
+  const auto size = expr.operands().size();
+  if(
+    is_verilog_drive_operator(expr.id()) ||
+    expr.id() == ID_verilog_wildcard_equality ||
+    expr.id() == ID_verilog_wildcard_inequality ||
+    expr.id() == ID_verilog_implies || expr.id() == ID_verilog_iff ||
+    expr.id() == ID_verilog_inside)
+    return {0, size};
+  if(expr.id() == ID_if)
+    return {0, 1};
+  if(
+    expr.id() == ID_verilog_bit_select ||
+    expr.id() == ID_verilog_indexed_part_select_plus ||
+    expr.id() == ID_verilog_indexed_part_select_minus)
+    return {1, size};
+  return {0, 0};
+}
+
+/// Does a two-valued value carry x/z bits from a literal or four-state
+/// subexpression through structural containers? Stops at operators such as
+/// === whose result is already two-valued.
+static bool read_reaches_unknowns(const exprt &value)
+{
+  std::unordered_set<const void *> visited;
+  std::vector<const exprt *> stack{&value};
+  while(!stack.empty())
+  {
+    const exprt &e = *stack.back();
+    stack.pop_back();
+    if(!visited.insert(&e.read()).second)
+      continue;
+    if(is_four_valued(e) || is_tristate_switch(e.id()))
+    {
+      if(has_unknown_literal(e) || is_tristate_switch(e.id()))
+        return true;
+    }
+    else if(e.id() == ID_struct && e.type().get_bool(ID_packed))
+    {
+      const auto &components = to_struct_type(e.type()).components();
+      for(std::size_t i = 0; i < components.size(); ++i)
+      {
+        const auto &member_type = components[i].type();
+        if(member_type.id() == ID_struct || is_four_state_vector(member_type))
+          stack.push_back(&e.operands()[i]);
+      }
+    }
+    else if(e.id() == ID_if)
+    {
+      const auto &mux = to_if_expr(e);
+      stack.push_back(&mux.true_case());
+      stack.push_back(&mux.false_case());
+    }
+    else if(e.id() == ID_replication)
+      stack.push_back(&to_replication_expr(e).op());
+    else if(e.id() == ID_concatenation || e.id() == ID_array)
+    {
+      for(const auto &op : e.operands())
+        stack.push_back(&op);
+    }
+    else if(
+      e.id() == ID_typecast || e.id() == ID_member || e.id() == ID_index ||
+      e.id() == ID_extractbit || e.id() == ID_extractbits ||
+      e.id() == ID_verilog_bit_select ||
+      e.id() == ID_verilog_non_indexed_part_select ||
+      e.id() == ID_verilog_indexed_part_select_plus ||
+      e.id() == ID_verilog_indexed_part_select_minus)
+      stack.push_back(&e.operands().front());
+  }
+  return false;
+}
+
+exprt verilog_rtl_buildert::sample_read_unknowns(exprt value)
+{
+  if(
+    !unknown_seen || driving_net || semantics.four_state ||
+    ::is_four_valued(value) || !verilog_bits_opt(value.type()).has_value())
+    return value;
+  if(value.id() == ID_typecast)
+  {
+    // The inner type tells the four-state from the two-state bits.
+    auto &op = to_typecast_expr(value).op();
+    if(!::is_four_valued(op))
+    {
+      op = sample_read_unknowns(op);
+      return value;
+    }
+  }
+  if(!read_reaches_unknowns(value))
+    return value;
+  auto fresh = [this](const typet &type)
+  {
+    return nondet_symbol_exprt{
+      id2string(module) + "::read_x" + std::to_string(read_unknowns++), type};
+  };
+  return has_four_state_bits(value.type())
+           ? sample_committed_unknowns(
+               module, value.type(), whole_slice(value), value)
+           : verilog_sample_drive(value, fresh, ns);
+}
+
 exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
 {
   if(expr.id() == ID_symbol)
@@ -2799,8 +2912,28 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
       .with_source_location(expr);
   }
 
+  if(is_verilog_unknown_literal(expr))
+    unknown_seen = true;
+
   for(auto &op : expr.operands())
     op = substitute(op, state);
+
+  if(unknown_seen)
+  {
+    const auto [first, last] = operands_read(expr);
+    for(auto i = first; i < last; ++i)
+      expr.operands()[i] = sample_read_unknowns(expr.operands()[i]);
+    if(expr.id() == ID_function_call)
+    {
+      auto &call = to_function_call_expr(expr);
+      const auto name = to_verilog_identifier_expr(call.function()).base_name();
+      // the others count known bits, or depend on the type only
+      if(
+        name == "$past" || name == "$stable" || name == "$changed" ||
+        name == "$rose" || name == "$fell")
+        call.arguments()[0] = sample_read_unknowns(call.arguments()[0]);
+    }
+  }
 
   // Bind large operators before they become operands themselves. Selects,
   // casts and concatenations stay visible to the projection of fields.
@@ -3469,6 +3602,7 @@ void verilog_rtl_buildert::build_process(
   statet &state)
 {
   std::vector<statet::scheduledt> scheduled;
+  unknown_seen = false;
   state.scheduled = &scheduled;
   build_statement(body, state, framest{});
   state.scheduled = nullptr;
@@ -4506,7 +4640,8 @@ void verilog_rtl_buildert::build_case(
       << "case statement expected to have at least one operand";
   }
 
-  auto case_operand = substitute(statement.case_operand(), state);
+  auto case_operand =
+    sample_read_unknowns(substitute(statement.case_operand(), state));
 
   // We convert the case statement into an if-then-else chain,
   // and any 'default' becomes the final 'else'.
@@ -6834,7 +6969,9 @@ exprt verilog_rtl_buildert::net_value(const exprt &target, exprt value)
       [&](const exprt &e)
       { return e.id() == ID_symbol && targets.count(e.get(ID_identifier)); });
   statet state;
+  driving_net = true;
   auto result = substitute(std::move(value), state);
+  driving_net = false;
   bind_values = false;
   return result;
 }
@@ -8809,6 +8946,7 @@ void verilog_rtl_buildert::build_property(
   // Function bodies in properties use the same procedural substitutions
   // as always constructs, including when expanded from a named property.
   statet state;
+  unknown_seen = false;
   bind_values = true;
   auto condition = substitute(module_item.condition(), state);
   bind_values = false;
