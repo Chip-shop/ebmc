@@ -224,7 +224,9 @@ make_aiger(const netlistt &netlist, const ebmc_propertiest &properties)
     PRECONDITION(it != netlist.var_map.reverse_map.end());
     literalt next = netlist.var_map.get_next(it->second);
     unsigned next_lit = to_aiger_lit(next);
-    aiger_add_latch(aig, lit, next_lit, nullptr);
+    const auto name = aiger_symbol_name(
+      id2string(it->second.id) + '[' + std::to_string(it->second.bit_nr) + ']');
+    aiger_add_latch(aig, lit, next_lit, name.c_str());
     const auto reset = initial.resets.find(var_no);
     // An AIGER reset equal to the latch literal leaves its value free.
     aiger_add_reset(
