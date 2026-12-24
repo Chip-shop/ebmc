@@ -874,10 +874,12 @@ void verilog_typecheck_exprt::downwards_type_propagation(
   }
   else if(expr.id() == ID_verilog_based_unsized_literal)
   {
-    // 'hxx, 'b1x0, etc. -- extend x/z MSB to context width
+    // 'hxx, 'b1x0, etc. -- extend x/z MSB to context width.
+    // A leading 1 may be a sign bit, which is extended below.
     if(
-      type.id() == ID_signedbv || type.id() == ID_unsignedbv ||
-      type.id() == ID_verilog_signedbv || type.id() == ID_verilog_unsignedbv)
+      to_verilog_based_unsized_literal_expr(expr).value()[0] != '1' &&
+      (type.id() == ID_signedbv || type.id() == ID_unsignedbv ||
+       type.id() == ID_verilog_signedbv || type.id() == ID_verilog_unsignedbv))
     {
       auto new_width = numeric_cast_v<std::size_t>(get_width(type));
       expr = typecast_exprt::conditional_cast(

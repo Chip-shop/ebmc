@@ -628,7 +628,11 @@ constant_exprt verilog_based_unsized_literal_exprt::lower() const
     else
     {
       if(is_signed)
-        ext = bit_value[0];
+      {
+        // The s designator does not affect the bit pattern, which is padded
+        // to 32 bits with zeros or x/z (1800-2017 5.7.1). Bit 31 is the sign.
+        ext = bit_value[0] == '1' && bit_value.size() < 32 ? '0' : bit_value[0];
+      }
       else if(
         width > self_determined && (bit_value[0] == 'x' || bit_value[0] == 'z'))
       {

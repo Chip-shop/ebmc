@@ -19,12 +19,20 @@ SCENARIO("verilog_based_unsized_literal_exprt::lower()")
     REQUIRE(c.get_value() == std::string(31, '0') + 'x');
   }
 
-  GIVEN("'sb1 — sign-extend to 32 bits")
+  GIVEN("'sb1 — zero-extend to 32 bits")
   {
     verilog_based_unsized_literal_exprt lit{"1", verilog_signedbv_typet{32}};
     auto c = lit.lower();
     REQUIRE(c.type() == verilog_signedbv_typet{32});
-    REQUIRE(c.get_value() == std::string(32, '1'));
+    REQUIRE(c.get_value() == std::string(31, '0') + '1');
+  }
+
+  GIVEN("'sh80000000 at 40 bits — sign-extend from bit 31")
+  {
+    verilog_based_unsized_literal_exprt lit{
+      '1' + std::string(31, '0'), verilog_signedbv_typet{40}};
+    auto c = lit.lower();
+    REQUIRE(c.get_value() == std::string(9, '1') + std::string(31, '0'));
   }
 
   GIVEN("'hx0 at 64 bits — x-extend (context-determined)")
