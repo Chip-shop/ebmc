@@ -2109,10 +2109,12 @@ data_type:
         | non_integer_type
         | struct_union packed_opt signing_opt
           '{' struct_union_member_brace '}' packed_dimension_brace
-                { $$=$1;
-                  if(stack_expr($2).id() == ID_packed)
+                { if(stack_expr($2).id() == ID_packed)
                     stack_type($1).set(ID_packed, true);
-                  addswap($$, ID_declaration_list, $5); }
+                  addswap($1, ID_declaration_list, $5);
+                  // That becomes a subtype of the packed dimension.
+                  add_as_subtype(stack_type($7), stack_type($1));
+                  $$ = $7; }
         | TOK_ENUM enum_base_type_opt '{' enum_name_declaration_list '}'
                 { // Like in C, these do _not_ create a scope.
                   // The enum names go into the current scope.
