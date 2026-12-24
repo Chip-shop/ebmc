@@ -1,0 +1,10 @@
+CORE broken-smt-backend
+case_set1.smv
+--bound 3
+^\[spec1\] .*: PROVED up to bound 3$
+^\[spec2\] .*: REFUTED$
+^\[spec3\] .*: PROVED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
