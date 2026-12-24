@@ -313,6 +313,7 @@ exprt verilog_typecheck_exprt::convert_binary_sva(binary_exprt expr)
   {
     auto &case_expr = to_sva_case_expr(expr);
     convert_expr(case_expr.case_op());
+    typet max_t = case_expr.case_op().type();
 
     bool has_default = false;
     for(auto &case_item : case_expr.case_items())
@@ -324,17 +325,22 @@ exprt verilog_typecheck_exprt::convert_binary_sva(binary_exprt expr)
             << "duplicate default item in property case";
         has_default = true;
       }
-      // same rules as case statement
       for(auto &pattern : case_item.patterns())
       {
         convert_expr(pattern);
-        typet t = max_type(pattern.type(), case_expr.case_op().type());
-        downwards_type_propagation(pattern, t);
+        max_t = max_type(max_t, pattern.type());
       }
 
       convert_sva(case_item.result());
       require_sva_property(case_item.result());
     }
+
+    // Same rules as for the case statement: all expressions have the
+    // maximum width (1800-2017 12.5, 16.12.16).
+    downwards_type_propagation(case_expr.case_op(), max_t);
+    for(auto &case_item : case_expr.case_items())
+      for(auto &pattern : case_item.patterns())
+        downwards_type_propagation(pattern, max_t);
 
     expr.type() = verilog_sva_property_typet{};
     return std::move(expr);
