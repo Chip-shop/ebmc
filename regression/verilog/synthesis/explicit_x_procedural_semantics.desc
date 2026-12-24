@@ -8,6 +8,7 @@ explicit_x_procedural_semantics.sv
 ^\[main\.p_known_bits\] .*: PROVED up to bound 4$
 ^\[main\.r_x_bits\] .*: REFUTED$
 ^\[main\.p_nba_old\] .*: PROVED up to bound 4$
+^\[main\.r_struct_fill\] .*: REFUTED$
 ^\[main\.r_vector_fill\] .*: REFUTED$
 ^\[main\.p_two_state_field\] .*: PROVED up to bound 4$
 ^\[main\.r_four_state_a\] .*: REFUTED$
@@ -23,4 +24,4 @@ write, read consistently and held until the next write; known neighbour
 bits, the old value read by a non-blocking assignment, two-state struct
 fields and two-state variables are unchanged.
 The k_* properties record behaviour outside this change (x produced by an
-operator, x/z read back inside the same process, 'x into a packed struct).
+operator, x/z read back inside the same process).

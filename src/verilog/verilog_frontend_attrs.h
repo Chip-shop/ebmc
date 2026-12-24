@@ -89,6 +89,20 @@ inline const irep_idt &scalar_bitwise(const exprt &expr)
   return expr.get("#verilog_scalar_bitwise");
 }
 
+// The conversion of an operand to the type of its context. If that context
+// turns out to be an operand of a larger one, the operand itself is
+// converted again (1800-2017 11.8.2).
+
+inline void set_context_conversion(exprt &expr)
+{
+  expr.set("#verilog_context_conversion", true);
+}
+
+inline bool is_context_conversion(const exprt &expr)
+{
+  return expr.get_bool("#verilog_context_conversion");
+}
+
 // The literal of a constant as written in the source, for display.
 
 inline void set_literal_spelling(exprt &expr, const irep_idt &text)
