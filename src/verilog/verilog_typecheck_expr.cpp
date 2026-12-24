@@ -1767,6 +1767,24 @@ exprt verilog_typecheck_exprt::convert_system_function(function_call_exprt expr)
 
   exprt::operandst &arguments=expr.arguments();
 
+  // The bit-vector functions (1800-2017 20.9) take the bits of a scalar or
+  // an aggregate
+  if(
+    (base_name == "$countones" || base_name == "$countbits" ||
+     base_name == "$onehot" || base_name == "$onehot0") &&
+    !arguments.empty())
+  {
+    auto &argument = arguments.front();
+    auto &type = argument.type();
+    if(
+      type.id() == ID_bool || type.id() == ID_struct || type.id() == ID_union ||
+      type.id() == ID_array)
+    {
+      auto width = numeric_cast_v<std::size_t>(verilog_bits(type));
+      argument = typecast_exprt{argument, unsignedbv_typet{width}};
+    }
+  }
+
   if(base_name == "$signed")
   {
     // this is an explicit type cast
