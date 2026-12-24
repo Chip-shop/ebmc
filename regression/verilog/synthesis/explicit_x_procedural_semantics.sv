@@ -28,7 +28,7 @@ module main(input clk, input logic en, input logic [1:0] t);
   always_ff @(posedge clk) m <= 4'bxxxx;
   st_t m2 = '0;
   always_ff @(posedge clk) m2 <= 'x;   // unbased unsized literal into a struct
-  k_struct_fill: assert property (@(posedge clk) m2.c[1] == 0);
+  r_struct_fill: assert property (@(posedge clk) m2.c[1] == 0);
   logic [3:0] w = 0;
   always_ff @(posedge clk) w <= 'x;
   r_vector_fill: assert property (@(posedge clk) w[3] == 0);
