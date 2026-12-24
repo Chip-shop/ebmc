@@ -52,6 +52,14 @@ std::optional<exprt> negate_property_node(const exprt &expr)
     auto &implies_expr = to_implies_expr(expr);
     return and_exprt{implies_expr.lhs(), not_exprt{implies_expr.rhs()}};
   }
+  else if(
+    expr.id() == ID_equal && to_equal_expr(expr).lhs().type().id() == ID_bool &&
+    has_temporal_operator(expr))
+  {
+    // ¬(a<->b) ≡ a <-> ¬b
+    auto &equal_expr = to_equal_expr(expr);
+    return equal_exprt{equal_expr.lhs(), not_exprt{equal_expr.rhs()}};
+  }
   else if(expr.id() == ID_and)
   {
     auto operands = expr.operands();
@@ -100,6 +108,15 @@ std::optional<exprt> negate_property_node(const exprt &expr)
     auto &eventually = to_sva_eventually_expr(expr);
     return sva_s_always_exprt{
       eventually.from(), eventually.to(), not_exprt{eventually.op()}};
+  }
+  else if(
+    expr.id() == ID_sva_ranged_s_eventually &&
+    !to_sva_ranged_s_eventually_expr(expr).is_unbounded())
+  {
+    // not s_eventually[i:j] p --> always[i:j] not p
+    auto &s_eventually = to_sva_ranged_s_eventually_expr(expr);
+    return sva_ranged_always_exprt{
+      s_eventually.from(), s_eventually.to(), not_exprt{s_eventually.op()}};
   }
   else if(expr.id() == ID_sva_until)
   {
@@ -204,7 +221,10 @@ exprt property_nnf(exprt expr)
     if(!node_opt.has_value())
       return expr; // give up
 
+    // The constructors of the SVA operators yield the SVA property type.
+    // Properties in NNF are Boolean, and may be negated once more.
     expr = node_opt.value();
+    expr.type() = bool_typet{};
   }
   else if(expr.id() == ID_implies)
   {
