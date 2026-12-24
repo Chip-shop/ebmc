@@ -7,6 +7,7 @@ Author: Daniel Kroening, Amazon, dkr@amazon.com
 \*******************************************************************/
 
 #include <util/arith_tools.h>
+#include <util/bitvector_types.h>
 #include <util/mathematical_types.h>
 #include <util/namespace.h>
 #include <util/std_expr.h>
@@ -41,5 +42,13 @@ SCENARIO("Generating SMV expression strings")
   {
     auto expr = AU_exprt{true_exprt(), false_exprt()};
     REQUIRE(expr2smv(expr, empty_ns) == "A [TRUE U FALSE]");
+  }
+
+  GIVEN("A cast from an unsigned to a wider signed word")
+  {
+    auto expr = typecast_exprt{
+      from_integer(200, unsignedbv_typet{8}), signedbv_typet{32}};
+    // extend(...) replicates the sign bit of a signed word
+    REQUIRE(expr2smv(expr, empty_ns) == "signed(extend(0ud8_200, 24))");
   }
 }

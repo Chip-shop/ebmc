@@ -291,10 +291,11 @@ expr2smvt::resultt expr2smvt::convert_typecast(const typecast_exprt &expr)
     }
     else if(dest_width > src_width)
     {
-      // Signedness _and_ width change. First go to signed, then extend.
-      return convert_rec(smv_extend_exprt{
-        smv_signed_cast_exprt{expr.op(), signedbv_typet{src_width}},
-        dest_width - src_width,
+      // Signedness _and_ width change. First extend, as SMV's extend(...)
+      // replicates the sign bit of a signed word, then go signed.
+      return convert_rec(smv_signed_cast_exprt{
+        smv_extend_exprt{
+          expr.op(), dest_width - src_width, unsignedbv_typet{dest_width}},
         dest_type});
     }
     else
