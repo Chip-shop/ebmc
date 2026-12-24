@@ -19,6 +19,9 @@ class verilog_rtlt;
 bool is_tristate_switch(const irep_idt &);
 bool is_verilog_drive_operator(const irep_idt &);
 bool is_verilog_unknown_literal(const exprt &, bool release_only = false);
+/// Whether an expression contains an explicit x/z. Each shared subterm is
+/// visited once.
+bool has_unknown_literal(const exprt &);
 bool is_verilog_net_connection(const exprt &);
 /// Nets with a statically sized bit representation can be resolved per bit.
 bool is_tristate_net_type(const typet &, bool four_state = false);
@@ -28,14 +31,19 @@ void verilog_resolve_nets(verilog_rtlt &, const namespacet &);
 
 /// Sample a single driver at its net. Each unknown bit is a fresh two-state
 /// input, shared by every read of that net in this time frame.
+/// \p bind may replace a large intermediate value by a wire.
 exprt verilog_sample_drive(
   const exprt &,
-  const std::function<exprt(const typet &)> &fresh);
+  const std::function<exprt(const typet &)> &fresh,
+  const namespacet &,
+  const std::function<exprt(exprt)> &bind = {});
 
-/// Whether verilog_sample_drive would introduce a fresh value somewhere in
-/// \p e, i.e., \p e has an x/z that the sampling replaces or a switch.
-/// Shared subterms are visited once.
-bool verilog_sample_drive_reaches_unknowns(const exprt &e);
+/// The value of a two-valued expression with explicit x/z, in the aval/bval
+/// encoding.
+exprt verilog_four_state_value(
+  const exprt &,
+  const namespacet &,
+  const std::function<exprt(exprt)> &bind);
 
 void verilog_resolve_nets(
   verilog_rtlt &,

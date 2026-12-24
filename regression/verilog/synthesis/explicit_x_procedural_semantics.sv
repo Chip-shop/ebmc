@@ -1,6 +1,5 @@
 // Spec 29 semantics of an explicit x committed by an always construct.
-// p_* must be PROVED, r_* must be REFUTED (x is unconstrained), k_* record
-// the remaining known behaviour.
+// p_* must be PROVED, r_* must be REFUTED (x is unconstrained).
 module main(input clk, input logic en, input logic [1:0] t);
   // one write, several reads: consistent
   logic r = 0; logic q1 = 0, q2 = 0;
@@ -38,14 +37,14 @@ module main(input clk, input logic en, input logic [1:0] t);
   // reads inside the process still see x/z
   logic c, d;
   always_comb begin c = 1'bx; d = (c === 1'bx); end
-  k_inprocess_x: assert property (@(posedge clk) d == 1);
+  p_inprocess_x: assert property (@(posedge clk) d == 1);
   r_comb_value:  assert property (@(posedge clk) c == 0);
   // two-state targets and explicit conversions stay 0
   bit b2 = 0;
   always_ff @(posedge clk) b2 <= 1'bx;
   p_two_state_var: assert property (@(posedge clk) b2 == 0);
-  // x from an operator (not a literal) is outside this change
+  // x from an operator
   logic e = 0;
   always_ff @(posedge clk) e <= t[0] & 1'bx;
-  k_operator_x: assert property (@(posedge clk) e == 0);
+  r_operator_x: assert property (@(posedge clk) e == 0);
 endmodule

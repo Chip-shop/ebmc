@@ -861,8 +861,19 @@ exprt aval_bval(const shift_exprt &expr)
   auto op_aval = aval(expr.op());
   auto op_bval = bval(expr.op());
 
-  auto aval_shifted = shift_exprt{op_aval, expr.id(), distance_aval_casted};
-  auto bval_shifted = shift_exprt{op_bval, expr.id(), distance_aval_casted};
+  // An arithmetic shift of the type 'bv' has no sign when simplified.
+  auto shift = [&](const exprt &plane) -> exprt
+  {
+    if(expr.id() != ID_ashr)
+      return shift_exprt{plane, expr.id(), distance_aval_casted};
+    const signedbv_typet type{to_bv_type(plane.type()).get_width()};
+    return typecast_exprt{
+      ashr_exprt{typecast_exprt{plane, type}, distance_aval_casted},
+      plane.type()};
+  };
+
+  auto aval_shifted = shift(op_aval);
+  auto bval_shifted = shift(op_bval);
 
   auto combined = combine_aval_bval(
     aval_shifted, bval_shifted, lower_to_aval_bval(expr.type()));

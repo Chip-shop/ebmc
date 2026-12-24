@@ -9,6 +9,5 @@ memory_x_bit_writes.sv
 --
 --
 A Yosys-style byte-masked memory write: 32 guarded bit writes at a runtime
-address, with x for the bits outside the enabled byte. The x is inside the
-array update, which the commit does not sample, so the merged value is bound
-to auxiliary wires (unbound, this took more than 5 GiB).
+address, with x for the bits outside the enabled byte. The merged value is
+bound to auxiliary wires (unbound, this took more than 5 GiB).

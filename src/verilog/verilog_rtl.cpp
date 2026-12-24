@@ -23,6 +23,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/union_find.h>
 
 #include <ebmc/ebmc_error.h>
+#include <temporal-logic/temporal_logic.h>
 
 #include "aval_bval_encoding.h"
 #include "expr2verilog.h"
@@ -117,6 +118,8 @@ protected:
   /// more than this many nodes is bound to an auxiliary wire, which is
   /// defined by the value; later expressions refer to the wire.
   static constexpr std::size_t auxiliary_wire_threshold = 1000;
+  /// the same for the operands of an operator on x/z, which occur many times
+  static constexpr std::size_t auxiliary_plane_threshold = 48;
 
   /// Bind large procedural values in always constructs and in functions
   /// called from module-level properties.
@@ -131,6 +134,9 @@ protected:
   /// given identifier if the value is large, and the value otherwise.
   exprt
   bind_value(exprt value, const irep_idt &identifier, bool sample = false);
+
+  /// binds large value or unknown planes of a four-state value
+  std::function<exprt(exprt)> bind_plane(const irep_idt &identifier);
 
   // Each expansion needs its own property, guard and event owner.
   std::map<irep_idt, unsigned> check_instances;
@@ -701,10 +707,12 @@ protected:
   std::map<irep_idt, ram_portt> first_ram_ports;
   bool
   commit_ram_port(const irep_idt &, const exprt &value, const exprt &clock);
-  /// Explicit x/z bits of a value that an always construct commits to
-  /// four-state bits of a variable get fresh unconstrained values.
+  /// The x/z bits of a value that is stored in a slice of a variable, or of
+  /// an element of it, of the given type: fresh unconstrained values for
+  /// four-state bits, and 0 for two-state bits.
   exprt sample_committed_unknowns(
     const irep_idt &identifier,
+    const typet &,
     const verilog_rtl_slicet &,
     const exprt &value);
   std::size_t committed_unknowns = 0;
@@ -895,9 +903,9 @@ static bool has_four_state_bits(const typet &type)
 {
   if(is_four_state_vector(type))
     return true;
-  if(type.id() == ID_struct)
+  if(type.id() == ID_struct || type.id() == ID_union)
   {
-    for(const auto &component : to_struct_type(type).components())
+    for(const auto &component : to_struct_union_type(type).components())
       if(has_four_state_bits(component.type()))
         return true;
   }
@@ -1032,25 +1040,60 @@ void verilog_rtl_buildert::initialize_automatic_locals(
   }
 }
 
-/// Whether \p expr contains an explicit x/z literal. Each shared subterm is
-/// visited once: the values of merged branches share their common parts, and
-/// a walk of the tree would take time exponential in the number of merges.
-static bool has_unknown_literal(const exprt &expr)
+/// The value with 0 instead of x/z, e.g., for a two-state variable, or for a
+/// condition, where x/z does not count as true (1800-2017 6.11.2, 12.4)
+static exprt known_value(const exprt &value, const namespacet &ns)
 {
-  std::unordered_set<const void *> visited;
-  std::vector<const exprt *> stack{&expr};
-  while(!stack.empty())
+  if(!has_unknown_literal(value))
+    return value;
+  return verilog_sample_drive(
+    value,
+    [](const typet &type) { return from_integer(0, type); },
+    ns);
+}
+
+/// Has x/z in a variable or function result that \p e reads? The type of
+/// these is two-valued, and does not tell the lowering about the x/z.
+static bool reads_unknown(const exprt &e)
+{
+  return has_subexpr(
+    e,
+    [](const exprt &op)
+    {
+      return op.id() == ID_typecast && !is_four_valued(op) &&
+             has_unknown_literal(to_typecast_expr(op).op());
+    });
+}
+
+/// A property that reads x/z: these are not true (1800-2017 16.6).
+static exprt known_property(exprt property, const namespacet &ns)
+{
+  if(!reads_unknown(property))
+    return property;
+  if(
+    !has_temporal_operator(property) &&
+    verilog_bits_opt(property.type()).has_value())
+    return known_value(property, ns);
+  for(auto &op : property.operands())
+    op = known_property(std::move(op), ns);
+  return property;
+}
+
+std::function<exprt(exprt)>
+verilog_rtl_buildert::bind_plane(const irep_idt &identifier)
+{
+  if(!bind_values)
+    return {};
+  return [this, identifier](exprt plane) -> exprt
   {
-    const exprt &e = *stack.back();
-    stack.pop_back();
-    if(!visited.insert(&e.read()).second)
-      continue;
-    if(is_verilog_unknown_literal(e))
-      return true;
-    for(const auto &op : e.operands())
-      stack.push_back(&op);
-  }
-  return false;
+    if(!tree_size_exceeds(plane, auxiliary_plane_threshold))
+      return plane;
+    const unsignedbv_typet word{to_bv_type(plane.type()).get_width()};
+    const typecast_exprt value{plane, word};
+    auto bound = bind_value(value, identifier, true);
+    return bound == value ? plane
+                          : typecast_exprt{std::move(bound), plane.type()};
+  };
 }
 
 exprt verilog_rtl_buildert::bind_value(
@@ -1077,14 +1120,16 @@ exprt verilog_rtl_buildert::bind_value(
     return value;
 
   // Keep explicit x/z visible until the value is committed, see
-  // sample_committed_unknowns, as far as the sampling reaches them. An
-  // auxiliary wire hides them from the sampling. Explicit x/z that the
-  // sampling does not reach, e.g. in array elements, stay as they are with or
-  // without the wire, so such a value is bound: otherwise a value merged from
-  // many guarded writes, e.g. bit writes into a memory word, keeps growing.
+  // sample_committed_unknowns: bind the data and the unknown bits separately.
   // A four-state auxiliary wire carries both planes through every read.
-  if(!semantics.four_state && verilog_sample_drive_reaches_unknowns(value))
-    return value;
+  if(!semantics.four_state && has_unknown_literal(value))
+  {
+    if(!verilog_bits_opt(value.type()).has_value())
+      return value;
+    exprt encoded = verilog_four_state_value(value, ns, bind_plane(identifier));
+    encoded.set("#unknown_bits", true);
+    return typecast_exprt{std::move(encoded), value.type()};
+  }
 
   // A module wire has one value per cycle. A local assertion variable
   // can have a different value for each overlapping sequence match.
@@ -1744,6 +1789,21 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
   if(lhs.id() == ID_symbol)
   {
     return loweredt{to_symbol_expr(lhs), std::move(rhs)};
+  }
+  if(
+    !semantics.four_state && has_unknown_literal(rhs) &&
+    (lhs.id() == ID_member || lhs.operands().front().type().id() == ID_array))
+  {
+    // The update of an element or a member does not keep x/z.
+    const exprt *base = &lhs;
+    while(base->id() != ID_symbol)
+      base = &base->operands().front();
+    if(const auto width = verilog_bits_opt(lhs.type()))
+      rhs = sample_committed_unknowns(
+        to_symbol_expr(*base).get_identifier(),
+        lhs.type(),
+        {0, *width - 1},
+        rhs);
   }
   if(
     semantics.four_state && (lhs.id() == ID_verilog_bit_select ||
@@ -2703,9 +2763,22 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
   {
     auto &ops = expr.operands();
     auto cond = substitute(ops[0], state);
+    // Calls on either path can happen when the condition is x. The result
+    // is x where the values of the paths differ, as given by cond.
+    auto choice = cond;
+    if(!semantics.four_state && has_unknown_literal(cond))
+    {
+      auto fresh = [&](const typet &type)
+      {
+        return nondet_symbol_exprt{
+          id2string(module) + "::read_x" + std::to_string(read_unknowns++),
+          type};
+      };
+      choice = verilog_sample_drive(cond, fresh, ns);
+    }
     exprt yes = nil_exprt(), no = nil_exprt();
     build_branches(
-      cond,
+      choice,
       state,
       [&](statet &branch)
       { yes = expr.id() == ID_or ? true_exprt{} : substitute(ops[1], branch); },
@@ -3586,6 +3659,8 @@ void verilog_rtl_buildert::record_assignment(
   bool blocking)
 {
   const auto &identifier = symbol.get_identifier();
+  if(!semantics.four_state && !has_four_state_bits(symbol.type()))
+    value = known_value(value, ns);
   value = bind_value(std::move(value), identifier);
   if(blocking)
   {
@@ -3982,11 +4057,14 @@ void verilog_rtl_buildert::build_if(
 
 template <typename Then, typename Else>
 void verilog_rtl_buildert::build_branches(
-  const exprt &cond,
+  const exprt &condition,
   statet &state,
   Then take_then,
   Else take_else)
 {
+  const auto cond =
+    semantics.four_state ? condition : known_value(condition, ns);
+
   // Constant conditions do not branch; the path condition
   // of break, continue and return statements in the branch
   // that is taken becomes the path condition of the if statement.
@@ -4897,6 +4975,8 @@ void verilog_rtl_buildert::build_check(
   }
   else
     condition = substitute(std::move(condition), state);
+  if(!semantics.four_state)
+    condition = known_property(std::move(condition), ns);
 
   // The procedural guard uses the active region values in either case.
   using reportt = verilog_rtl_propertyt::reportt;
@@ -5431,7 +5511,11 @@ void verilog_rtl_buildert::commit(
         verilog_rtl_definitiont{
           kind,
           sample_unknowns && !semantics.four_state
-            ? sample_committed_unknowns(identifier, slice, slice_entry.second)
+            ? sample_committed_unknowns(
+                identifier,
+                ns.lookup(identifier).type,
+                slice,
+                slice_entry.second)
             : slice_entry.second,
           source_location});
     }
@@ -5482,6 +5566,7 @@ static void four_state_ranges(
 
 exprt verilog_rtl_buildert::sample_committed_unknowns(
   const irep_idt &identifier,
+  const typet &variable_type,
   const verilog_rtl_slicet &slice,
   const exprt &value)
 {
@@ -5494,7 +5579,7 @@ exprt verilog_rtl_buildert::sample_committed_unknowns(
   // holds until the next write. A two-state bit keeps the conversion
   // to 0 (1800-2017 6.12.2). Reads within the process saw the x/z.
   std::vector<std::pair<mp_integer, mp_integer>> ranges;
-  four_state_ranges(ns.lookup(identifier).type, 0, ranges);
+  four_state_ranges(variable_type, 0, ranges);
 
   // the four-state bits of the slice, relative to the slice
   std::vector<bool> unknown_bits(
@@ -5509,7 +5594,7 @@ exprt verilog_rtl_buildert::sample_committed_unknowns(
       any = true;
     }
   if(!any)
-    return value;
+    return known_value(value, ns);
 
   auto fresh = [&](const typet &type)
   {
@@ -5518,7 +5603,7 @@ exprt verilog_rtl_buildert::sample_committed_unknowns(
         std::to_string(committed_unknowns++),
       type};
   };
-  auto sampled = verilog_sample_drive(value, fresh);
+  auto sampled = verilog_sample_drive(value, fresh, ns, bind_plane(identifier));
   if(std::all_of(
        unknown_bits.begin(), unknown_bits.end(), [](bool b) { return b; }))
     return sampled;
@@ -5529,7 +5614,8 @@ exprt verilog_rtl_buildert::sample_committed_unknowns(
   const unsignedbv_typet word{width};
   const auto sampled_word =
     typecast_exprt::conditional_cast(std::move(sampled), word);
-  const auto converted_word = typecast_exprt::conditional_cast(value, word);
+  const auto converted_word =
+    typecast_exprt::conditional_cast(known_value(value, ns), word);
   exprt::operandst parts; // most significant first
   for(std::size_t high = width; high > 0;)
   {
@@ -6724,7 +6810,6 @@ void verilog_rtl_buildert::build_always(const verilog_always_baset &always)
     }
   }
 
-  bind_values = false;
   property_context = old_context;
 
   commit(
@@ -6733,6 +6818,7 @@ void verilog_rtl_buildert::build_always(const verilog_always_baset &always)
     always.source_location(),
     ram_clock,
     true);
+  bind_values = false;
   if(rtl.events)
     rtl.events->current.reset();
 }
@@ -7788,7 +7874,7 @@ void verilog_rtl_buildert::finish_net_drivers()
              return is_tristate_switch(op.id()) ||
                     is_verilog_unknown_literal(op);
            }))
-        d.drive.value = verilog_sample_drive(d.drive.value, fresh);
+        d.drive.value = verilog_sample_drive(d.drive.value, fresh, ns);
       const bool merge_output =
         merge_output_ports && d.kind == net_assignment_kindt::OUTPUT_PORT &&
         (definitions == rtl.identifier_map.end() ||
@@ -8738,6 +8824,8 @@ void verilog_rtl_buildert::build_property(
   bind_values = true;
   auto condition = substitute(module_item.condition(), state);
   bind_values = false;
+  if(!semantics.four_state)
+    condition = known_property(std::move(condition), ns);
 
   // apply the default disable iff, if any
   if(default_disable_iff.has_value() && condition.id() != ID_sva_disable_iff)
@@ -8976,6 +9064,10 @@ verilog_rtlt verilog_rtl_buildert::build(
     for(auto &part : entry.second)
       write_slice(
         rtl.initial_values[entry.first], part.first, std::move(part.second));
+  if(!semantics.four_state)
+    for(auto &[id, slices] : rtl.initial_values)
+      for(auto &[slice, value] : slices)
+        value = sample_committed_unknowns(id, ns.lookup(id).type, slice, value);
 
   // Detect floating slices before finalizing the physical net drivers.
   auto reads =
