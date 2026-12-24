@@ -45,6 +45,12 @@ INCLUDES= -I ../src/ -I . -I $(CPROVER_DIR)/unit -I $(CPROVER_DIR)/src
 CPROVER_DIR = ../lib/cbmc
 
 include $(CPROVER_DIR)/src/config.inc
+
+# 'common' includes the dependency files of SRC, which must be complete by then
+ifneq ($(BUILD_ENV),MSVC)
+SRC += new-ic3/ic3_solver.cpp
+endif
+
 include $(CPROVER_DIR)/src/common
 
 CXXFLAGS += -D'LOCAL_IREP_IDS=<hw_cbmc_irep_ids.h>'
@@ -64,7 +70,6 @@ OBJ += $(filter-out ../src/ebmc/main$(OBJEXT), \
        ../src/verilog/verilog$(LIBEXT)
 
 ifneq ($(BUILD_ENV),MSVC)
-SRC += new-ic3/ic3_solver.cpp
 INCLUDES += -I ../src/ic3/minisat
 OBJ += ../src/new-ic3/new-ic3$(LIBEXT) \
        ../src/ic3/libic3$(LIBEXT) \
