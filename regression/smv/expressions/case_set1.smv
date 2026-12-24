@@ -1,0 +1,14 @@
+MODULE main
+
+VAR s : {a, b, c};
+
+ASSIGN
+  init(s) := a;
+  next(s) := case
+    s=a:  { a, b };
+    TRUE: c;
+  esac;
+
+LTLSPEC G (s = a -> X s != c)
+LTLSPEC G s != b
+LTLSPEC G (s != a -> X s = c)

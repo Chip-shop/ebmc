@@ -2231,6 +2231,11 @@ exprt smv_typecheckt::set_to_predicate(
         set_to_predicate(variable, if_expr.false_case(), source_location);
       return if_exprt{if_expr.cond(), std::move(t), std::move(f)};
     }
+    else if(set_expression.id() == ID_smv_cases)
+    {
+      auto lowering = to_smv_cases_expr(set_expression).lower();
+      return set_to_predicate(variable, lowering, source_location);
+    }
     else if(set_expression.id() == ID_cond)
     {
       // we'll use the lowering to if
