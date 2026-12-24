@@ -530,9 +530,16 @@ exprt verilog_inside_exprt::lower() const
         lower = typecast_exprt{lower, bit};
         upper = typecast_exprt{upper, bit};
       }
+      binary_relation_exprt ge{value, ID_ge, lower}, le{value, ID_le, upper};
+      if(
+        value.type().id() == ID_verilog_unsignedbv ||
+        value.type().id() == ID_verilog_signedbv)
+      {
+        ge.type() = le.type() = verilog_unsignedbv_typet{1};
+      }
       disjuncts.push_back(and_exprt{
-        binary_relation_exprt{value, ID_ge, lower},
-        binary_relation_exprt{value, ID_le, upper}});
+        typecast_exprt::conditional_cast(ge, bool_typet{}),
+        typecast_exprt::conditional_cast(le, bool_typet{})});
     }
     else
     {

@@ -5049,18 +5049,28 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
   else if(expr.id() == ID_verilog_inside)
   {
     convert_expr(expr.op0());
+
+    // The left-hand side is compared with these values.
+    std::vector<exprt *> values;
     for(auto &op : expr.op1().operands())
     {
       convert_expr(op);
       if(op.id() == ID_verilog_value_range)
       {
         auto &value_range = to_verilog_value_range_expr(op);
-        tc_binary_expr(expr, value_range.lhs(), op);
-        tc_binary_expr(expr, value_range.rhs(), op);
+        values.push_back(&value_range.lhs());
+        values.push_back(&value_range.rhs());
       }
       else
-        tc_binary_expr(expr, expr.op0(), op);
+        values.push_back(&op);
     }
+
+    // The first pass determines the common type, the second one applies it
+    // to the values that precede the one that widened the left-hand side.
+    for(std::size_t pass = 0; pass < 2; pass++)
+      for(auto value : values)
+        tc_binary_expr(expr, expr.op0(), *value);
+
     expr.type() = bool_typet{};
     return std::move(expr);
   }
