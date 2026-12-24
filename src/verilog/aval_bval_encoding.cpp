@@ -483,19 +483,6 @@ exprt aval_bval(const verilog_wildcard_inequality_exprt &expr)
     bitand_exprt{pattern_aval, mask_expr}};
 }
 
-exprt aval_bval(const not_exprt &expr)
-{
-  auto &type = expr.type();
-  PRECONDITION(is_four_valued(type));
-  PRECONDITION(is_aval_bval(expr.op()));
-
-  auto has_xz = ::has_xz(expr.op());
-  auto not_expr =
-    not_exprt{extractbit_exprt{expr.op(), natural_typet{}.zero_expr()}};
-  auto x = make_x(type);
-  return if_exprt{has_xz, x, aval_bval_conversion(not_expr, x.type())};
-}
-
 // Reduce a (possibly four-valued) operand to its logical truth value.
 //   is_true:  the operand has at least one known 1 bit
 //   is_false: the operand has no 1 bit and no x/z bit
@@ -819,38 +806,6 @@ exprt aval_bval(const power_exprt &expr)
     power_exprt{aval_underlying(expr.base()), aval_underlying(expr.exponent())};
   auto x = make_x(expr.type());
   return if_exprt{has_xz, x, aval_bval_conversion(power_expr, x.type())};
-}
-
-/// <->, not SVA iff
-exprt aval_bval(const verilog_iff_exprt &expr)
-{
-  PRECONDITION(is_four_valued(expr.type()));
-  PRECONDITION(is_aval_bval(expr.lhs()) || is_aval_bval(expr.rhs()));
-
-  auto has_xz = or_exprt{::has_xz(expr.lhs()), ::has_xz(expr.rhs())};
-  auto lhs_boolean =
-    typecast_exprt::conditional_cast(aval_underlying(expr.lhs()), bool_typet{});
-  auto rhs_boolean =
-    typecast_exprt::conditional_cast(aval_underlying(expr.rhs()), bool_typet{});
-  auto equal_expr = equal_exprt{lhs_boolean, rhs_boolean};
-  auto x = make_x(expr.type());
-  return if_exprt{has_xz, x, aval_bval_conversion(equal_expr, x.type())};
-}
-
-/// ->, not SVA implies
-exprt aval_bval(const verilog_implies_exprt &expr)
-{
-  PRECONDITION(is_four_valued(expr.type()));
-  PRECONDITION(is_aval_bval(expr.lhs()) || is_aval_bval(expr.rhs()));
-
-  auto has_xz = or_exprt{::has_xz(expr.lhs()), ::has_xz(expr.rhs())};
-  auto lhs_boolean =
-    typecast_exprt::conditional_cast(aval_underlying(expr.lhs()), bool_typet{});
-  auto rhs_boolean =
-    typecast_exprt::conditional_cast(aval_underlying(expr.rhs()), bool_typet{});
-  auto implies_expr = implies_exprt{lhs_boolean, rhs_boolean};
-  auto x = make_x(expr.type());
-  return if_exprt{has_xz, x, aval_bval_conversion(implies_expr, x.type())};
 }
 
 exprt aval_bval(const typecast_exprt &expr)
