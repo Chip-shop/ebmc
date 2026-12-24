@@ -1769,6 +1769,7 @@ exprt verilog_typecheck_exprt::convert_system_function(function_call_exprt expr)
     }
 
     exprt &argument=arguments.front();
+    decay_to_vector(argument);
 
     if(argument.type().id()==ID_signedbv)
     {
@@ -1804,6 +1805,7 @@ exprt verilog_typecheck_exprt::convert_system_function(function_call_exprt expr)
     }
 
     exprt &argument=arguments.front();
+    decay_to_vector(argument);
 
     if(argument.type().id()==ID_unsignedbv)
     {
@@ -3430,6 +3432,10 @@ void verilog_typecheck_exprt::decay_to_vector(exprt &expr) const
   enum_decay(expr);
   struct_decay(expr);
   union_decay(expr);
+
+  // integer is a 32-bit signed vector (1800-2017 6.11)
+  if(expr.type().id() == ID_verilog_integer)
+    expr = typecast_exprt{expr, verilog_lowering(expr.type())};
 }
 
 /*******************************************************************\
@@ -3838,6 +3844,7 @@ exprt verilog_typecheck_exprt::convert_unary_expr(unary_exprt expr)
     // SystemVerilog has got signed'(expr) and unsigned'(expr).
     // This is an explicit type cast.
     convert_expr(expr.op());
+    decay_to_vector(expr.op());
     const auto &old_type = expr.op().type();
     const auto dest_type = expr.type().id();
     PRECONDITION(dest_type == ID_signed || dest_type == ID_unsigned);
