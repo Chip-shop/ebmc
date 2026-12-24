@@ -186,9 +186,9 @@ typet make_two_valued(typet src)
     array_type.element_type() = make_two_valued(array_type.element_type());
     return src;
   }
-  else if(src.id() == ID_struct)
+  else if(src.id() == ID_struct || src.id() == ID_union)
   {
-    for(auto &component : to_struct_type(src).components())
+    for(auto &component : to_struct_union_type(src).components())
       component.type() = make_two_valued(component.type());
     return src;
   }
@@ -207,9 +207,9 @@ typet make_four_valued(typet src, bool declared_only)
     auto &element = to_array_type(src).element_type();
     element = make_four_valued(element, declared_only);
   }
-  else if(src.id() == ID_struct)
+  else if(src.id() == ID_struct || src.id() == ID_union)
   {
-    for(auto &component : to_struct_type(src).components())
+    for(auto &component : to_struct_union_type(src).components())
       component.type() = make_four_valued(component.type(), declared_only);
   }
   else if(
