@@ -1,0 +1,12 @@
+CORE
+
+ic3_cert4.aag --new-ic3 --ic3-cert-dir ic3_cert4-dir.out | cat - ic3_cert4-dir.out/1_bad0/manifest.json ic3_cert4-dir.out/1_bad0/model.aig
+^\[.*\] .*: PROVED$
+^      "circuit": "strengthened\.aig",$
+^      "now": \[ \],$
+^aig \d+ 1 2 0 \d+ 1$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+The model has a latch for the constraint, which is part of the property.
