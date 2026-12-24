@@ -41,6 +41,9 @@ countones(const constant_exprt &expr, const namespacet &ns)
   }
   else if(operand.type().id() == ID_bool)
     operand = typecast_exprt{operand, unsignedbv_typet{1}};
+  else if(operand.type().id() == ID_bv)
+    operand = typecast_exprt{
+      operand, unsignedbv_typet{to_bv_type(operand.type()).get_width()}};
 
   // lower to popcount and try simplifier
   auto simplified =

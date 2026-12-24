@@ -1,0 +1,27 @@
+CORE
+x_operator1.sv
+--top main --bound 4
+^\[main\.r_equal\] .*: REFUTED$
+^\[main\.r_next_equal\] .*: REFUTED$
+^\[main\.r_zero\] .*: REFUTED$
+^\[main\.r_constant\] .*: REFUTED$
+^\[main\.p_reg_known\] .*: PROVED up to bound 4$
+^\[main\.r_reg_x\] .*: REFUTED$
+^\[main\.p_wire_known\] .*: PROVED up to bound 4$
+^\[main\.r_wire_x\] .*: REFUTED$
+^\[main\.p_and_known\] .*: PROVED up to bound 4$
+^\[main\.p_and_zero\] .*: PROVED up to bound 4$
+^\[main\.r_and_x\] .*: REFUTED$
+^\[main\.r_sum_x\] .*: REFUTED$
+^\[main\.p_shift_zero\] .*: PROVED up to bound 4$
+^\[main\.r_shift_x\] .*: REFUTED$
+^\[main\.p_choice_same\] .*: PROVED up to bound 4$
+^\[main\.r_choice_x\] .*: REFUTED$
+^\[main\.p_one_bit\] .*: PROVED up to bound 4$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+The x bits of an operator result used to become 0, which proved a == b. In a
+concatenation, both planes of the encoded result were placed next to the known
+bits, which crashed for r and refuted w[3:1] == 0.

@@ -1,0 +1,13 @@
+CORE
+x_operator2.sv
+--top main --bdd
+^\[main\.r_equal\] .*: REFUTED$
+^\[main\.p_reg_known\] .*: PROVED$
+^\[main\.r_reg_x\] .*: REFUTED$
+^\[main\.p_wire_known\] .*: PROVED$
+^\[main\.r_wire_x\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+Each x bit of an operator result is a separate choice, see x_operator1.

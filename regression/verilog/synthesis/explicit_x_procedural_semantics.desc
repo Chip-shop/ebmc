@@ -15,6 +15,8 @@ explicit_x_procedural_semantics.sv
 ^\[main\.r_four_state_c\] .*: REFUTED$
 ^\[main\.r_comb_value\] .*: REFUTED$
 ^\[main\.p_two_state_var\] .*: PROVED up to bound 4$
+^\[main\.p_inprocess_x\] .*: PROVED up to bound 4$
+^\[main\.r_operator_x\] .*: REFUTED$
 ^EXIT=10$
 ^SIGNAL=0$
 --
@@ -22,6 +24,5 @@ explicit_x_procedural_semantics.sv
 The value of an explicit x committed by an always construct: one value per
 write, read consistently and held until the next write; known neighbour
 bits, the old value read by a non-blocking assignment, two-state struct
-fields and two-state variables are unchanged.
-The k_* properties record behaviour outside this change (x produced by an
-operator, x/z read back inside the same process).
+fields and two-state variables are unchanged. The x can be the result of an
+operator, and is x when read back inside the same process.

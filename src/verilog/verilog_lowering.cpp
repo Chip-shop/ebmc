@@ -153,7 +153,9 @@ exprt extract(
   PRECONDITION(src.type().id() != ID_union);
 
   auto src_width = to_bitvector_type(src.type()).get_width();
-  auto dest_width = verilog_bits(dest_type);
+  auto dest_width = dest_type.id() == ID_bv
+                      ? mp_integer{to_bv_type(dest_type).get_width()}
+                      : verilog_bits(dest_type);
 
   // first add padding, if src is too small
   exprt padded_src;
@@ -295,6 +297,7 @@ exprt from_bitvector(
     }
     else if(
       src.id() == ID_extractbits && dest_width != 0 &&
+      !is_aval_bval(to_extractbits_expr(src).src()) &&
       src_width_opt.has_value() && offset + dest_width <= *src_width_opt)
     {
       // Only when the bits are within the extract; bits beyond it are

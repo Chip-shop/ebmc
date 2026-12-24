@@ -3,8 +3,7 @@
 // written with blocking assignments. A read into a two-state target, implicit
 // or explicit, converts the x bits to 0; a four-state target samples them.
 // The guarded shifts make the values larger than the auxiliary wire
-// threshold, with the x bits in merged branches (sampled at the commit); the
-// runtime bit writes keep them in an update that the sampling does not reach.
+// threshold, with the x bits in merged branches or in runtime bit writes.
 module main(input clk, input logic [63:0] d, input logic [5:0] k,
             input logic c);
   typedef bit [63:0] u64;

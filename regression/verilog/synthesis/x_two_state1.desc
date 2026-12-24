@@ -1,0 +1,24 @@
+CORE
+x_two_state1.sv
+--top main --bound 2
+^\[main\.p_two_state\] .*: PROVED up to bound 2$
+^\[main\.p_if_and\] .*: PROVED up to bound 2$
+^\[main\.p_if_or\] .*: PROVED up to bound 2$
+^\[main\.p_if_one\] .*: PROVED up to bound 2$
+^\[main\.p_function_known\] .*: PROVED up to bound 2$
+^\[main\.r_function_x\] .*: REFUTED$
+^\[main\.p_initial_known\] .*: PROVED up to bound 2$
+^\[main\.r_initial_x\] .*: REFUTED$
+^\[main\.p_element_known\] .*: PROVED up to bound 2$
+^\[main\.r_element_x\] .*: REFUTED$
+^\[main\.p_member_known\] .*: PROVED up to bound 2$
+^\[main\.r_member_x\] .*: REFUTED$
+^\[main\.p_parameter\] .*: PROVED up to bound 2$
+^\[main\.r_parameter_x\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+The x bits of an operator result in a two-state variable, a condition, a
+function result, an initial value, an array element or a member, and x in a
+structure parameter.

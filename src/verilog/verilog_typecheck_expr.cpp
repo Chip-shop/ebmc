@@ -2036,7 +2036,7 @@ exprt verilog_typecheck_exprt::convert_system_function(function_call_exprt expr)
         << base_name << " takes one argument";
     }
 
-    expr.type() = verilog_integer_typet();
+    expr.type() = verilog_lowering(verilog_integer_typet{});
 
     return std::move(expr);
   }
