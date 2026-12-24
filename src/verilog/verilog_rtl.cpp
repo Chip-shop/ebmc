@@ -1372,7 +1372,7 @@ verilog_rtl_buildert::decompose(const exprt &lhs, const index_functiont &index)
 
       // A nested out-of-range select cannot spill into a sibling.
       if(
-        semantics.four_state && src.id() != ID_symbol &&
+        src.id() != ID_symbol &&
         (*index_opt < offset || *index_opt >= offset + size))
         return {};
       // The bit-level layout must match the read side, i.e., the
@@ -1431,7 +1431,7 @@ verilog_rtl_buildert::decompose(const exprt &lhs, const index_functiont &index)
         internal = (verilog_bits(src.type()) - 1) - internal;
 
       if(
-        semantics.four_state && src.id() != ID_symbol &&
+        src.id() != ID_symbol &&
         (internal < 0 || internal >= verilog_bits(src.type())))
         return {};
       auto bit = sub_opt->slice.lower + internal;
@@ -1475,8 +1475,7 @@ verilog_rtl_buildert::decompose(const exprt &lhs, const index_functiont &index)
     auto offset = mp_integer{src.type().get_int(ID_C_offset)};
     auto lower = sub_opt->slice.lower;
     if(
-      semantics.four_state && src.id() != ID_symbol &&
-      src.type().id() != ID_array &&
+      src.id() != ID_symbol && src.type().id() != ID_array &&
       (from < offset || to >= offset + get_width(src.type())))
       return {};
 
@@ -1557,8 +1556,7 @@ verilog_rtl_buildert::decompose(const exprt &lhs, const index_functiont &index)
     auto offset = mp_integer{src.type().get_int(ID_C_offset)};
     auto lower = sub_opt->slice.lower;
     if(
-      semantics.four_state && src.id() != ID_symbol &&
-      src.type().id() != ID_array &&
+      src.id() != ID_symbol && src.type().id() != ID_array &&
       (lo < offset || hi >= offset + get_width(src.type())))
       return {};
 
