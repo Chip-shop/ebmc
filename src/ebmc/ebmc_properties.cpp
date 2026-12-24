@@ -8,6 +8,8 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include "ebmc_properties.h"
 
+#include <util/simplify_expr.h>
+
 #include <langapi/language.h>
 #include <langapi/language_util.h>
 #include <langapi/mode.h>
@@ -29,6 +31,14 @@ void ebmc_propertiest::propertyt::copy_results_from(
   witness_certificate = src.witness_certificate;
   failure_reason = src.failure_reason;
   proof_via = src.proof_via;
+}
+
+bool ebmc_propertiest::propertyt::is_trivial_assumption(
+  const namespacet &ns) const
+{
+  const auto id = normalized_expr.id();
+  return is_assumed() && (id == ID_sva_always || id == ID_G || id == ID_AG) &&
+         simplify_expr(to_unary_expr(normalized_expr).op(), ns).is_true();
 }
 
 std::string ebmc_propertiest::propertyt::status_as_string() const

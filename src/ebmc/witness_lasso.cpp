@@ -1306,11 +1306,15 @@ void certify_property_witnesses(
     result.status != property_checker_resultt::statust::VERIFICATION_RESULT)
     return;
   using certificate = property_checker_resultt::propertyt::witness_certificatet;
+  const namespacet original_ns{original_system.symbol_table};
   const bool no_assumptions = std::none_of(
     result.properties.begin(),
     result.properties.end(),
-    [](const auto &p)
-    { return !p.is_disabled() && (p.is_assumption() || p.is_assumed()); });
+    [&original_ns](const auto &p)
+    {
+      return !p.is_disabled() && (p.is_assumption() || p.is_assumed()) &&
+             !p.is_trivial_assumption(original_ns);
+    });
   std::optional<bool> total_for_bdd;
   total_valuet total_value;
   auto solver_options = cmdline;
