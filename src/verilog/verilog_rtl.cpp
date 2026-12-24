@@ -4491,10 +4491,15 @@ void verilog_rtl_buildert::build_incdec(
 
   // Per 1800-2017 11.4.2, the increment and decrement operators
   // behave as blocking assignments. A scalar counts as a one-bit vector
-  // (1800-2017 6.9), and wraps around in one bit.
-  const typet arithmetic_type = op.type().id() == ID_bool
-                                  ? typet{unsignedbv_typet{1}}
-                                  : op.type();
+  // (1800-2017 6.9), and wraps around in one bit. A packed aggregate is a
+  // vector as well (1800-2017 7.2.1, 7.4.1).
+  const auto &op_id = op.type().id();
+  const typet arithmetic_type =
+    op_id == ID_bool || op_id == ID_struct || op_id == ID_union ||
+        op_id == ID_array
+      ? typet{unsignedbv_typet{
+          numeric_cast_v<std::size_t>(verilog_bits(op.type()))}}
+      : op.type();
   const auto operand = typecast_exprt::conditional_cast(op, arithmetic_type);
   const auto one = semantics.four_state && is_four_valued(arithmetic_type)
                      ? exprt{typecast_exprt{true_exprt{}, arithmetic_type}}
