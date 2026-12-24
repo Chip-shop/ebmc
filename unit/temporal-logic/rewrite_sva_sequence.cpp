@@ -31,6 +31,24 @@ SCENARIO("Checking whether an SVA sequence admits an empty match")
     REQUIRE(admits_empty(seq) == false);
   }
 
+  GIVEN("p[*] ##n q[*]")
+  {
+    auto p_star = sva_sequence_repetition_star_exprt{p};
+    auto q_star = sva_sequence_repetition_star_exprt{q};
+    auto delay = [](int n) { return from_integer(n, natural_typet{}); };
+    auto admits_empty_range = [&](int from, int to)
+    {
+      return admits_empty(
+        sva_cycle_delay_exprt{p_star, delay(from), delay(to), q_star});
+    };
+
+    REQUIRE(admits_empty(sva_cycle_delay_exprt{p_star, delay(1), q_star}));
+    REQUIRE(!admits_empty(sva_cycle_delay_exprt{p_star, delay(2), q_star}));
+    REQUIRE(admits_empty_range(0, 1));
+    REQUIRE(!admits_empty_range(0, 0));
+    REQUIRE(!admits_empty_range(2, 3));
+  }
+
   GIVEN("p[+]")
   {
     auto seq = sva_sequence_repetition_plus_exprt{p};
