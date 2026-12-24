@@ -12,6 +12,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/prefix.h>
 
 #include "verilog_expr.h"
+#include "verilog_frontend_attrs.h"
 #include "verilog_typecheck_expr.h"
 #include "verilog_types.h"
 
@@ -197,9 +198,36 @@ typet verilog_typecheck_exprt::convert_packed_array_type(
         << "packed array must use packed element type";
     }
 
-    return verilog_array_typet{
-      ID_verilog_packed_array, element_type, width, offset, range.increasing()}
-      .with_source_location(source_location);
+    // 1800-2017 7.4.1: "signed" applies to the packed array as a whole.  The
+    // elements are unsigned unless they are of a named type declared signed.
+    bool is_signed = false;
+    if(subtype.id() == ID_verilog_packed_array)
+    {
+      if(element_type.id() == ID_signedbv)
+      {
+        is_signed = true;
+        element_type.id(ID_unsignedbv);
+      }
+      else if(is_packed_signed(element_type))
+      {
+        is_signed = true;
+        clear_packed_signed(element_type);
+      }
+    }
+
+    auto result =
+      verilog_array_typet{
+        ID_verilog_packed_array,
+        element_type,
+        width,
+        offset,
+        range.increasing()}
+        .with_source_location(source_location);
+
+    if(is_signed)
+      set_packed_signed(result);
+
+    return result;
   }
 }
 
@@ -576,7 +604,12 @@ typet verilog_typecheck_exprt::elaborate_type(const typet &src)
         src.source_location());
 
     if(is_packed)
+    {
       result.set(ID_packed, true);
+
+      if(is_packed_signed(src))
+        set_packed_signed(result);
+    }
 
     return result;
   }

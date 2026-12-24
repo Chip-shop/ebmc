@@ -2111,6 +2111,8 @@ data_type:
           '{' struct_union_member_brace '}' packed_dimension_brace
                 { if(stack_expr($2).id() == ID_packed)
                     stack_type($1).set(ID_packed, true);
+                  if(stack_expr($3).id() == ID_signed)
+                    set_packed_signed(stack_type($1));
                   addswap($1, ID_declaration_list, $5);
                   // That becomes a subtype of the packed dimension.
                   add_as_subtype(stack_type($7), stack_type($1));
