@@ -1,6 +1,6 @@
 CORE
 sequence_repetition_plus_implication1.sv
---bound 4 --reset 0
+--bound 4
 ^\[main\.p0\] .*: PROVED up to bound 4$
 ^\[main\.p1\] .*: REFUTED$
 ^EXIT=10$
