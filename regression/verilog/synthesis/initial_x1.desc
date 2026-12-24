@@ -1,0 +1,17 @@
+CORE
+initial_x1.sv
+--bound 2
+^\[main\.r_r\] .*: REFUTED$
+^\[main\.r_s\] .*: REFUTED$
+^\[main\.r_y\] .*: REFUTED$
+^\[main\.r_partial\] .*: REFUTED$
+^\[main\.p_partial\] .*: PROVED up to bound 2$
+^\[main\.r_mem\] .*: REFUTED$
+^\[main\.r_pair\] .*: REFUTED$
+^\[main\.p_pair\] .*: PROVED up to bound 2$
+^\[main\.r_sub\] .*: REFUTED$
+^\[main\.p_two_state\] .*: PROVED up to bound 2$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
