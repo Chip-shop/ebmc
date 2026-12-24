@@ -74,6 +74,21 @@ inline bool is_short_circuit(const exprt &expr)
   return expr.get_bool("#verilog_short_circuit");
 }
 
+// The bitwise operator (~ & | ^ ~^) that a Boolean operator on scalars was
+// written as. Its operands, unlike those of a logical operator, are
+// context-determined (1800-2017 Table 11-21).
+
+inline void set_scalar_bitwise(exprt &expr, const irep_idt &bitwise_id)
+{
+  expr.set("#verilog_scalar_bitwise", bitwise_id);
+}
+
+/// empty if the expression is not a bitwise operator on scalars
+inline const irep_idt &scalar_bitwise(const exprt &expr)
+{
+  return expr.get("#verilog_scalar_bitwise");
+}
+
 // The literal of a constant as written in the source, for display.
 
 inline void set_literal_spelling(exprt &expr, const irep_idt &text)
