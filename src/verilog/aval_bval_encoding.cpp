@@ -11,6 +11,8 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <util/arith_tools.h>
 #include <util/bitvector_expr.h>
 #include <util/bitvector_types.h>
+#include <util/floatbv_expr.h>
+#include <util/ieee_float.h>
 #include <util/mathematical_types.h>
 #include <util/std_expr.h>
 
@@ -1110,6 +1112,18 @@ exprt four_state_equality(const binary_exprt &expr)
 exprt four_state_conditional(const if_exprt &expr)
 {
   const auto &t = expr.true_case(), &f = expr.false_case();
+  if(t.type().id() == ID_floatbv)
+  {
+    // 1800-2017 11.4.11: the value of the branches if they are equal, and
+    // the default value of the type, i.e., zero, otherwise
+    return if_exprt{
+      logical_has_one(expr.cond()),
+      t,
+      if_exprt{
+        or_exprt{logical_false(expr.cond()), ieee_float_equal_exprt{t, f}},
+        f,
+        ieee_float_valuet::zero(to_floatbv_type(t.type())).to_expr()}};
+  }
   // Table 11-20 retains only identical known lanes. Even Z/Z produces X.
   const auto different =
     bitor_exprt{bitor_exprt{bval(t), bval(f)}, bitxor_exprt{aval(t), aval(f)}};

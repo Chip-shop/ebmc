@@ -2261,6 +2261,8 @@ exprt verilog_lowering_node(exprt expr)
     {
       // The operands are floatbv already; the result must be, too.
       expr.type() = verilog_lowering(node.type());
+      if(is_aval_bval(to_if_expr(expr).cond()))
+        return four_state_conditional(to_if_expr(expr));
       return expr;
     }
     else
