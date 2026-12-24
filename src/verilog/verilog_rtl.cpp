@@ -582,6 +582,13 @@ protected:
     const verilog_rtl_slicet &whole,
     std::vector<verilog_rtl_slicet> &dest,
     std::set<irep_idt> *auxiliary_visited = nullptr);
+  void collect_reads(
+    const exprt &,
+    const irep_idt &,
+    const verilog_rtl_slicet &whole,
+    std::vector<verilog_rtl_slicet> &dest,
+    std::set<irep_idt> *auxiliary_visited,
+    std::unordered_set<const void *> &visited);
 
   /// mark the wire slices that depend on themselves
   void mark_self_dependent_wires();
@@ -632,6 +639,10 @@ protected:
 
   /// constant-fold system function calls such as $bits
   exprt fold_system_functions(exprt) const;
+  /// The memo holds the result for each node visited, with the node to keep
+  /// it alive.
+  using fold_memot = std::unordered_map<const void *, std::pair<exprt, exprt>>;
+  exprt fold_system_functions(exprt, fold_memot &) const;
 
   /// Folds the system functions in the given expression, and then
   /// simplifies it, when the simplifier supports its types.
@@ -769,8 +780,28 @@ Function: verilog_rtl_buildert::fold_system_functions
 
 exprt verilog_rtl_buildert::fold_system_functions(exprt expr) const
 {
-  for(auto &op : expr.operands())
-    op = fold_system_functions(std::move(op));
+  fold_memot memo;
+  return fold_system_functions(std::move(expr), memo);
+}
+
+exprt verilog_rtl_buildert::fold_system_functions(exprt expr, fold_memot &memo)
+  const
+{
+  // A mutable operands() access detaches a shared expression.
+  for(std::size_t i = 0; i < std::as_const(expr).operands().size(); ++i)
+  {
+    const exprt op = std::as_const(expr).operands()[i];
+    auto entry = memo.find(&op.read());
+    if(entry == memo.end())
+      entry =
+        memo
+          .emplace(
+            &op.read(), std::make_pair(op, fold_system_functions(op, memo)))
+          .first;
+    const auto &folded = entry->second.second;
+    if(&folded.read() != &op.read())
+      expr.operands()[i] = folded;
+  }
 
   if(expr.id() == ID_function_call)
   {
@@ -5907,6 +5938,22 @@ void verilog_rtl_buildert::collect_reads(
   std::vector<verilog_rtl_slicet> &dest,
   std::set<irep_idt> *auxiliary_visited)
 {
+  std::unordered_set<const void *> visited;
+  collect_reads(expr, identifier, whole, dest, auxiliary_visited, visited);
+}
+
+void verilog_rtl_buildert::collect_reads(
+  const exprt &expr,
+  const irep_idt &identifier,
+  const verilog_rtl_slicet &whole,
+  std::vector<verilog_rtl_slicet> &dest,
+  std::set<irep_idt> *auxiliary_visited,
+  std::unordered_set<const void *> &visited)
+{
+  // A shared subexpression reads the same slices at each occurrence.
+  if(!visited.insert(&expr.read()).second)
+    return;
+
   // the reads in the definition of an auxiliary wire, once per wire
   auto through_auxiliary = [&](const irep_idt &read_identifier)
   {
@@ -5921,7 +5968,8 @@ void verilog_rtl_buildert::collect_reads(
           identifier,
           whole,
           dest,
-          auxiliary_visited);
+          auxiliary_visited,
+          visited);
     }
   };
 
@@ -5975,7 +6023,7 @@ void verilog_rtl_buildert::collect_reads(
   }
 
   for(auto &op : expr.operands())
-    collect_reads(op, identifier, whole, dest, auxiliary_visited);
+    collect_reads(op, identifier, whole, dest, auxiliary_visited, visited);
 }
 
 // The original process (including its checks) still runs through NBA
