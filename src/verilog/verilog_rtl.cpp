@@ -3108,6 +3108,12 @@ exprt verilog_rtl_buildert::composed_value(
 
   if(semantics.four_state && ::is_four_valued(symbol))
     return concatenation_exprt{std::move(fragments), symbol.type()};
+
+  // The fragments may have aggregate types; the concatenation requires
+  // their bit-level representation.
+  for(auto &fragment : fragments)
+    fragment = to_bitvector(fragment);
+
   return typecast_exprt::conditional_cast(
     concatenation_exprt{std::move(fragments), unsignedbv_typet{width}},
     symbol.type());
