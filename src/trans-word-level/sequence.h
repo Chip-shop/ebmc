@@ -14,6 +14,8 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <verilog/sva_expr.h>
 
+#include "lasso.h"
+
 #include <map>
 #include <optional>
 
@@ -95,10 +97,13 @@ protected:
 using sequence_matchest = std::vector<sequence_matcht>;
 
 /// Returns a list of match points and matching conditions
-/// for the given sequence expression starting at time t
+/// for the given sequence expression starting at time t.
+/// On a lasso, the end times are those of the infinite path, and matches that
+/// end after the second turn of the loop are pending.
 [[nodiscard]] sequence_matchest instantiate_sequence(
   exprt expr,
   const mp_integer &t,
-  const mp_integer &no_timeframes);
+  const mp_integer &no_timeframes,
+  const std::optional<bmc_lassot> &lasso = {});
 
 #endif // CPROVER_TRANS_WORD_LEVEL_SEQUENCE_H

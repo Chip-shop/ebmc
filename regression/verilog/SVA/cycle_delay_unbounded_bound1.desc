@@ -1,0 +1,10 @@
+CORE
+cycle_delay_unbounded_bound1.sv
+--bound 3
+^\[main\.a0\] always \(main\.a \|-> strong\(##\[2:\$\] main\.b\)\): PROVED up to bound 3$
+^\[main\.a1\] always !main\.a: REFUTED$
+^\[main\.c0\] cover main\.a: PROVED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring

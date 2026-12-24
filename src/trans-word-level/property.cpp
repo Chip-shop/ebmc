@@ -152,13 +152,6 @@ Function: property_obligations_rec
 
 \*******************************************************************/
 
-/// Timeframe index of the start and end of the loop of the lasso.
-struct bmc_lassot
-{
-  // State 'start' is required to be equal to state 'end'.
-  mp_integer start, end;
-};
-
 /// The timeframes visited, in path order, starting at (and including)
 /// 'current'. This is used by operators whose semantics depend on the
 /// order in which states are visited, e.g. until and release.
@@ -319,10 +312,13 @@ static bool exact_abort(const sva_abort_exprt &abort)
 static obligationst property_obligations_rec(
   const exprt &property_expr,
   bool allow_pending_matches,
-  const mp_integer &current,
+  const mp_integer &path_time,
   const mp_integer &no_timeframes,
   const std::optional<bmc_lassot> &lasso)
 {
+  // On a lasso, there is a timeframe for any time of the infinite path.
+  const mp_integer current =
+    lasso.has_value() ? lasso->frame(path_time) : path_time;
   PRECONDITION(current >= 0 && current < no_timeframes);
 
   if(lasso.has_value())
@@ -386,7 +382,9 @@ static obligationst property_obligations_rec(
     mp_integer to = numeric_cast_v<mp_integer>(eventually_expr.to());
 
     // We rely on NNF.
-    if(current + from >= no_timeframes || current + to >= no_timeframes)
+    if(
+      !lasso.has_value() &&
+      (current + from >= no_timeframes || current + to >= no_timeframes))
     {
       DATA_INVARIANT(no_timeframes != 0, "must have timeframe");
       return obligationst{no_timeframes - 1, true_exprt()};
@@ -477,7 +475,9 @@ static obligationst property_obligations_rec(
     // If the window extends beyond the bound, the operand may hold in a
     // time frame that is not part of the unwinding.  Such an attempt is
     // inconclusive and must not produce a counterexample.
-    if(current + from >= no_timeframes || current + to >= no_timeframes)
+    if(
+      !lasso.has_value() &&
+      (current + from >= no_timeframes || current + to >= no_timeframes))
     {
       DATA_INVARIANT(no_timeframes != 0, "must have timeframe");
       return obligationst{no_timeframes - 1, true_exprt()};
@@ -525,14 +525,19 @@ static obligationst property_obligations_rec(
 
     if(to_expr.id() == ID_infinity)
     {
-      to = no_timeframes - 1;
+      // on a lasso, the loop is visited once from 'from' or its start
+      to = lasso.has_value()
+             ? std::max(from, lasso->start) + lasso->end - lasso->start - 1
+             : no_timeframes - 1;
     }
     else
     {
       auto to_opt = numeric_cast<mp_integer>(to_expr);
       if(!to_opt.has_value())
         throw ebmc_errort() << "failed to convert SVA always to index";
-      to = std::min(current + *to_opt, no_timeframes - 1);
+      to = current + *to_opt;
+      if(!lasso.has_value())
+        to = std::min(to, no_timeframes - 1);
     }
 
     obligationst obligations;
@@ -564,38 +569,17 @@ static obligationst property_obligations_rec(
         PRECONDITION(false);
     }(property_expr);
 
-    if(lasso.has_value())
-    {
-      mp_integer next;
-      if(current == lasso.value().end)
-      {
-        // we follow the loop
-        next = lasso.value().start;
-      }
-      else
-      {
-        PRECONDITION(current < lasso.value().end);
-        next = current + 1;
-      }
+    const auto next = current + 1;
 
+    if(lasso.has_value() || next < no_timeframes)
+    {
       return property_obligations_rec(
         phi, allow_pending_matches, next, no_timeframes, lasso);
     }
     else
     {
-      const auto next = current + 1;
-
-      if(next < no_timeframes)
-      {
-        return property_obligations_rec(
-          phi, allow_pending_matches, next, no_timeframes, lasso);
-      }
-      else
-      {
-        DATA_INVARIANT(no_timeframes != 0, "must have timeframe");
-        return obligationst{
-          no_timeframes - 1, true_exprt()}; // works on NNF only
-      }
+      DATA_INVARIANT(no_timeframes != 0, "must have timeframe");
+      return obligationst{no_timeframes - 1, true_exprt()}; // works on NNF only
     }
   }
   else if(property_expr.id() == ID_sva_s_until || property_expr.id() == ID_U)
@@ -840,7 +824,7 @@ static obligationst property_obligations_rec(
       auto &sequence = to_sva_sequence_property_expr_base(op).sequence();
 
       const auto matches =
-        instantiate_sequence(sequence, current, no_timeframes);
+        instantiate_sequence(sequence, current, no_timeframes, lasso);
 
       obligationst obligations;
 
@@ -902,7 +886,7 @@ static obligationst property_obligations_rec(
     // The implication must hold for _all_ (strong) matches on the LHS,
     // i.e., each pair of LHS match and RHS obligation yields an obligation.
     const auto lhs_match_points =
-      instantiate_sequence(implication.lhs(), current, no_timeframes);
+      instantiate_sequence(implication.lhs(), current, no_timeframes, lasso);
 
     const bool overlapped = property_expr.id() == ID_sva_overlapped_implication;
 
@@ -927,7 +911,7 @@ static obligationst property_obligations_rec(
                      : lhs_match_point.end_time();
 
       // Do we exceed the bound? Make it 'true'
-      if(t_rhs >= no_timeframes)
+      if(!lasso.has_value() && t_rhs >= no_timeframes)
       {
         // The consequent can't be checked beyond the bound.
         // The implication is vacuously true for this match point.
@@ -974,7 +958,7 @@ static obligationst property_obligations_rec(
           no_timeframes)};
       const auto start = overlapped ? current : current + 1;
       // relies on NNF
-      if(start < no_timeframes)
+      if(lasso.has_value() || start < no_timeframes)
         obligations.add(property_obligations_rec(
           followed_by.consequent(),
           allow_pending_matches,
@@ -985,8 +969,8 @@ static obligationst property_obligations_rec(
     }
 
     // get match points for LHS sequence
-    auto matches =
-      instantiate_sequence(followed_by.antecedent(), current, no_timeframes);
+    auto matches = instantiate_sequence(
+      followed_by.antecedent(), current, no_timeframes, lasso);
 
     exprt::operandst disjuncts;
     mp_integer t = current;
@@ -1021,7 +1005,7 @@ static obligationst property_obligations_rec(
         property_start += 1;
 
       // at the end?
-      if(property_start >= no_timeframes)
+      if(!lasso.has_value() && property_start >= no_timeframes)
       {
         // relies on NNF
         t = std::max(t, no_timeframes - 1);
@@ -1055,7 +1039,8 @@ static obligationst property_obligations_rec(
     auto &sequence =
       to_sva_sequence_property_expr_base(property_expr).sequence();
 
-    const auto matches = instantiate_sequence(sequence, current, no_timeframes);
+    const auto matches =
+      instantiate_sequence(sequence, current, no_timeframes, lasso);
     exprt::operandst disjuncts;
     disjuncts.reserve(matches.size());
     mp_integer max = current;
@@ -1237,6 +1222,34 @@ Function: property_obligations_lasso
 
 \*******************************************************************/
 
+/// Equal states close a loop only if the earlier samples that the property
+/// reads with $past are equal as well.
+static exprt past_matches_loop(
+  const exprt &property_expr,
+  const bmc_lassot &lasso,
+  const mp_integer &no_timeframes)
+{
+  exprt::operandst conjuncts;
+  property_expr.visit_pre(
+    [&](const exprt &expr)
+    {
+      if(expr.id() != ID_verilog_past)
+        return;
+      auto past = to_verilog_past_expr(expr);
+      mp_integer ticks;
+      if(to_integer_non_constant(past.ticks(), ticks))
+        throw ebmc_errort() << "failed to convert $past number of ticks";
+      for(mp_integer t = 1; t <= ticks; ++t)
+      {
+        past.ticks() = from_integer(t, past.ticks().type());
+        conjuncts.push_back(equal_exprt{
+          instantiate(past, lasso.start, no_timeframes),
+          instantiate(past, lasso.end, no_timeframes)});
+      }
+    });
+  return conjunction(conjuncts);
+}
+
 obligationst property_obligations_lasso(
   const exprt &property_expr,
   const mp_integer &no_timeframes)
@@ -1256,19 +1269,21 @@ obligationst property_obligations_lasso(
   for(lasso.end = 1; lasso.end < no_timeframes; ++lasso.end)
     for(lasso.start = 0; lasso.start < lasso.end; ++lasso.start)
     {
-      // There is no need to consider pending matches on lasso-shaped
-      // traces -- the length of the trace is infinite.
+      // The loop may be taken any number of times, and hence, a pending match
+      // may still complete, or continue forever if the sequence is weak.
       auto obligations_lasso =
-        property_obligations_rec(property_expr, false, 0, no_timeframes, lasso);
+        property_obligations_rec(property_expr, true, 0, no_timeframes, lasso);
 
-      auto lasso_symbol = ::lasso_symbol(lasso.start, lasso.end);
+      const exprt is_lasso = conjunction(
+        {lasso_symbol(lasso.start, lasso.end),
+         past_matches_loop(property_expr, lasso, no_timeframes)});
 
       for(auto &[_, expr_vector] : obligations_lasso.map)
       {
         for(auto &expr : expr_vector)
         {
           // add the lasso constraint
-          auto new_expr = implies_exprt{lasso_symbol, expr};
+          auto new_expr = implies_exprt{is_lasso, expr};
 
           // override the timeframe of the obligation to use the
           // end of the lasso -- we want to see the entire lasso
