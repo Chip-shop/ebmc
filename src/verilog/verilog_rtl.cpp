@@ -2189,6 +2189,19 @@ verilog_rtl_buildert::loweredt verilog_rtl_buildert::lower_lhs(
     auto &member_expr = to_member_expr(lhs);
     auto &compound = member_expr.struct_op();
 
+    // The members of a packed union share their bits, but the solver layout
+    // of a struct is not the one of a vector.  Convert the value.
+    if(
+      compound.type().id() == ID_union && compound.type().get_bool(ID_packed) &&
+      get_width(compound.type()) == get_width(rhs.type()))
+    {
+      return lower_lhs(
+        compound,
+        typecast_exprt::conditional_cast(std::move(rhs), compound.type()),
+        state,
+        blocking);
+    }
+
     auto old_value = read_lhs(compound, state, blocking);
 
     with_exprt new_value{
