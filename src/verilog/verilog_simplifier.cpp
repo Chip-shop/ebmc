@@ -21,6 +21,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "verilog_types.h"
 
 #include <algorithm>
+#include <unordered_map>
 
 static constant_exprt
 countones(const constant_exprt &expr, const namespacet &ns)
@@ -82,7 +83,44 @@ bool verilog_is_constant(const exprt &expr)
   return expr.is_constant();
 }
 
-static exprt verilog_simplifier_rec(exprt expr, const namespacet &ns)
+/// Is the expression a constant, or made of slices of constants?
+static bool is_constant_slice(const exprt &expr)
+{
+  if(
+    expr.id() == ID_extractbits || expr.id() == ID_extractbit ||
+    expr.id() == ID_struct || expr.id() == ID_array)
+  {
+    return std::all_of(
+      expr.operands().begin(), expr.operands().end(), is_constant_slice);
+  }
+  return expr.is_constant();
+}
+
+/// The result for each node visited, with the node to keep it alive. Values
+/// share subexpressions: as a tree, they can be exponentially larger.
+using simplifier_memot =
+  std::unordered_map<const void *, std::pair<exprt, exprt>>;
+
+static exprt
+verilog_simplifier_node(exprt, const namespacet &, simplifier_memot &);
+
+static exprt verilog_simplifier_rec(
+  const exprt &expr,
+  const namespacet &ns,
+  simplifier_memot &memo)
+{
+  const auto entry = memo.find(&expr.read());
+  if(entry != memo.end())
+    return entry->second.second;
+  auto result = verilog_simplifier_node(expr, ns, memo);
+  memo.emplace(&expr.read(), std::make_pair(expr, result));
+  return result;
+}
+
+static exprt verilog_simplifier_node(
+  exprt expr,
+  const namespacet &ns,
+  simplifier_memot &memo)
 {
   // Remember the Verilog type.
   auto expr_verilog_type = expr.type().get(ID_C_verilog_type);
@@ -115,14 +153,14 @@ static exprt verilog_simplifier_rec(exprt expr, const namespacet &ns)
   if(expr.id() == ID_if)
   {
     auto &if_expr = to_if_expr(expr);
-    if_expr.cond() = verilog_simplifier_rec(if_expr.cond(), ns);
+    if_expr.cond() = verilog_simplifier_rec(if_expr.cond(), ns, memo);
 
     if(if_expr.cond().is_true())
       return restore_annotations(
-        verilog_simplifier_rec(if_expr.true_case(), ns));
+        verilog_simplifier_rec(if_expr.true_case(), ns, memo));
     else if(if_expr.cond().is_false())
       return restore_annotations(
-        verilog_simplifier_rec(if_expr.false_case(), ns));
+        verilog_simplifier_rec(if_expr.false_case(), ns, memo));
   }
 
   // Operands of a concatenation that have zero width do not contribute
@@ -147,13 +185,29 @@ static exprt verilog_simplifier_rec(exprt expr, const namespacet &ns)
     }
   }
 
+  // Fold only the element that a constant index selects from a constant
+  // table: each element is a slice of the entire table.
+  if(expr.id() == ID_index)
+  {
+    const auto &array = to_index_expr(std::as_const(expr)).array();
+    const auto index = numeric_cast<mp_integer>(verilog_simplifier_rec(
+      to_index_expr(std::as_const(expr)).index(), ns, memo));
+    if(
+      array.id() == ID_array && index && *index >= 0 &&
+      *index < array.operands().size() && is_constant_slice(array))
+    {
+      return restore_annotations(verilog_simplifier_rec(
+        array.operands()[numeric_cast_v<std::size_t>(*index)], ns, memo));
+    }
+  }
+
   // Do any operands first.
   bool operands_are_constant = true;
 
   for(auto &op : expr.operands())
   {
     // recursive call
-    op = verilog_simplifier_rec(op, ns);
+    op = verilog_simplifier_rec(op, ns, memo);
     if(!verilog_is_constant(op))
       operands_are_constant = false;
   }
@@ -280,5 +334,6 @@ static exprt verilog_simplifier_rec(exprt expr, const namespacet &ns)
 
 exprt verilog_simplifier(exprt expr, const namespacet &ns)
 {
-  return verilog_simplifier_rec(expr, ns);
+  simplifier_memot memo;
+  return verilog_simplifier_rec(expr, ns, memo);
 }

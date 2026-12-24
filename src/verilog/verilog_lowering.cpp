@@ -32,6 +32,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <algorithm>
 #include <optional>
+#include <unordered_map>
 
 /// Lowers
 /// * the three Verilog real types to floatbv;
@@ -1041,7 +1042,12 @@ static exprt lower_real_arithmetic(const multi_ary_exprt &expr)
   return result;
 }
 
-exprt verilog_lowering(exprt expr)
+/// The result for each node visited, with the node to keep it alive. Values
+/// share subexpressions: as a tree, they can be exponentially larger.
+using lowering_memot =
+  std::unordered_map<const void *, std::pair<exprt, exprt>>;
+
+static exprt verilog_lowering(exprt expr, lowering_memot &memo)
 {
   // lowered already
   PRECONDITION(expr.id() != ID_floatbv_typecast);
@@ -1073,13 +1079,24 @@ exprt verilog_lowering(exprt expr)
   const auto &node = std::as_const(expr);
   for(std::size_t i = 0; i < node.operands().size(); ++i)
   {
-    const auto &op = node.operands()[i];
-    auto lowered = verilog_lowering(op);
+    const exprt op = node.operands()[i];
+    auto entry = memo.find(&op.read());
+    if(entry == memo.end())
+      entry =
+        memo.emplace(&op.read(), std::make_pair(op, verilog_lowering(op, memo)))
+          .first;
+    const auto &lowered = entry->second.second;
     if(&lowered.read() != &op.read())
-      expr.operands()[i] = std::move(lowered);
+      expr.operands()[i] = lowered;
   }
 
   return verilog_lowering_node(std::move(expr));
+}
+
+exprt verilog_lowering(exprt expr)
+{
+  lowering_memot memo;
+  return verilog_lowering(std::move(expr), memo);
 }
 
 static exprt numeric_index(exprt);
