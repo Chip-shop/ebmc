@@ -22,6 +22,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <ebmc/instrument_past.h>
 #include <ebmc/liveness_to_safety.h>
 #include <ebmc/netlist.h>
+#include <ebmc/output_aiger.h>
 #include <ebmc/report_results.h>
 #include <ebmc/witness_lasso.h>
 #include <ic3/minisat/minisat/mtl/XAlloc.h>
@@ -360,6 +361,18 @@ static property_checker_resultt new_ic3_engine_on(
     }
 
     return property_checker_resultt{properties};
+  }
+
+  if(cmdline.isset("coi-cert-dir"))
+  {
+    const auto directory = cmdline.get_value("coi-cert-dir");
+    output_coi_certificate(
+      make_netlist(transition_system, properties, cmdline, message_handler),
+      netlist,
+      properties,
+      directory);
+    message.status() << "Wrote the cone of influence to " << directory
+                     << messaget::eom;
   }
 
   // Convert invariant assumptions to netlist constraints.

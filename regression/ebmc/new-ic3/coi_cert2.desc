@@ -1,0 +1,6 @@
+CORE
+coi_cert1.sv
+--new-ic3 --coi-cert-dir coi_cert2-dir.out
+^error: --coi-cert-dir requires --new-ic3 with --coi or --coi-seed$
+^EXIT=6$
+^SIGNAL=0$

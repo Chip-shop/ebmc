@@ -420,7 +420,7 @@ int ebmc_parse_optionst::doit()
       cmdline.isset("smv-word-level") || cmdline.isset("smv-netlist") ||
       cmdline.isset("show-trans") || cmdline.isset("verilog-rtl") ||
       cmdline.isset("verilog-netlist") || cmdline.isset("show-netlist") ||
-      cmdline.isset("dot-netlist"))
+      cmdline.isset("dot-netlist") || cmdline.isset("coi-cert-dir"))
       for(const auto &p : properties.properties)
         if(p.is_assumption() && p.is_unsupported())
           throw ebmc_errort{}.with_location(p.location)
@@ -665,6 +665,7 @@ void ebmc_parse_optionst::help()
     " {y--buechi}                    \t translate LTL/SVA properties to Buechi acceptance\n"
     " {y--coi}                       \t reduce the model to the cone of influence of the properties (word-level BMC, k-induction, and new IC3)\n"
     " {y--coi-seed}                  \t keep only the general constraints connected to the properties (k-induction and new IC3); refutations are certified on the full model\n"
+    " {y--coi-cert-dir} {udir}       \t write the full netlist, the reduced one that the engine works on, and the map between them (full.aig, red.aig, coi.map) (new IC3 with {y--coi} or {y--coi-seed})\n"
     "\n"
     "Methods:\n"
     " {y--finite-prefix}             \t use the original engine's finite-prefix witness semantics\n"

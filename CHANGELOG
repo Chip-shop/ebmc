@@ -10,6 +10,8 @@
 * SystemVerilog: interface ports with a modport in non-ANSI port declarations
 * Verilog: a write to an unpacked array with a variable index outside of
   the declared range performs no operation
+* --coi-cert-dir writes the full and the reduced netlist of --new-ic3 with
+  --coi or --coi-seed, and the map between them, for an external checker
 
 # EBMC 6.2
 
