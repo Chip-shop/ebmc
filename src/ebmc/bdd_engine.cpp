@@ -728,6 +728,14 @@ bdd_enginet::BDD bdd_enginet::CTL(const exprt &expr, bdd_model_checkert &mc)
   {
     return mc.AX(CTL(to_AX_expr(expr).op(), mc));
   }
+  else if(
+    expr.id() == ID_AF && to_AF_expr(expr).op().id() == ID_AG &&
+    cmdline.isset("buechi"))
+  {
+    // This is the acceptance condition of a Buechi automaton, which is a
+    // condition on paths: FG p, which AF AG p implies, but not vice versa.
+    return !mc.EGF(!CTL(to_AG_expr(to_AF_expr(expr).op()).op(), mc));
+  }
   else if(expr.id() == ID_AF)
   {
     return mc.AF(CTL(to_AF_expr(expr).op(), mc));

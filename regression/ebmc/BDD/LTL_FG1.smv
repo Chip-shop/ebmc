@@ -1,0 +1,14 @@
+MODULE main
+
+VAR x : boolean; y : boolean; i : boolean;
+
+ASSIGN
+  init(x) := FALSE;
+  init(y) := FALSE;
+  next(x) := x | i;
+  next(y) := x;
+
+-- Each path has at most one state with x & !y, but the paths can delay
+-- that state by any number of steps. F G holds, AF AG does not.
+LTLSPEC F G !(x & !y)
+LTLSPEC F G !x

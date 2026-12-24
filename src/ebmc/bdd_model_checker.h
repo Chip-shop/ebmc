@@ -57,6 +57,9 @@ public:
   mini_bddt AR(mini_bddt f1, mini_bddt f2) { return !EU(!f1, !f2); }
   // clang-format on
 
+  /// The states with a path on which f holds infinitely often
+  mini_bddt EGF(mini_bddt);
+
 protected:
   const bdd_transition_relationt &transition_relation;
 

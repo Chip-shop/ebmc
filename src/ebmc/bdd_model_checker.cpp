@@ -215,6 +215,12 @@ mini_bddt bdd_model_checkert::EG(mini_bddt f)
   return fixedpoint([this](mini_bddt x) { return x & EX(x); }, f);
 }
 
+mini_bddt bdd_model_checkert::EGF(mini_bddt f)
+{
+  return fixedpoint(
+    [this, f](mini_bddt x) { return x & EF(f & EX(x)); }, EF(f));
+}
+
 mini_bddt bdd_model_checkert::EU(mini_bddt f1, mini_bddt f2)
 {
   return fixedpoint(
