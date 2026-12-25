@@ -1,6 +1,6 @@
 // Undriven signals, x and z bits and uninitialised registers are
-// nondeterministic with the Lean front end; the built-in front end
-// gives x bits of constants the value 0.
+// nondeterministic, both with the Lean front end and with the
+// built-in front end.
 module sub(input [3:0] a, output [3:0] b);
   assign b = a;
 endmodule

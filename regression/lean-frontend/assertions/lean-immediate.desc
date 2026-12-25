@@ -1,6 +1,6 @@
 CORE
 immediate.sv
---lean-frontend --bound 10
+--lean-frontend --bound 10 --finite-prefix
 ^\[main\.s\.chk\.q0\] always main\.s\.v != 9: REFUTED$
 ^\[main\.p0\] always main\.x < 2: PROVED up to bound 10$
 ^\[main\.p1\] always main\.x < 2: PROVED up to bound 10$
