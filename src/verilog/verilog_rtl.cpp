@@ -862,12 +862,23 @@ exprt verilog_rtl_buildert::fold_and_simplify(const exprt &expr, bool thorough)
 
   // Elaboration-time constants have been substituted; an expression that
   // still refers to a variable or net is a constant only in degenerate
-  // cases, e.g. x & 0.
+  // cases, e.g. x & 0. This does not hold for the free value of an invalid
+  // read, which is one arm of a conditional.
   auto has_symbol = [](const exprt &expr) -> bool
   {
-    for(auto it = expr.depth_begin(); it != expr.depth_end(); ++it)
-      if(it->id() == ID_symbol || it->id() == ID_nondet_symbol)
+    std::unordered_set<const void *> visited;
+    std::vector<const exprt *> pending{&expr};
+    while(!pending.empty())
+    {
+      const exprt &e = *pending.back();
+      pending.pop_back();
+      if(!visited.insert(&e.read()).second)
+        continue;
+      if(e.id() == ID_symbol)
         return true;
+      for(const auto &op : e.operands())
+        pending.push_back(&op);
+    }
     return false;
   };
 
