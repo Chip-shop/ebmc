@@ -51,7 +51,7 @@ CaDiCaL provides IPASIR through its `src` directory and the same static
 library. Use a clean build directory when changing solver configuration.
 Select the linked backend with `--minisat`, `--cadical`, or `--ipasir`
 for word-level BMC, k-induction, random traces, and AIG BMC. MiniSAT is
-the default. New IC3 uses its bundled MiniSAT for the search. An alternate
+the default. IC3 uses its bundled MiniSAT for the search. An alternate
 SAT backend can still be used when EBMC checks a witness after the search.
 
 ### Other Verilog front ends
@@ -60,3 +60,34 @@ EBMC contains one Verilog front end. A program that links EBMC can add
 others: implement `typed_frontendt` (`src/verilog/typed_frontend.h`), pass
 the object to `register_typed_frontend()`, then call `ebmc_main()`
 (`src/ebmc/ebmc_parse_options.h`). `--frontend` selects one of them.
+
+Building with the Lean front end
+================================
+
+EBMC can optionally be linked with the SystemVerilog front end written in
+Lean (lean/systemverilog), which is then used with `--lean-frontend`
+instead of the built-in Verilog front end. This is experimental, and
+supported on Linux only.
+
+1. Install elan, the Lean toolchain manager; the toolchain that
+   lean/systemverilog/lean-toolchain pins is installed on demand:
+   ```
+   curl -sSfL https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none
+   ```
+   `lake` and `lean` must be on the PATH (`~/.elan/bin`).
+
+2. Build EBMC with `LEAN_FRONTEND=1`:
+   ```
+   make -C src LEAN_FRONTEND=1
+   ```
+   This runs `lake build` in lean/systemverilog, and links the Lean
+   libraries and the Lean runtime statically into src/ebmc/ebmc; the binary
+   does not need the Lean toolchain at run time. Without `LEAN_FRONTEND=1`,
+   `--lean-frontend` reports that ebmc is built without the Lean front end.
+
+3. The tests are run with
+   ```
+   make -C regression/lean-frontend test
+   ```
+
+See lean/systemverilog/bridge/README.md for the design of the interface.

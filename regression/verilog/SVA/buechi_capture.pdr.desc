@@ -1,6 +1,6 @@
 CORE buechi
 buechi_capture.sv
---new-ic3 --buechi
+--ic3 --buechi
 ^\[main\.z\.p\].*: PROVED$
 ^\[main\.wrong\.p\].*: REFUTED$
 ^\[main\.stale\.p\].*: REFUTED$

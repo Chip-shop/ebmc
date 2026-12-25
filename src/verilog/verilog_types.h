@@ -14,6 +14,9 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/mp_arith.h>
 #include <util/std_types.h>
 
+#include <algorithm>
+#include <optional>
+
 /// Used during elaboration only,
 /// to signal that a symbol is yet to be elaborated.
 class to_be_elaborated_typet : public type_with_subtypet
@@ -357,6 +360,24 @@ public:
       return direction() == ID_verilog_ref;
     }
 
+    /// The interface port of a port for a variable or net of the interface
+    /// of an interface port, empty for other ports. These ports are added
+    /// to the declared ports of the design element by the type checker.
+    irep_idt interface_port() const
+    {
+      return get(ID_C_verilog_interface_port);
+    }
+
+    void interface_port(irep_idt _interface_port)
+    {
+      set(ID_C_verilog_interface_port, _interface_port);
+    }
+
+    bool is_interface_member() const
+    {
+      return !interface_port().empty();
+    }
+
     const source_locationt &source_location() const
     {
       return (const source_locationt &)find(ID_C_source_location);
@@ -373,6 +394,19 @@ public:
   const portst &ports() const
   {
     return (const portst &)(find(ID_ports).get_sub());
+  }
+
+  /// The declared ports, i.e., without the ports for the members of the
+  /// interfaces of interface ports, which follow these.
+  portst declared_ports() const
+  {
+    auto &ports = this->ports();
+    return portst{
+      ports.begin(),
+      std::find_if(
+        ports.begin(),
+        ports.end(),
+        [](const portt &port) { return port.is_interface_member(); })};
   }
 
   using port_mapt = std::unordered_map<irep_idt, portt, irep_id_hash>;
@@ -697,6 +731,14 @@ public:
     enum_names() = std::move(_enum_names);
   }
 
+  /// The elaborated enum type, with elaborated base type and the
+  /// identifier of the type symbol that holds the enum names.
+  verilog_enum_typet(typet _base_type, irep_idt _identifier)
+    : type_with_subtypet(ID_verilog_enum, std::move(_base_type))
+  {
+    identifier(_identifier);
+  }
+
   const typet &base_type() const
   {
     return subtype();
@@ -710,6 +752,20 @@ public:
   bool has_base_type() const
   {
     return base_type().is_not_nil();
+  }
+
+  /// The base type of this (elaborated) enum type, annotated with
+  /// C_verilog_type set to verilog_enum and C_identifier set to the
+  /// identifier of the type symbol of the enum. This is the
+  /// representation of enum types after lowering; expr2verilog uses the
+  /// annotations to find the enum names.
+  typet annotated_base_type() const
+  {
+    PRECONDITION(is_elaborated());
+    typet result = base_type();
+    result.set(ID_C_verilog_type, ID_verilog_enum);
+    result.set(ID_C_identifier, identifier());
+    return result;
   }
 
   const enum_namest &enum_names() const
@@ -726,6 +782,24 @@ public:
   irep_idt base_name() const
   {
     return get(ID_base_name);
+  }
+
+  // The identifier of the type symbol of the enum, which holds the
+  // enum names. Set by the type checker; the elaborated type has an
+  // elaborated base type and an identifier, but no enum names.
+  irep_idt identifier() const
+  {
+    return get(ID_identifier);
+  }
+
+  void identifier(irep_idt _identifier)
+  {
+    set(ID_identifier, _identifier);
+  }
+
+  bool is_elaborated() const
+  {
+    return !identifier().empty();
   }
 
   irep_idt scope_prefix() const
@@ -1085,7 +1159,21 @@ bool is_unbounded_array_type(const typet &);
 
 bool is_interface_array_type(const typet &);
 
-/// replaces all four-valued types by their corresponding two-valued type
+/// The type of the constant indices of the element selects that EBMC
+/// generates for an array of type \p array_type, e.g., to split an array
+/// value into its elements: the index type of the Verilog array, which
+/// the writes into it use, or an unsigned type wide enough for every
+/// element when \p array_type is not a Verilog array. Unlike the
+/// mathematical integer type, the back-ends support it.
+typet verilog_array_index_type(const array_typet &array_type);
+
+/// The two-valued modelling of a variable or net of the given type: all
+/// four-valued vector types are replaced by their corresponding two-valued
+/// type, and unsigned vectors with a single bit and no declared range by
+/// bool. Enums are replaced by their base type, see
+/// verilog_enum_typet::annotated_base_type.
+/// This recurses into arrays, structs and unions. Any attributes of
+/// the type, e.g. the Verilog type, are retained.
 typet make_two_valued(typet);
 
 /// Includes four-state declarations represented by ordinary bit vectors.
@@ -1094,5 +1182,22 @@ bool is_four_state_vector(const typet &);
 /// the inverse of make_two_valued: restores the four-valued (x/z-capable)
 /// type for the corresponding two-valued bit-vector type
 typet make_four_valued(typet, bool declared_only = false);
+/// A constant of the given type with the given value. Like from_integer,
+/// but also for the four-valued vector types, whose constants are strings
+/// of 0/1/x/z digits, and for enum types, whose constants are encoded
+/// as those of the base type.
+class constant_exprt;
+constant_exprt verilog_from_integer(const mp_integer &, const typet &);
+
+/// The value of the given constant. Like numeric_cast, but also for the
+/// four-valued vector types and for enum types. Empty if the value
+/// contains x/z, or if the type is not supported.
+std::optional<mp_integer> verilog_numeric_cast(const constant_exprt &);
+
+/// The two-valued vector type with the same width, signedness and
+/// attributes as the given four-valued vector type. Unlike
+/// make_two_valued, a single bit stays a vector. Other types are returned
+/// as given.
+typet two_valued_vector_type(typet);
 
 #endif

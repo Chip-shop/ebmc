@@ -17,7 +17,7 @@ module main(input clk);
   // The consequent fails at 0 already, before the disable at 1.
   early: assert property (disable iff (step == 1) step == 0 |-> step == 5 ##1 1);
 
-  // On a lasso, the frames of an abort window are not in path order.
+  // The abort distributes over the eventuality.
   live: assert property (disable iff (step == 3) step == 1 |-> s_eventually step == 0);
 
   plain: assert property (step <= 15);

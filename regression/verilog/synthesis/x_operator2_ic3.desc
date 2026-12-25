@@ -1,6 +1,6 @@
 CORE
 x_operator2.sv
---top main --new-ic3
+--top main --ic3
 ^\[main\.r_equal\] .*: REFUTED$
 ^\[main\.p_reg_known\] .*: PROVED$
 ^\[main\.r_reg_x\] .*: REFUTED$

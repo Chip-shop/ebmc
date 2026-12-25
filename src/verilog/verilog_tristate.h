@@ -24,7 +24,7 @@ bool is_verilog_unknown_literal(const exprt &, bool release_only = false);
 bool has_unknown_literal(const exprt &);
 bool is_verilog_net_connection(const exprt &);
 /// Nets with a statically sized bit representation can be resolved per bit.
-bool is_tristate_net_type(const typet &, bool four_state = false);
+bool is_tristate_net_type(const typet &);
 
 /// Resolve before event expansion so each region can use the same pure RHS.
 void verilog_resolve_nets(verilog_rtlt &, const namespacet &);

@@ -1,6 +1,6 @@
 CORE buechi
 ring.sv
---buechi --new-ic3 --property ring.unreachable --witness-lasso 20 --trace
+--buechi --ic3 --property ring.unreachable --witness-lasso 20 --trace
 ring\.unreachable: witness loop [0-9]+ -> 20 \(equal endpoints\), bad frame [0-9]+
 ^\[ring\.unreachable\].*: REFUTED$
 ^Transition system state 20$

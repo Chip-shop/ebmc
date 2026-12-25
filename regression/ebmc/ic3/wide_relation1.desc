@@ -1,0 +1,12 @@
+FUTURE
+wide_relation1.sv
+--top main --ic3
+^\[main\.p\] always main\.a <= main\.b: PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+a <= b has no short CNF over the bits of a and b, but it is inductive.
+Requires a faster generalization step in IC3. This does not terminate in
+reasonable time without it.

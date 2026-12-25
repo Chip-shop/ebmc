@@ -1,0 +1,11 @@
+CORE
+enum_value_size1.sv
+--allow-constant-oob-read
+^file .* line 2: the size of the enum value \(4\) differs from the size of the enum base type \(3\)$
+^no properties$
+^EXIT=10$
+^SIGNAL=0$
+--
+^CONVERSION ERROR$
+--
+The error of 1800-2017 6.19 is a warning in relaxed mode.

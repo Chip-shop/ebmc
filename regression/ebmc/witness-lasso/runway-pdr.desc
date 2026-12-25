@@ -1,6 +1,6 @@
 CORE buechi
 runway.sv
---buechi --new-ic3 --property runway.unreachable --witness-lasso 20 --trace
+--buechi --ic3 --property runway.unreachable --witness-lasso 20 --trace
 runway\.unreachable: no witness loop within 20 transitions
 ^\[runway\.unreachable\].*: INCONCLUSIVE$
 ^EXIT=10$

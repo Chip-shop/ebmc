@@ -404,6 +404,25 @@ expr2smvt::resultt expr2smvt::convert_typecast(const typecast_exprt &expr)
     else
       return convert_norep(expr);
   }
+  else if(src_type.id() == ID_bool && dest_type.id() == ID_unsignedbv)
+  {
+    // Boolean to unsigned word: word1(...) yields unsigned word[1],
+    // which is then zero-extended as needed.
+    auto dest_width = to_unsignedbv_type(dest_type).get_width();
+    smv_word1_exprt word1{expr.op(), unsignedbv_typet{1}};
+    if(dest_width == 1)
+      return convert_rec(word1);
+    else
+      return convert_rec(
+        smv_extend_exprt{std::move(word1), dest_width - 1, dest_type});
+  }
+  else if(src_type.id() == ID_bool && dest_type.id() == ID_signedbv)
+  {
+    // Boolean to signed word: zero-extend word1(...), then go signed.
+    auto dest_width = to_signedbv_type(dest_type).get_width();
+    return convert_rec(smv_signed_cast_exprt{
+      typecast_exprt{expr.op(), unsignedbv_typet{dest_width}}, dest_type});
+  }
   else if(
     src_type.id() == ID_smv_enumeration && dest_type.id() == ID_smv_enumeration)
   {
@@ -818,15 +837,18 @@ expr2smvt::resultt expr2smvt::convert_constant(const constant_exprt &src)
 
   if(type.id()==ID_bool)
   {
-    if(src.is_true())
+    if(src == true)
       dest+="TRUE";
     else
       dest+="FALSE";
   }
   else if(
     type.id() == ID_integer || type.id() == ID_natural ||
-    type.id() == ID_range || type.id() == ID_smv_enumeration)
+    type.id() == ID_range || type.id() == ID_smv_enumeration ||
+    type.id() == ID_enumeration)
   {
+    // ID_enumeration is the lowered form of ID_smv_enumeration;
+    // the value is the name of the element in both
     dest = id2string(src.get_value());
   }
   else if(type.id() == ID_signedbv || type.id() == ID_unsignedbv)
@@ -1143,8 +1165,15 @@ expr2smvt::resultt expr2smvt::convert_rec(const exprt &src)
 
   else if(src.id() == ID_concatenation)
   {
-    return convert_binary_associative(
-      to_concatenation_expr(src), "::", precedencet::CONCAT);
+    // The operands of SMV's :: must be words. Use word1(...) to turn
+    // Boolean operands into a word.
+    auto concatenation = to_concatenation_expr(src);
+    for(auto &op : concatenation.operands())
+    {
+      if(op.type().id() == ID_bool)
+        op = smv_word1_exprt{op, unsignedbv_typet{1}};
+    }
+    return convert_binary_associative(concatenation, "::", precedencet::CONCAT);
   }
 
   else if(src.id() == ID_shl)

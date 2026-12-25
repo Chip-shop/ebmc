@@ -1,6 +1,6 @@
 CORE buechi
 regular_sequence_monitor_assume.sv
---new-ic3 --buechi --undriven seq --witness-lasso 12
+--ic3 --buechi --undriven seq --witness-lasso 12
 ^main\.p: witness loop [0-9]+ -> [0-9]+ \(equal endpoints\), bad frame 4$
 ^\[main\.deadline\] .*: ASSUMED$
 ^\[main\.quiet\] .*: ASSUMED$

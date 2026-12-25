@@ -1,6 +1,6 @@
 CORE buechi
 regular_sequence_monitor.sv
---new-ic3 --buechi --undriven seq
+--ic3 --buechi --undriven seq
 ^main\.ordered: finite bad frame 4
 ^main\.empty_tail_o: finite bad frame 1
 ^main\.empty_tail_n: finite bad frame 2

@@ -283,12 +283,12 @@ ltl_sva_to_stringt::rec(const exprt &expr, modet mode)
   {
     return prefix("!", to_not_expr(expr), mode);
   }
-  else if(expr.is_true())
+  else if(expr == true)
   {
     // 1 is preferred, but G1 is parsed as an atom
     return resultt{precedencet::ATOM, "true"};
   }
-  else if(expr.is_false())
+  else if(expr == false)
   {
     // 0 is preferred, but G0 is parsed as an atom
     return resultt{precedencet::ATOM, "false"};
@@ -515,32 +515,15 @@ ltl_sva_to_stringt::rec(const exprt &expr, modet mode)
   }
   else if(expr.id() == ID_sva_sequence_throughout)
   {
-    // 1800-2017 16.9.9: `exp throughout seq' matches an interval iff seq
-    // matches it and exp holds at every tick of it. `&&' is the
-    // length-matching intersection, so it pins both operands to the same
-    // interval; `exp[*]' then contributes one copy of exp per tick and
-    // constrains the length not at all. The LHS is a Boolean condition
-    // rather than a sequence -- see verilog_typecheck_sva.
+    // lowered to intersect
     PRECONDITION(mode == SEQUENCE);
-    auto &throughout = to_sva_sequence_throughout_expr(expr);
-    auto condition = rec(throughout.lhs(), BOOLEAN);
-    auto sequence = rec(throughout.sequence(), SEQUENCE);
-    return resultt{
-      precedencet::INFIX, '(' + condition.s + ")[*] && (" + sequence.s + ')'};
+    return rec(to_sva_sequence_throughout_expr(expr).lower(), mode);
   }
   else if(expr.id() == ID_sva_sequence_within)
   {
-    // 1800-2017 16.9.10 defines this as
-    //   (1[*0:$] ##1 seq1 ##1 1[*0:$]) intersect seq2,
-    // i.e. seq1 matches over some contiguous sub-interval of seq2's match,
-    // with the two ends of the match padded out by anything at all. Spot
-    // writes 1[*0:$] as `[*]' and ##1 as `;'.
+    // lowered to intersect
     PRECONDITION(mode == SEQUENCE);
-    auto &within = to_sva_sequence_within_expr(expr);
-    auto lhs = rec(within.lhs(), SEQUENCE);
-    auto rhs = rec(within.rhs(), SEQUENCE);
-    return resultt{
-      precedencet::INFIX, "(1[*] ; (" + lhs.s + ") ; 1[*]) && (" + rhs.s + ')'};
+    return rec(to_sva_sequence_within_expr(expr).lower(), mode);
   }
   else if(expr.id() == ID_sva_boolean)
   {
@@ -603,36 +586,30 @@ ltl_sva_to_stringt::rec(const exprt &expr, modet mode)
 
         if(from == 0)
         {
-          // 1800-2017 16.9.2: f ##[0:to] g is the disjunction of f ##i g
-          // for i in 0..to, and f ##0 g is the fusion f:g. Split the zero
-          // off the rest: (f : g) | (f ; 1[*0..to-1] ; g).
-          //
-          // An lhs that admits an empty match is a different question --
-          // 16.9.2.1 says (empty ##0 g) does not match at all, which the
-          // fusion would not respect. Leave that unsupported rather than
-          // silently wrong.
-          if(delay.lhs().is_not_nil() && admits_empty(delay.lhs()))
-            throw ltl_sva_to_string_unsupportedt{expr};
+          // f ##[0:to] g matches with zero delay, which is fusion, and
+          // with positive delay. Spot parses "f : 1[*0..to-1] ; g" as
+          // "{f : 1[*0..to-1]} ; g", which loses the zero-delay case.
+          // We thus decompose, as for ##[*]:
+          //   f ##[0:to] g ---> (f ##0 g) | (f ##[1:to] g)
+          auto zero_delay = sva_cycle_delay_exprt{
+            delay.lhs(), from_integer(0, integer_typet{}), delay.rhs()};
 
-          auto fusion = infix(" : ", new_expr, mode);
+          if(!delay.is_unbounded() && delay.to() == 0)
+            return rec(zero_delay, mode); // f ##[0:0] g
 
-          if(delay.is_unbounded()) // f ##[0:$] g
-          {
-            auto rest = infix(" ; 1[*] ; ", new_expr, mode);
-            return resultt{
-              precedencet::INFIX, '(' + fusion.s + ") | (" + rest.s + ')'};
-          }
-
-          auto to = numeric_cast_v<mp_integer>(delay.to());
-          PRECONDITION(to >= 0);
-
-          if(to == 0) // f ##[0:0] g is just the fusion
-            return fusion;
-
-          auto rest = infix(
-            " ; 1[*0.." + integer2string(to - 1) + "] ; ", new_expr, mode);
-          return resultt{
-            precedencet::INFIX, '(' + fusion.s + ") | (" + rest.s + ')'};
+          auto positive_delay = sva_cycle_delay_exprt{
+            delay.lhs(),
+            from_integer(1, integer_typet{}),
+            delay.is_unbounded()
+              ? static_cast<exprt>(infinity_exprt{integer_typet{}})
+              : static_cast<exprt>(delay.to()),
+            delay.rhs()};
+          return rec(
+            sva_or_exprt{
+              std::move(zero_delay),
+              std::move(positive_delay),
+              verilog_sva_sequence_typet{}},
+            mode);
         }
         else if(delay.is_unbounded()) // f ##[n:$] g
         {
@@ -699,17 +676,17 @@ ltl_sva_to_stringt::rec(const exprt &expr, modet mode)
   else if(expr.id() == ID_sva_cycle_delay_plus) // ##[+] something
   {
     // ##[+] x ---> 1[+] ; x
-    // w ##[+] x ---> w ; 1[*] ; x, as w may be an empty match
+    // w ##[+] x ---> w ##[1:$] x
     PRECONDITION(mode == SEQUENCE);
 
     auto &cycle_delay_expr = to_sva_cycle_delay_plus_expr(expr);
     if(cycle_delay_expr.has_lhs())
     {
-      auto new_expr = binary_exprt{
-        cycle_delay_expr.lhs(),
-        ID_sva_cycle_delay_plus,
-        cycle_delay_expr.rhs()};
-      return infix(" ; 1[*] ; ", new_expr, mode);
+      // Emitting "w : 1[+] ; x" would be a fusion, which has no match if w
+      // matches the empty word.  (empty ##[1:$] x) is (##[0:$] x)
+      // (1800-2017 16.9.2), and concatenation, as used for ##[1:$], handles
+      // the empty word.
+      return rec(cycle_delay_expr.lower(), mode);
     }
     else
     {

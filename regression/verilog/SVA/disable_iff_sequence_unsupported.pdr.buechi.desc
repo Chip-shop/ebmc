@@ -1,6 +1,6 @@
 CORE buechi
 disable_iff_sequence_unsupported.sv
---top top --new-ic3 --buechi
+--top top --ic3 --buechi
 ^\[top\.mixed_repetitions\] .*: UNSUPPORTED: sva_non_overlapped_implication not convertible to Buechi$
 ^\[top\.unbounded_delay\] .*: UNSUPPORTED: sva_overlapped_implication not convertible to Buechi$
 ^EXIT=10$

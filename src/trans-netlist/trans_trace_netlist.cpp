@@ -6,11 +6,9 @@ Author: Daniel Kroening, kroening@kroening.com
 
 \*******************************************************************/
 
-#include <ctime>
-#include <cassert>
-#include <string>
-#include <iostream>
+#include "trans_trace_netlist.h"
 
+#include <util/c_types.h>
 #include <util/ebmc_util.h>
 #include <util/expr_util.h>
 #include <util/pointer_offset_size.h>
@@ -22,7 +20,6 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <solvers/flattening/boolbv_width.h>
 
 #include "instantiate_netlist.h"
-#include "trans_trace_netlist.h"
 
 /*******************************************************************\
 
@@ -36,12 +33,20 @@ Function: bitstring_to_expr
 
 \*******************************************************************/
 
-exprt bitstring_to_expr(
+static exprt bitstring_to_expr(
   const std::string &src,
   const typet &type,
-  const boolbv_widtht &boolbv_width)
+  const namespacet &ns)
 {
-  if(type.id() == ID_unsignedbv)
+  if(type.id() == ID_struct_tag)
+  {
+    return bitstring_to_expr(src, ns.follow_tag(to_struct_tag_type(type)), ns);
+  }
+  else if(type.id() == ID_union_tag)
+  {
+    return bitstring_to_expr(src, ns.follow_tag(to_union_tag_type(type)), ns);
+  }
+  else if(type.id() == ID_unsignedbv)
   {
     return from_integer(binary2integer(src, false), type);
   }
@@ -66,12 +71,14 @@ exprt bitstring_to_expr(
   }
   else if(type.id() == ID_enumeration)
   {
-    // the encoding is the index of the element, as in boolbvt
-    auto &elements = to_enumeration_type(type).elements();
-    const auto index = binary2integer(src, false);
+    // the value is the index of the element, as in boolbvt
+    const auto &elements = to_enumeration_type(type).elements();
+    mp_integer index = binary2integer(src, false);
     if(index >= elements.size())
-      return nil_exprt{};
-    return constant_exprt{elements[index.to_ulong()].id(), type};
+      return nil_exprt{}; // not an element
+    else
+      return constant_exprt{
+        elements[numeric_cast_v<std::size_t>(index)].id(), type};
   }
   else if(type.id()==ID_bool)
   {
@@ -100,37 +107,53 @@ exprt bitstring_to_expr(
       elements[size_int - i - 1] = bitstring_to_expr(
         std::string(src, i * op_width, op_width),
         array_type.element_type(),
-        boolbv_width);
+        ns);
 
     return array_exprt(std::move(elements), array_type);
   }
   else if(type.id() == ID_struct)
   {
-    // the first component has the least significant bits
-    exprt::operandst values;
-    std::size_t offset = src.size();
+    // The netlist uses the layout of boolbvt: the first component is in
+    // the least significant bits. The string has the most significant
+    // bit first.
+    const auto &struct_type = to_struct_type(type);
+    boolbv_widtht boolbv_width{ns};
+    exprt::operandst operands;
+    operands.reserve(struct_type.components().size());
+    std::size_t offset = 0;
 
-    for(auto &component : to_struct_type(type).components())
+    for(const auto &component : struct_type.components())
     {
-      const auto width = boolbv_width(component.type());
-      offset -= width;
-      values.push_back(bitstring_to_expr(
-        std::string(src, offset, width), component.type(), boolbv_width));
+      std::size_t width = boolbv_width(component.type());
+      PRECONDITION(offset + width <= src.size());
+      operands.push_back(bitstring_to_expr(
+        std::string(src, src.size() - offset - width, width),
+        component.type(),
+        ns));
+      offset += width;
     }
 
-    return struct_exprt(std::move(values), type);
+    return struct_exprt{std::move(operands), struct_type};
   }
   else if(type.id() == ID_union)
   {
-    // give the value of the first component, as boolbvt does
-    auto &component = to_struct_union_type(type).components().front();
-    const auto width = boolbv_width(component.type());
+    // All members start at the least significant bit. As boolbvt does,
+    // which gives the word-level traces, we show the first member.
+    const auto &union_type = to_union_type(type);
+    const auto &components = union_type.components();
 
-    return union_exprt(
-      component.get_name(),
+    if(components.empty())
+      return empty_union_exprt{union_type};
+
+    const auto &first = components.front();
+    std::size_t width = boolbv_widtht{ns}(first.type());
+    PRECONDITION(width <= src.size());
+
+    return union_exprt{
+      first.get_name(),
       bitstring_to_expr(
-        std::string(src, src.size() - width), component.type(), boolbv_width),
-      type);
+        std::string(src, src.size() - width, width), first.type(), ns),
+      union_type};
   }
   else
     PRECONDITION(false);
@@ -155,7 +178,6 @@ trans_tracet compute_trans_trace(
   const namespacet &ns)
 {
   trans_tracet dest;
-  const boolbv_widtht boolbv_width(ns);
 
   dest.states.reserve(bmc_map.get_no_timeframes());
 
@@ -201,7 +223,7 @@ trans_tracet compute_trans_trace(
       }
 
       state.assignments.emplace_back(
-        symbol.symbol_expr(), bitstring_to_expr(value, var.type, boolbv_width));
+        symbol.symbol_expr(), bitstring_to_expr(value, var.type, ns));
     }
 
     // check the property

@@ -1,0 +1,16 @@
+CORE
+
+coi_cert1.sv --ic3 --coi --coi-cert-dir coi_cert1-dir.out | cat - coi_cert1-dir.out/coi.map coi_cert1-dir.out/red.aig coi_cert1-dir.out/full.aig
+^Wrote the cone of influence to coi_cert1-dir\.out$
+^\[main\.p0\] .*: PROVED$
+^latches 0 1 2 3 10$
+^inputs 1 3 6 7 8 9 .* 68 69$
+^aig \d+ 66 5 0 \d+ 1 5$
+^aig \d+ 70 11 0 \d+ 1 7$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+The latches of the full netlist are a, b, cnt, detached, mem and the one that
+activates the constraint on the initial state. Its inputs are clk, en, other,
+seed, the two bits of mem[other], and those of $time.

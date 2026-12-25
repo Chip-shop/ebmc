@@ -30,7 +30,9 @@ Function: verilog_typecheck_exprt::is_packed_type
 
 static bool is_packed_type(const typet &type)
 {
-  if(type.id() == ID_struct || type.id() == ID_union)
+  if(type.id() == ID_verilog_enum)
+    return is_packed_type(to_verilog_enum_type(type).base_type());
+  else if(type.id() == ID_struct || type.id() == ID_union)
     return type.get_bool(ID_packed);
   else if(type.id() == ID_array)
     return type.get(ID_C_verilog_type) == ID_verilog_packed_array;
@@ -89,6 +91,9 @@ verilog_array_typet verilog_typecheck_exprt::convert_unpacked_array_type(
   else if(size_expr.is_not_nil())
   {
     // [size] is syntactic sugar for [0:size-1]
+    require_system_verilog(
+      "unpacked array size", size_expr.find_source_location());
+
     increasing = true;
     size = convert_integer_constant_expression(size_expr);
     offset = 0;
@@ -152,14 +157,6 @@ typet verilog_typecheck_exprt::convert_packed_array_type(
   {
     // we have a bit-vector type, not an array
 
-    verilog_vector_typet dest(
-      subtype.id() == ID_signed ? ID_signedbv : ID_unsignedbv);
-
-    dest.add_source_location() = source_location;
-    dest.set_width(width.to_ulong());
-    dest.increasing(range.increasing());
-    dest.offset(offset);
-
     irep_idt element_type;
 
     if(subtype.id() == ID_signed || subtype.id() == ID_unsigned)
@@ -171,12 +168,22 @@ typet verilog_typecheck_exprt::convert_packed_array_type(
     else
       element_type = subtype.id();
 
-    if(element_type.empty() || element_type == ID_nil)
-    {
-      // An implicit packed element type is four-state (1800-2017 6.10).
-      dest.set(ID_C_implicit, true);
-    }
-    else if(
+    // 1800-2017 6.11: bit is two-valued; logic, reg and the implicit
+    // element type of a packed dimension are four-valued.
+    const bool is_two_valued = element_type == ID_verilog_bit;
+    const bool is_signed = subtype.id() == ID_signed;
+
+    verilog_vector_typet dest(
+      is_two_valued
+        ? (is_signed ? ID_signedbv : ID_unsignedbv)
+        : (is_signed ? ID_verilog_signedbv : ID_verilog_unsignedbv));
+
+    dest.add_source_location() = source_location;
+    dest.set_width(width.to_ulong());
+    dest.increasing(range.increasing());
+    dest.offset(offset);
+
+    if(
       element_type == ID_verilog_logic || element_type == ID_reg ||
       element_type == ID_wire)
     {
@@ -189,6 +196,8 @@ typet verilog_typecheck_exprt::convert_packed_array_type(
   {
     // We have a multi-dimensional packed array,
     // and do a recursive call.
+    require_system_verilog("multiple packed dimensions", source_location);
+
     typet element_type = elaborate_type(subtype);
 
     // the element type must be packed; reject otherwise
@@ -207,6 +216,11 @@ typet verilog_typecheck_exprt::convert_packed_array_type(
       {
         is_signed = true;
         element_type.id(ID_unsignedbv);
+      }
+      else if(element_type.id() == ID_verilog_signedbv)
+      {
+        is_signed = true;
+        element_type.id(ID_verilog_unsignedbv);
       }
       else if(is_packed_signed(element_type))
       {
@@ -263,15 +277,52 @@ typet verilog_typecheck_exprt::elaborate_package_scope_typedef(
   // look it up
   const symbolt *symbol_ptr;
 
-  if(ns.lookup(full_identifier, symbol_ptr))
-    throw errort().with_location(location)
-      << "symbol " << typedef_base_name << " not found in package";
+  if(!ns.lookup(full_identifier, symbol_ptr))
+  {
+    // must be type
+    if(!symbol_ptr->is_type)
+      throw errort().with_location(location) << "expected a type identifier";
 
-  // must be type
-  if(!symbol_ptr->is_type)
-    throw errort().with_location(location) << "expected a type identifier";
+    return symbol_ptr->type;
+  }
 
-  return symbol_ptr->type;
+  // Not found as a package symbol. Check if it's an interface.
+  auto source_identifier =
+    id2string(verilog_module_symbol(package_base_name)) + "$source";
+
+  const symbolt *source_symbol_ptr;
+  if(!ns.lookup(source_identifier, source_symbol_ptr))
+  {
+    auto &module_source = source_symbol_ptr->type.find(ID_module_source);
+
+    if(module_source.id() == ID_verilog_interface)
+    {
+      // Search through the interface's module items for the typedef
+      auto &interface_source = to_verilog_module_source(module_source);
+      for(auto &item : interface_source.module_items())
+      {
+        if(item.id() == ID_decl)
+        {
+          auto &decl = to_verilog_decl(item);
+          if(decl.get_class() == ID_typedef)
+          {
+            for(auto &declarator : decl.declarators())
+            {
+              if(declarator.base_name() == typedef_base_name)
+              {
+                // Found the typedef in the interface source.
+                // Elaborate its type.
+                return elaborate_type(declarator.merged_type(decl.type()));
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  throw errort().with_location(location)
+    << "symbol " << typedef_base_name << " not found in package";
 }
 
 /*******************************************************************\
@@ -342,6 +393,10 @@ typet verilog_typecheck_exprt::elaborate_type(const typet &src)
         if(verilog_type != irep_idt{})
           dest.set(ID_C_verilog_type, verilog_type);
 
+        auto verilog_vector_type = rec.get(ID_C_verilog_vector_type);
+        if(verilog_vector_type != irep_idt{})
+          dest.set(ID_C_verilog_vector_type, verilog_vector_type);
+
         return dest;
       }
       else
@@ -354,8 +409,11 @@ typet verilog_typecheck_exprt::elaborate_type(const typet &src)
     auto &subtype = to_type_with_subtype(src).subtype();
     if(subtype.is_nil())
     {
-      // one bit, unsigned
-      return unsignedbv_typet{1}.with_source_location(source_location);
+      // one bit, unsigned, four-valued
+      auto result =
+        verilog_unsignedbv_typet{1}.with_source_location(source_location);
+      result.set(ID_C_verilog_type, ID_verilog_logic);
+      return result;
     }
     else
     {
@@ -384,6 +442,10 @@ typet verilog_typecheck_exprt::elaborate_type(const typet &src)
         auto verilog_type = rec.get(ID_C_verilog_type);
         if(verilog_type != irep_idt{})
           dest.set(ID_C_verilog_type, verilog_type);
+
+        auto verilog_vector_type = rec.get(ID_C_verilog_vector_type);
+        if(verilog_vector_type != irep_idt{})
+          dest.set(ID_C_verilog_vector_type, verilog_vector_type);
 
         return dest;
       }
@@ -435,12 +497,15 @@ typet verilog_typecheck_exprt::elaborate_type(const typet &src)
   else if(src.id() == ID_verilog_bit)
   {
     // two-valued type
-    return unsignedbv_typet{1}.with_source_location(source_location);
+    auto result = unsignedbv_typet{1}.with_source_location(source_location);
+    result.set(ID_C_verilog_type, ID_verilog_bit);
+    return result;
   }
   else if(src.id() == ID_verilog_logic)
   {
     // four-valued type
-    auto result = unsignedbv_typet{1}.with_source_location(source_location);
+    auto result =
+      verilog_unsignedbv_typet{1}.with_source_location(source_location);
     result.set(ID_C_verilog_type, ID_verilog_logic);
     return result;
   }
@@ -512,16 +577,20 @@ typet verilog_typecheck_exprt::elaborate_type(const typet &src)
   }
   else if(src.id() == ID_verilog_enum)
   {
-    // Replace by base type, but annotate the original type.
-    // The default base type is 'int'.
+    // Elaborate the base type, and refer to the type symbol that holds the
+    // enum names. The default base type is 'int'. Enum types are replaced
+    // by their base type when lowering.
     auto &enum_type = to_verilog_enum_type(src);
-    auto result = enum_type.has_base_type()
-                    ? elaborate_type(enum_type.base_type())
-                    : signedbv_typet(32);
-    result.set(ID_C_verilog_type, ID_verilog_enum);
+
+    if(enum_type.is_elaborated())
+      return src;
+
+    auto base_type = enum_type.has_base_type()
+                       ? elaborate_type(enum_type.base_type())
+                       : signedbv_typet(32);
     const auto identifier = hierarchical_identifier(enum_type.base_name());
-    result.set(ID_C_identifier, identifier);
-    return result.with_source_location(source_location);
+    return verilog_enum_typet{std::move(base_type), identifier}
+      .with_source_location(source_location);
   }
   else if(src.id() == ID_verilog_event)
   {
@@ -558,6 +627,7 @@ typet verilog_typecheck_exprt::elaborate_type(const typet &src)
     // the declarations of the components
     auto &declaration_list = src.find(ID_declaration_list).get_sub();
     struct_union_typet::componentst components;
+    bool is_packed = src.get_bool(ID_packed);
 
     for(auto &declaration : declaration_list)
     {
@@ -574,6 +644,15 @@ typet verilog_typecheck_exprt::elaborate_type(const typet &src)
         auto &declarator =
           static_cast<const verilog_declaratort &>(declarator_expr);
 
+        // 1800-2017 7.2.2
+        if(is_packed && declarator.has_value())
+        {
+          throw errort{}.with_location(declarator.source_location())
+            << "members of packed "
+            << (src.id() == ID_struct ? "structures" : "unions")
+            << " shall not be assigned individual default member values";
+        }
+
         // merge the types, and elaborate
         auto merged_type = elaborate_type(declarator.merged_type(type));
 
@@ -585,8 +664,6 @@ typet verilog_typecheck_exprt::elaborate_type(const typet &src)
         components.push_back(std::move(component));
       }
     }
-
-    bool is_packed = src.get_bool(ID_packed);
 
     if(is_packed)
     {
@@ -686,6 +763,13 @@ typet verilog_typecheck_exprt::elaborate_type(const typet &src)
     auto result =
       verilog_module_instance_typet{}.with_source_location(source_location);
     result.set(ID_base_name, src.get(ID_base_name));
+
+    // the parameters of the interface, given by the instantiation of the
+    // design element, see set_interface_port_types
+    auto &interface_type = src.find(ID_C_verilog_interface_type);
+    if(interface_type.is_not_nil())
+      result.add(ID_C_verilog_interface_type) = interface_type;
+
     return result;
   }
   else if(src.id() == ID_verilog_virtual_interface)

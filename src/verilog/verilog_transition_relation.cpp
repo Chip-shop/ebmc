@@ -162,6 +162,14 @@ protected:
   /// lower Verilog-specific expressions
   exprt lower(exprt);
 
+  /// lower the given expression, and convert it to the given lowered
+  /// type; a four-valued value is converted to a two-valued type as an
+  /// assignment would (1800-2017 10.7)
+  exprt lower_to(exprt, const typet &lowered_type);
+
+  /// the lowered type of a variable or net
+  typet lower_type(const typet &) const;
+
   exprt lower_system_functions(exprt);
 
   /// Whether a function call occurs in the operands of \p expr,
@@ -364,9 +372,17 @@ exprt verilog_transition_relationt::compose_values(
 
   // The fragments may have aggregate types, e.g., the elements of an
   // unpacked array of packed structs. The concatenation requires their
-  // bit-level representation.
+  // bit-level representation. A four-valued fragment, e.g., an x
+  // assigned to an array element, is modelled by its aval, as the
+  // typecast above does for an entire symbol: its aval/bval encoding
+  // has twice the width of the fragment, and would shift the fragments
+  // above it out of the concatenation.
   for(auto &fragment : fragments)
+  {
+    if(is_four_valued(fragment.type()))
+      fragment = typecast_exprt{fragment, verilog_lowering(fragment.type())};
     fragment = to_bitvector(fragment);
+  }
 
   auto width_int = numeric_cast_v<std::size_t>(width);
 
@@ -420,7 +436,7 @@ exprt verilog_transition_relationt::symbol_expr(
   result.set(ID_identifier, symbol.name);
 
   // The type may need to be lowered
-  result.type() = verilog_lowering(result.type());
+  result.type() = lower_type(result.type());
 
   return result;
 }
@@ -490,8 +506,11 @@ exprt verilog_transition_relationt::lower_system_functions(
         id2string(module) + "::nondet::" + std::to_string(nondet_count++);
 
       auto arguments = call.arguments();
+      // the lowered type of the arguments
       exprt select_one(
-        ID_constraint_select_one, call.type(), std::move(arguments));
+        ID_constraint_select_one,
+        arguments.front().type(),
+        std::move(arguments));
       select_one.set(ID_identifier, identifier);
       return select_one.with_source_location(call);
     }
@@ -503,14 +522,17 @@ exprt verilog_transition_relationt::lower_system_functions(
                      : call.arguments()[1];
       if(call.arguments().size() == 3)
       {
-        // A gated delay counts enabled samples, not elapsed frames. Use
-        // ordinary state so word-level unwinding and induction agree.
-        const auto &enable = call.arguments()[2];
-        const auto depth = numeric_cast_v<std::size_t>(to_constant_expr(ticks));
-        PRECONDITION(depth > 0 && depth <= 4096);
+        // A gated delay counts enabled samples, not elapsed frames
+        // (1800-2017 16.9.3). Use ordinary state so word-level unwinding
+        // and induction agree.
+        const auto &gate = call.arguments()[2];
+        const auto depth = numeric_cast_v<mp_integer>(to_constant_expr(ticks));
+        if(depth < 0 || depth > 4096)
+          throw errort().with_location(call.source_location())
+            << "unsupported number of ticks for gated $past";
         exprt previous = what;
-        for(std::size_t i = 0; i < depth; ++i)
-          previous = hold_sample(enable, previous, nil_exprt{});
+        for(mp_integer i = 0; i < depth; ++i)
+          previous = hold_sample(gate, previous, nil_exprt{});
         return previous;
       }
       return verilog_past_exprt{what, ticks}.with_source_location(call);
@@ -550,11 +572,13 @@ exprt verilog_transition_relationt::lower_system_functions(
       // to the aval/bval encoding at this point.
       if(is_aval_bval(op))
       {
-        auto known_ones = bitand_exprt{aval(op), bitnot_exprt{bval(op)}};
-        return popcount_exprt{known_ones, result_type};
+        return popcount_exprt{known_ones(op), result_type};
       }
       else
-        return popcount_exprt{op, result_type};
+        return popcount_exprt{
+          op.type().id() == ID_bool ? typecast_exprt{op, unsignedbv_typet{1}}
+                                    : op,
+          result_type};
     }
     else if(base_name == "$isunknown")
     {
@@ -646,6 +670,44 @@ exprt verilog_transition_relationt::lower(exprt expr)
   if(semantics.four_state)
     return lower_system_functions(verilog_four_state_lowering(std::move(expr)));
   return lower_system_functions(verilog_lowering(std::move(expr)));
+}
+
+/// The lowered type of a variable or net
+typet verilog_transition_relationt::lower_type(const typet &type) const
+{
+  return semantics.four_state ? verilog_four_state_lowering(type)
+                              : verilog_lowering(type);
+}
+
+/*******************************************************************\
+
+Function: verilog_transition_relationt::lower_to
+
+  Inputs:
+
+ Outputs:
+
+ Purpose:
+
+\*******************************************************************/
+
+exprt verilog_transition_relationt::lower_to(
+  exprt expr,
+  const typet &lowered_type)
+{
+  auto lowered = lower(std::move(expr));
+
+  // The variables and nets are modelled two-valued; a value that may
+  // hold x/z, e.g. 1'bx, is converted as a cast to the two-valued type.
+  if(
+    is_aval_bval(lowered) &&
+    (lowered_type.id() == ID_bool || lowered_type.id() == ID_unsignedbv ||
+     lowered_type.id() == ID_signedbv))
+  {
+    return aval_bval(typecast_exprt{std::move(lowered), lowered_type});
+  }
+
+  return typecast_exprt::conditional_cast(std::move(lowered), lowered_type);
 }
 
 /*******************************************************************\
@@ -839,10 +901,9 @@ void verilog_transition_relationt::define_wire(
   exprt value,
   transt &trans)
 {
-  const auto lowered_type = verilog_lowering(symbol.type);
+  const auto lowered_type = lower_type(symbol.type);
 
-  auto lowered_value =
-    typecast_exprt::conditional_cast(lower(std::move(value)), lowered_type);
+  auto lowered_value = lower_to(std::move(value), lowered_type);
 
   trans.invar().add_to_operands(
     equal_exprt{symbol_expr(symbol, false), std::move(lowered_value)});
@@ -1042,7 +1103,7 @@ void verilog_transition_relationt::convert_definitions(
     auto &slice_map = identifier_entry.second;
 
     symbolt &symbol = symbol_table.get_writeable_ref(identifier);
-    const auto lowered_type = verilog_lowering(symbol.type);
+    const auto lowered_type = lower_type(symbol.type);
     const symbol_exprt symbol_expr_raw{identifier, symbol.type};
 
     // all slices must have the same kind
@@ -1095,8 +1156,7 @@ void verilog_transition_relationt::convert_definitions(
         [this, &symbol_expr_raw, &whole](const verilog_rtl_slicet &fragment)
         { return extract_range(symbol_expr_raw, whole, fragment); });
 
-      auto lowered_value =
-        typecast_exprt::conditional_cast(lower(std::move(value)), lowered_type);
+      auto lowered_value = lower_to(std::move(value), lowered_type);
 
       exprt lhs = symbol_expr(symbol, true); // next state
 
@@ -1162,8 +1222,7 @@ void verilog_transition_relationt::convert_definitions(
         [this, &fallback, &whole](const verilog_rtl_slicet &fragment)
         { return extract_range(fallback, whole, fragment); });
 
-      auto lowered_value =
-        typecast_exprt::conditional_cast(lower(std::move(value)), lowered_type);
+      auto lowered_value = lower_to(std::move(value), lowered_type);
 
       exprt lhs = symbol_expr(symbol, false);
 
@@ -1287,7 +1346,7 @@ bool verilog_transition_relationt::convert_initial_slices(
     auto rhs_raw = typecast_exprt::conditional_cast(value, lhs_raw.type());
 
     auto lhs = lower(std::move(lhs_raw));
-    auto rhs = lower(std::move(rhs_raw));
+    auto rhs = lower_to(std::move(rhs_raw), lhs.type());
 
     // reads of state-holding variables yield their
     // non-deterministic pre-initial value
@@ -1304,7 +1363,6 @@ bool verilog_transition_relationt::convert_initial_slices(
       }
     }
 
-    rhs = typecast_exprt::conditional_cast(std::move(rhs), lhs.type());
     constraints.push_back(equal_exprt{std::move(lhs), std::move(rhs)});
   }
 
@@ -1397,7 +1455,7 @@ void verilog_transition_relationt::convert_initial_values(
       continue;
 
     const symbol_exprt symbol_expr_raw{identifier, symbol.type};
-    const auto lowered_type = verilog_lowering(symbol.type);
+    const auto lowered_type = lower_type(symbol.type);
 
     auto whole = whole_slice(symbol.type);
 
@@ -1418,8 +1476,7 @@ void verilog_transition_relationt::convert_initial_values(
       [this, &nondet, &whole](const verilog_rtl_slicet &fragment)
       { return extract_range(nondet, whole, fragment); });
 
-    auto lowered_value =
-      typecast_exprt::conditional_cast(lower(std::move(value)), lowered_type);
+    auto lowered_value = lower_to(std::move(value), lowered_type);
 
     // reads of state-holding variables yield their
     // non-deterministic pre-initial value
@@ -1458,8 +1515,7 @@ void verilog_transition_relationt::convert_initial_values(
 
       trans.init().add_to_operands(equal_exprt{
         std::move(lhs),
-        typecast_exprt::conditional_cast(
-          lower(std::move(*initializer_opt)), verilog_lowering(symbol.type))});
+        lower_to(std::move(*initializer_opt), lower_type(symbol.type))});
     }
   }
 

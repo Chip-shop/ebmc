@@ -1,6 +1,6 @@
 CORE buechi
 disable_iff1.sv
---buechi --module main --bdd --numbered-trace
+--buechi --module main --bdd --numbered-trace --finite-prefix
 ^\[main\.p0\] always \(disable iff \(main.counter == 0\) main\.counter != 0\): REFUTED$
 ^\[main\.p1\] always \(disable iff \(1\) 0\): PROVED$
 ^\[main\.p2\] always \(disable iff \(main\.counter == 1\) main\.counter == 0\): REFUTED$

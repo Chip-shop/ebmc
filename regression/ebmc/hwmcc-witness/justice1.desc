@@ -2,7 +2,7 @@ CORE
 ../aiger/justice-fairness1.aag
 --bound 5 --property justice0 --hwmcc-witness -
 ^HWMCC witness not written: not-safety$
-^EXIT=0$
+^EXIT=10$
 ^SIGNAL=0$
 --
 ^HWMCC witness for

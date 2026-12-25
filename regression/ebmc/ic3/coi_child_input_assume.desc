@@ -1,0 +1,7 @@
+CORE
+coi_child_input_kept.sv
+--ic3 --coi --verbosity 9 -D ASSUME
+^Cone of influence: 2 of 2 state variables,
+^\[main\.safe\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$

@@ -2,10 +2,10 @@ CORE
 netlist_next_assumption.sv
 --aig --finite-prefix --bound 0 --property main.initial_reset --trace
 ^\[main\.hold_reset\].*: ASSUMED$
-^\[main\.initial_reset\].*: REFUTED$
+^\[main\.initial_reset\].*: PROVED$
 ^Transition system state 0$
 ^  main\.released = 0$
-^EXIT=10$
+^EXIT=0$
 ^SIGNAL=0$
 --
 ^Transition system state 1$

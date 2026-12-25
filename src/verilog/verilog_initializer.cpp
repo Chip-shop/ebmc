@@ -11,7 +11,10 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "aval_bval_encoding.h"
 
 #include <util/arith_tools.h>
+#include <util/bitvector_types.h>
 #include <util/std_expr.h>
+
+#include "verilog_types.h"
 
 std::optional<exprt>
 verilog_default_initializer(const typet &type, bool four_state)
@@ -19,8 +22,14 @@ verilog_default_initializer(const typet &type, bool four_state)
   if(four_state && is_four_valued(type))
     return constant_exprt{
       std::string(to_bitvector_type(type).get_width(), 'x'), type};
-  if(type.id() == ID_signedbv || type.id() == ID_unsignedbv)
-    return from_integer(0, type);
+  if(
+    type.id() == ID_signedbv || type.id() == ID_unsignedbv ||
+    type.id() == ID_verilog_signedbv || type.id() == ID_verilog_unsignedbv)
+  {
+    return verilog_from_integer(0, type);
+  }
+  else if(type.id() == ID_bv) // the lowered four-valued types
+    return to_bv_type(type).all_zeros_expr();
   else if(type.id() == ID_bool)
     return false_exprt{};
   else if(type.id() == ID_array)

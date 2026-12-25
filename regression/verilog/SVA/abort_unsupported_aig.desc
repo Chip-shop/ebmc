@@ -3,7 +3,7 @@ abort_unsupported.sv
 --bound 8 --aig
 ^\[main\.delay_bad\] .*: REFUTED$
 ^\[main\.early\] .*: UNSUPPORTED: abort operand completion is not supported$
-^\[main\.live\] .*: UNSUPPORTED: abort operand completion is not supported$
+^\[main\.live\] .*: FAILURE: property not supported by netlist BMC engine$
 ^\[main\.plain\] .*: PROVED up to bound 8$
 ^EXIT=10$
 ^SIGNAL=0$

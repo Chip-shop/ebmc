@@ -100,11 +100,11 @@ static std::unique_ptr<smt2_dect> make_solver(
   if(solver == smt2_convt::solvert::Z3)
     dec->use_FPA_theory = true;
 
-  // The Bitwuzla command line rejects check-sat-assuming unless
-  // incremental solving is enabled. Each solver call runs on a new
-  // file, so the assumptions can be asserted instead.
-  if(solver == smt2_convt::solvert::BITWUZLA)
-    dec->use_check_sat_assuming = false;
+  // Each call to the solver starts a new solver process with the
+  // complete formula, and hence, assumptions can be given as
+  // assertions. Z3 is much slower with check-sat-assuming, and the
+  // Bitwuzla command line rejects it.
+  dec->use_check_sat_assuming = false;
 
   return dec;
 }
@@ -129,7 +129,7 @@ make_ebmc_sat_solver(const cmdlinet &cmdline, message_handlert &message_handler)
   if(cadical)
   {
 #ifdef SATCHECK_CADICAL
-    return std::make_unique<satcheck_cadical_preprocessingt>(message_handler);
+    return std::make_unique<satcheck_cadical_no_preprocessingt>(message_handler);
 #else
     throw ebmc_errort() << "support for Cadical not configured";
 #endif

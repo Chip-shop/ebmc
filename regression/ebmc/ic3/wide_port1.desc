@@ -1,0 +1,14 @@
+FUTURE
+wide_port1.sv
+--top main --reset main.rst==1 --ic3
+^\[main\.c\.p\] always \(disable iff \(main\.c\.rst\) main\.c\.busy \|-> main\.c\.data == main\.c\.first\): PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+Every cube has the word that feeds the port of the child. Generalization must
+not give up before it has dropped that word: this would block the bad states one
+32-bit value at a time.
+Requires a faster generalization step in IC3. This does not terminate in
+reasonable time without it.

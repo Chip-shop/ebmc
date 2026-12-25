@@ -1,6 +1,6 @@
 CORE buechi
 ring.sv
---buechi --new-ic3 --witness-lasso 1
+--buechi --ic3 --witness-lasso 1
 ^ring\.unreachable: no witness loop within 1 transitions$
 ^\[ring\.unreachable\].*: INCONCLUSIVE$
 ^EXIT=10$

@@ -1,9 +1,14 @@
-module main(input clk, input [2:0] i, input [7:0] d);
+module main(input clk, input we, input [4:0] addr, input [7:0] d,
+            input [3:0] raddr, output [7:0] q);
 
-  // 1800-2017 7.4.6: an out-of-range packed write is a no-op
-  bit [2:0][7:0] p = {8'd7, 8'd6, 8'd5};
-  always @(posedge clk) if(i >= 3) p[i] <= d;
+  // An unpacked array with 16 elements, written with a 5-bit index:
+  // indices 16 to 31 are out of range. Per 1800-2017 7.4.6, the write
+  // then performs no operation.
+  reg [7:0] mem [0:15];
 
-  p_keep: assert property (@(posedge clk) p == {8'd7, 8'd6, 8'd5});
+  always @(posedge clk)
+    if(we) mem[addr] <= d;
+
+  assign q = mem[raddr];
 
 endmodule

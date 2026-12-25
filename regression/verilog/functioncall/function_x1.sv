@@ -19,6 +19,8 @@ module main(input clk, input [3:0] a, input c);
   r_arg:    assert property (@(posedge clk) fid(4'bx01x) == 2);
   r_op:     assert property (@(posedge clk) fop(a) <= 1);
   r_struct: assert property (@(posedge clk) fs() == 0);
+  // a packed struct is four-state as a whole (1800-2017 7.2.1)
+  r_field:  assert property (@(posedge clk) (fs() & 3) == 0);
   r_index:  assert property (@(posedge clk) a[fx()] == a[2]);
   r_tern:   assert property (@(posedge clk) (fx() == 2 ? 1 : 0) == 1);
   r_past:   assert property (@(posedge clk) ##1 $past(fx()) == 2);
@@ -42,7 +44,6 @@ module main(input clk, input [3:0] a, input c);
   p_known:  assert property (@(posedge clk) (fx() & 6) == 2);
   p_branch: assert property (@(posedge clk) c |-> fc(c) == 2);
   p_bit:    assert property (@(posedge clk) fb() == 2);
-  p_field:  assert property (@(posedge clk) (fs() & 3) == 0);
   p_ones:   assert property (@(posedge clk) $countones(fx()) == 1);
   p_if:     assert property (@(posedge clk) fif());
 

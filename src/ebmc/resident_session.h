@@ -86,7 +86,8 @@ struct resident_check_requestt
     K_INDUCTION,
     BDD,
     IC3,
-    NEW_IC3,
+    NEW_IC3, // synonym of IC3
+    OLD_IC3,
     AIG
   } engine = enginet::BMC;
   std::optional<std::size_t> bound;

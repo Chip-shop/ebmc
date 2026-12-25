@@ -45,6 +45,50 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <iostream>
 #include <unordered_set>
 
+verilog_standardt
+verilog_ebmc_languaget::standard(const std::filesystem::path &path) const
+{
+  // Is the standard given explicitly?
+  std::optional<verilog_standardt> explicit_standard;
+
+  for(auto &option : cmdline.option_names())
+  {
+    auto option_standard = verilog_standard_from_string(option);
+    if(option_standard.has_value())
+    {
+      if(explicit_standard.has_value())
+        throw ebmc_errort{}.with_exit_code(1)
+          << "more than one Verilog standard given on the command line";
+      explicit_standard = option_standard;
+    }
+  }
+
+  if(explicit_standard.has_value())
+  {
+    // Upgrade Verilog (but not SystemVerilog) to the SMV variant.
+    if(
+      *explicit_standard < verilog_standardt::SV2005 &&
+      cmdline.isset("vl2smv-extensions"))
+      return verilog_standardt::V2005_SMV;
+    else
+      return *explicit_standard;
+  }
+  else if(cmdline.isset("systemverilog"))
+    return default_sv_standard;
+  else
+  {
+    auto standard = default_standard(path);
+
+    // Upgrade Verilog (but not SystemVerilog) to the SMV variant.
+    if(
+      standard < verilog_standardt::SV2005 &&
+      cmdline.isset("vl2smv-extensions"))
+      return verilog_standardt::V2005_SMV;
+    else
+      return standard;
+  }
+}
+
 void verilog_ebmc_languaget::preprocess(
   const std::filesystem::path &path,
   std::ostream &out,
@@ -84,6 +128,7 @@ void verilog_ebmc_languaget::preprocess(
     path.u8string(),
     all_include_paths,
     initial_defines,
+    standard(path),
     &macros);
 
   try
@@ -113,19 +158,10 @@ verilog_parse_treet verilog_ebmc_languaget::parse(
   verilog_scopest &scopes,
   verilog_macro_tablet &macros)
 {
-  verilog_standardt standard;
-
-  if(path.extension() == ".sv" || cmdline.isset("systemverilog"))
-    standard = verilog_standardt::SV2023;
-  else if(cmdline.isset("vl2smv-extensions"))
-    standard = verilog_standardt::V2005_SMV;
-  else
-    standard = verilog_standardt::V2005_SMV;
-
   std::stringstream preprocessed;
   preprocess(path, preprocessed, macros);
 
-  verilog_parsert verilog_parser{standard, scopes, message_handler};
+  verilog_parsert verilog_parser{standard(path), scopes, message_handler};
 
   verilog_parser.set_file(path.u8string());
   verilog_parser.in = &preprocessed;
@@ -204,8 +240,8 @@ static void show_typed_rtl(
   rtl.output(ns, std::cout);
 }
 
-/// elaborates a given module
-void verilog_ebmc_languaget::elaborate_module(
+/// elaborates a given top-level module
+void verilog_ebmc_languaget::elaborate_top_level_module(
   modulet &module,
   symbol_tablet &symbol_table)
 {
@@ -291,7 +327,7 @@ void verilog_ebmc_languaget::elaborate_module_hierarchy(
     auto m_it = module_map.find(verilog_module_symbol(top_level_module));
     CHECK_RETURN(m_it != module_map.end());
 
-    elaborate_module(m_it->second, symbol_table);
+    elaborate_top_level_module(m_it->second, symbol_table);
   }
 }
 
@@ -586,6 +622,11 @@ static void collect_module_dependencies_rec(
   {
     collect_module_dependencies_rec(
       to_verilog_generate_for(module_item).body(), deps);
+  }
+  else if(module_item.id() == ID_verilog_case_generate)
+  {
+    for(auto &item : to_verilog_case_generate(module_item).items())
+      collect_module_dependencies_rec(item.block(), deps);
   }
 }
 

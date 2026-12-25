@@ -1,6 +1,6 @@
 CORE
 constraint-dead-end1.aag
---new-ic3
+--ic3
 ^\[.*\] .*: REFUTED$
 ^EXIT=10$
 ^SIGNAL=0$

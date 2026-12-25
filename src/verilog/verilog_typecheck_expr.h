@@ -90,7 +90,15 @@ protected:
   void make_boolean(exprt &expr);
 
   void assignment_conversion(exprt &expr, const typet &type);
-  exprt assignment_pattern_default(const exprt &key, const typet &type);
+  [[nodiscard]] std::optional<exprt>
+  assignment_pattern_default(const exprt &pattern, const typet &);
+
+  // throws an error if the pattern has more than one default key
+  void check_assignment_pattern_defaults(const exprt &pattern);
+  [[nodiscard]] exprt
+  keyed_struct_assignment_pattern(const exprt &pattern, const struct_typet &);
+  [[nodiscard]] exprt
+  keyed_array_assignment_pattern(const exprt &pattern, const array_typet &);
   static bool unpacked_array_assignment_compatible(
     const typet &lhs_type,
     const typet &rhs_type);
@@ -150,42 +158,10 @@ protected:
 
   ranget convert_range(const exprt &range);
 
-  // The state of a genvar during elaboration.
-  struct genvart
+  // to be overridden
+  virtual mp_integer genvar_value(const irep_idt &identifier)
   {
-    genvart() = default;
-
-    genvart(mp_integer _value, irep_idt _loop_scope)
-      : value(std::move(_value)), loop_scope(std::move(_loop_scope))
-    {
-    }
-
-    // The current value; negative when the genvar is not set yet.
-    mp_integer value = -1;
-
-    // When the genvar is declared in the header of a loop generate
-    // construct, it is local to that loop (1800-2017 27.4), and this is
-    // the prefix of the identifiers in the scope that contains the loop.
-    // The prefix is empty for a genvar that is declared separately from
-    // the loop, and hence is not local to any loop.
-    irep_idt loop_scope;
-
-    bool is_loop_local() const
-    {
-      return !loop_scope.empty();
-    }
-
-    // Does this genvar shadow the given symbol, which may be nullptr?
-    // A loop-local genvar shadows any symbol that is not declared inside
-    // the loop, i.e., any symbol in the scope that contains the loop or
-    // in a scope that encloses it.
-    bool shadows(const symbolt *) const;
-  };
-
-  // The genvar with the given base name, if any. To be overridden.
-  virtual std::optional<genvart> genvar_lookup(const irep_idt &)
-  {
-    return {};
+    PRECONDITION(false);
   }
 
   // Turn the value of a genvar into a constant.
@@ -297,6 +273,7 @@ protected:
   }
 
   [[nodiscard]] exprt convert_expr_rec(exprt expr, bool as_lvalue = false);
+  void expand_assignment_pattern_replication(exprt &);
   [[nodiscard]] exprt convert_constant(constant_exprt);
   [[nodiscard]] const symbolt *resolve(irep_idt base_name);
   [[nodiscard]] exprt convert_verilog_identifier(
@@ -312,8 +289,10 @@ protected:
   convert_expr_concatenation(concatenation_exprt, bool as_lvalue);
   [[nodiscard]] exprt convert_expr_function_call(function_call_exprt);
   // Reorder a list of ordered and named arguments (1800-2017 13.5.4) into
-  // positional order, matching the names to the given formal parameters.
-  void resolve_arguments(
+  // positional order, matching the names to the given formal parameters,
+  // fill in default values (1800-2017 13.5.3), and convert the arguments
+  // to the types of the formal parameters.
+  void convert_arguments(
     exprt::operandst &arguments,
     const code_typet::parameterst &parameters,
     const source_locationt &);
@@ -335,7 +314,7 @@ protected:
   [[nodiscard]] exprt
   convert_replication_expr(replication_exprt, bool zero_allowed);
   [[nodiscard]] exprt convert_power_expr(power_exprt);
-  [[nodiscard]] exprt convert_shl_expr(shl_exprt);
+  [[nodiscard]] exprt convert_shift_expr(verilog_shift_exprt);
   static std::optional<irep_idt>
   compound_operator_id(const irep_idt &statement_id);
   void implicit_typecast(exprt &, const typet &type);

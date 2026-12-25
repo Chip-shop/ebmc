@@ -1,0 +1,6 @@
+CORE buechi
+relational_trans.smv
+--buechi --ic3
+^\[spec1\] G !x: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

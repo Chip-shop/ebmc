@@ -8,5 +8,6 @@ initial1.sv
 ^SIGNAL=0$
 --
 --
-AIGER 1.9 writes "lit next 1" for the fixed r1 and "lit next lit" for
-the free r2. With these resets, p1 holds and p2 fails at depth zero.
+A latch with an initial value is exported with that value as AIGER 1.9
+reset value, "lit next 1" for r1, and a latch without initial value is
+uninitialised, "lit next lit" for r2.

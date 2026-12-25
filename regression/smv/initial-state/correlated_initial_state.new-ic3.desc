@@ -1,6 +1,6 @@
 CORE
 correlated_initial_state.smv
---new-ic3
+--ic3
 ^spec3: finite bad frame 1 has an infinite extension by totality$
 ^\[spec1\] AG y: PROVED$
 ^\[spec2\] AG x = equivalent: PROVED$

@@ -41,13 +41,40 @@ public:
   explicit bdd_model_checkert(const bdd_transition_relationt &);
 
   // CTL operators
-  mini_bddt EX(mini_bddt);
+  /// The predecessors of \p f. The conditions \p on_transition are over
+  /// the current-state variables, including the inputs, and must hold
+  /// on the transition: EX(f, {c}) is the set of states with a transition
+  /// into \p f that satisfies c. The inputs of the state are quantified,
+  /// like in EX(f).
+  mini_bddt EX(mini_bddt f, const std::vector<mini_bddt> &on_transition = {});
   mini_bddt EX_monolithic(mini_bddt);
   bool is_total(mini_bddt universe) const;
   mini_bddt EF(mini_bddt);
   mini_bddt EG(mini_bddt);
+
+  /// Emerson-Lei fair EG: the states with a path along which \p f holds
+  /// globally, and each of the \p fairness sets holds infinitely often.
+  /// A path is a sequence of states with their inputs, and the inputs of
+  /// a state are those of the transition it takes. \p f must not depend
+  /// on the inputs.
+  mini_bddt EG_fair(mini_bddt f, const std::vector<mini_bddt> &fairness);
+
   mini_bddt EU(mini_bddt, mini_bddt);
   mini_bddt AU(mini_bddt, mini_bddt);
+
+  /// The states that satisfy the in-state constraints (for some value of
+  /// the inputs) but have no successor, i.e., that violate the
+  /// left-totality (seriality) of the transition relation.
+  /// These states need not be reachable from the initial states; the
+  /// caller must intersect with the reachable states if that matters.
+  /// The result is over the current-state variables of the latches.
+  mini_bddt dead_ends(const mini_bdd_mgrt &);
+
+  // Lean model, in lean/bdd_engine/BddEngine:
+  //   Impl/ModelChecker.lean: AXsym, AFsym, AGsym, ERsym, ARsym
+  // Lean theorems:
+  //   Proof/ModelChecker.lean: AXsym_eq_preAll
+  //   Proof/CTL.lean: satAF_eq, satAG_eq, satER_eq, satAR_eq
 
   // clang-format off
   mini_bddt AX(mini_bddt f) { return !EX(!f); }
@@ -57,15 +84,15 @@ public:
   mini_bddt AR(mini_bddt f1, mini_bddt f2) { return !EU(!f1, !f2); }
   // clang-format on
 
-  /// The states with a path on which f holds infinitely often
-  mini_bddt EGF(mini_bddt);
-
 protected:
   const bdd_transition_relationt &transition_relation;
 
   mini_bddt current_to_next(const mini_bddt &) const;
   mini_bddt project_inputs(const mini_bddt &) const;
   mini_bddt project_next(const mini_bddt &) const;
+
+  /// whether \p f depends on a current-state copy of an input
+  bool depends_on_inputs(const mini_bddt &) const;
   mini_bddt conjoin_and_quantify(
     const std::vector<mini_bddt> &conjuncts,
     const std::unordered_set<unsigned> &quantified_vars) const;

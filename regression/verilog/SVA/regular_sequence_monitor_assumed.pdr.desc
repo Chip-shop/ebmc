@@ -1,6 +1,6 @@
 CORE
 regular_sequence_monitor_assumed.sv
---new-ic3
+--ic3
 ^\[main\.A\] .*: ASSUMED$
 ^\[main\.p_due\] .*: PROVED$
 ^\[main\.p_reset\] .*: REFUTED$

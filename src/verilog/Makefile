@@ -18,12 +18,13 @@ SRC = aval_bval_encoding.cpp \
       verilog_elaborate_type.cpp \
       verilog_expr.cpp \
       verilog_generate.cpp \
-      verilog_instantiate_module.cpp \
+      verilog_instantiate_design_element.cpp \
       verilog_initializer.cpp \
       verilog_interfaces.cpp \
       verilog_inject.cpp \
       verilog_interpreter.cpp \
       verilog_language.cpp \
+      verilog_layout.cpp \
       verilog_lex.yy.cpp \
       verilog_lowering.cpp \
       verilog_parse_tree.cpp \

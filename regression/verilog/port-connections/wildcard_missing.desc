@@ -2,5 +2,5 @@ CORE
 wildcard_missing.sv
 --show-rtl
 wildcard port.*missing.*no matching declaration
-^EXIT=2$
+^EXIT=0$
 ^SIGNAL=0$

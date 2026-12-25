@@ -1,21 +1,28 @@
-// A write with a non-constant index after element-wise reset writes.
-// The value of the array is flattened into its elements, using
-// constant indices; the netlist simplifies reads of the updated
-// array at these indices. All engines must agree.
-module main(input clk, input rst, input i, input d);
-  reg mem [1:0];
-  reg i_q, d_q;
-  reg written = 0;
+module main(input clk, input push, input [3:0] idx, input [7:0] d);
+
+  // An unpacked array, written with a variable index
+  reg [7:0] q [0:15];
+  integer k;
+
   always @(posedge clk) begin
-    if (rst) begin
-      mem[0] <= 0;
-      mem[1] <= 0;
-    end else
-      mem[i] <= d;
-    i_q <= i;
-    d_q <= d;
-    written <= !rst;
+    for(k = 0; k < 16; k = k + 1)
+      q[k] = 0;
+    if(push)
+      q[idx] = d;
   end
-  // holds: the element that was written has the value written
-  p: assert property (@(posedge clk) written -> mem[i_q] == d_q);
+
+  reg last_push;
+  reg [3:0] last_idx;
+  reg [7:0] last_d;
+
+  initial last_push = 0;
+
+  always @(posedge clk) begin
+    last_push <= push;
+    last_idx <= idx;
+    last_d <= d;
+  end
+
+  p0: assert property (last_push -> q[last_idx] == last_d);
+
 endmodule

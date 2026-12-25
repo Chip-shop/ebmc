@@ -122,7 +122,7 @@ bool admits_empty(const exprt &expr)
     }
     else if(repetition_expr.is_range())
     {
-      if(repetition_expr.from().is_zero())
+      if(repetition_expr.from() == 0)
         return true;
       else
         return admits_empty(repetition_expr.op());
@@ -132,7 +132,7 @@ bool admits_empty(const exprt &expr)
       DATA_INVARIANT(
         repetition_expr.is_singleton(),
         "repetition must be singleton if not range");
-      if(repetition_expr.repetitions().is_zero())
+      if(repetition_expr.repetitions() == 0)
         return true;
       else
         return admits_empty(repetition_expr.op());
@@ -241,7 +241,7 @@ exprt rewrite_sva_sequence(exprt expr)
     }
     else if(
       repetition_expr.is_range() &&
-      (repetition_expr.from().is_zero() || op_admits_empty))
+      (repetition_expr.from() == 0 || op_admits_empty))
     {
       // f [*0:x] g ---> f [*1:x] g
       repetition_expr.from() = from_integer(1, repetition_expr.from().type());
@@ -300,10 +300,12 @@ exprt rewrite_sva_sequence(exprt expr)
   }
   else if(expr.id() == ID_sva_cycle_delay_star)
   {
+    // ##[*] is ##[0:$], which has the empty match rules of ##n.
     return rewrite_sva_sequence(to_sva_cycle_delay_star_expr(expr).lower());
   }
   else if(expr.id() == ID_sva_cycle_delay_plus)
   {
+    // ##[+] is ##[1:$], which has the empty match rules of ##n.
     return rewrite_sva_sequence(to_sva_cycle_delay_plus_expr(expr).lower());
   }
   else if(expr.id() == ID_sva_sequence_throughout)

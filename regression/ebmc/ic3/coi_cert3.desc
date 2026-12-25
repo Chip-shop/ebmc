@@ -1,0 +1,15 @@
+CORE
+
+coi_cert3.sv --ic3 --coi --coi-cert-dir coi_cert3-dir.out | cat - coi_cert3-dir.out/coi.map
+^\[main\.p0\] .*: REFUTED$
+^latches 0 1 2 3 4 5 6 7 8 9 10 11 15 16 17$
+^inputs .* 25 26 27 28 29 30 22 23 24$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+The inputs 22 to 24 are the value of the memory read in the port connection.
+The constraints of the two reads have the same structure, but are not in the
+same order in the two netlists. The map used to give the first read inputs
+that it does not depend on, and the reduced netlist then had constraints that
+the full one lacks.

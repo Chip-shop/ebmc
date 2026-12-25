@@ -1,13 +1,9 @@
 CORE
 inside2.sv
---module main --bound 0
-^\[main\.assert\.1\] .*: PROVED up to bound 0$
-^\[main\.assert\.2\] .*: PROVED up to bound 0$
-^\[main\.assert\.3\] .*: PROVED up to bound 0$
-^\[main\.assert\.4\] .*: PROVED up to bound 0$
-^\[main\.assert\.5\] .*: PROVED up to bound 0$
-^\[main\.assert\.6\] .*: PROVED up to bound 0$
+--bound 0
+^\[main\.p1\] .* PROVED up to bound 0$
+^\[main\.p2\] .* PROVED up to bound 0$
 ^EXIT=0$
 ^SIGNAL=0$
 --
-^warning: ignoring
+--

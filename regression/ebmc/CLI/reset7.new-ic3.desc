@@ -1,6 +1,6 @@
 CORE
 reset7.sv
---reset !main.rst_n --new-ic3
+--reset !main.rst_n --ic3
 ^\[main\.p_once\] .*: PROVED$
 ^\[main\.p_count\] .*: REFUTED$
 ^EXIT=10$
@@ -8,4 +8,4 @@ reset7.sv
 --
 ^warning: ignoring
 --
-An active-low reset with the new IC3 engine, which uses the netlist.
+An active-low reset with the IC3 engine, which uses the netlist.

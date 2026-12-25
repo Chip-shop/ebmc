@@ -1,6 +1,6 @@
 CORE buechi
 disable_iff_repeat_past.sv
---top top --new-ic3 --buechi --witness-lasso 12
+--top top --ic3 --buechi --witness-lasso 12
 ^\[top\.good\] .*: PROVED$
 ^\[top\.wrong_data\] .*: REFUTED$
 ^\[top\.aborted\] .*: PROVED$

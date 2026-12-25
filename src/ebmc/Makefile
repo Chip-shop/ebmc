@@ -22,9 +22,11 @@ SRC = \
       ebmc_solver_factory.cpp \
       ebmc_version.cpp \
       format_hooks.cpp \
+      ic3_property_checker.cpp \
       instrument_past.cpp \
       instrument_buechi.cpp \
       instrument_regular_sequence.cpp \
+      joint_induction.cpp \
       k_induction.cpp \
       liveness_to_safety.cpp \
       liveness_lemma_engine.cpp \
@@ -70,13 +72,23 @@ OBJ+= $(CPROVER_DIR)/util/util$(LIBEXT) \
       ../trans-word-level/trans-word-level$(LIBEXT) \
       ../aiger/aiger$(LIBEXT) \
       ../btor/btor$(LIBEXT) \
+      ../lean-frontend/lean-frontend$(LIBEXT) \
+      ../lean-frontend/lean_bridge_link$(OBJEXT) \
+      $(CPROVER_DIR)/json/json$(LIBEXT) \
       ../smvlang/smvlang$(LIBEXT) \
-      ../verilog/verilog$(LIBEXT)
+      ../tlalang/tlalang$(LIBEXT) \
+      ../verilog/verilog$(LIBEXT) \
+      ../vhdl/vhdl$(LIBEXT)
 
 ifneq ($(BUILD_ENV),MSVC)
-OBJ += ../new-ic3/new-ic3$(LIBEXT)
-OBJ += ../ic3/libic3$(LIBEXT)
-OBJ += ../ic3/minisat/build/release/lib/libminisat.a
+OBJ += ../ic3/ic3$(LIBEXT)
+OBJ += ../old-ic3/libold-ic3$(LIBEXT)
+OBJ += ../old-ic3/minisat/build/release/lib/libminisat.a
+endif
+
+# the Lean front end (../lean-frontend/Makefile)
+ifdef LEAN_FRONTEND
+LIBS += -lpthread -ldl -lrt -lm
 endif
 
 ifdef MODULE_INTERPOLATION
@@ -107,11 +119,6 @@ $(GIT_INFO_FILE):
 KNOWN_RELEASE_INFO = $(shell cat $(GIT_INFO_FILE) 2>/dev/null)
 ifneq ($(RELEASE_INFO), $(KNOWN_RELEASE_INFO))
 .PHONY: $(GIT_INFO_FILE)
-endif
-
-ifneq ($(wildcard ../vhdl/Makefile),)
-  OBJ += ../vhdl/vhdl$(LIBEXT)
-  CXXFLAGS += -DHAVE_VHDL
 endif
 
 CLEANFILES = $(GIT_INFO_FILE) ebmc$(EXEEXT)

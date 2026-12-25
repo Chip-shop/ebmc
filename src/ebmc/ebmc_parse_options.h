@@ -26,7 +26,8 @@ Author: Daniel Kroening, kroening@kroening.com
   "(modules-xml):"                                                             \
   "(show-properties)(property):p:(trace)(waveform)(numbered-trace)"            \
   "(dimacs)(module):(top):"                                                    \
-  "(po)(cegar)(k-induction)(witness-lasso):(witness-lasso-memory):"            \
+  "(po)(cegar)(k-induction)(joint-induction)"                                  \
+  "(witness-lasso):(witness-lasso-memory):"                                    \
   "(finite-prefix)(2pi)(bound2):"                                              \
   "(outfile):(xml-ui)(verbosity):(gui)"                                        \
   "(json-modules):(json-properties):(json-result):"                            \
@@ -34,10 +35,11 @@ Author: Daniel Kroening, kroening@kroening.com
   "(reset):(ignore-initial)(initial-zero)"                                     \
   "(version)(verilog-rtl)(verilog-netlist)"                                    \
   "(compute-interpolant)(interpolation)(interpolation-vmcai)"                  \
-  "(ic3)(new-ic3)(property):(constr)(h)(new-mode)(aiger)(btor2)"               \
+  "(ic3)(new-ic3)(old-ic3)(property):(constr)(h)(new-mode)"                    \
+  "(aiger)(btor2)"                                                             \
   "(interpolation-word)(interpolator):(bdd)"                                   \
   "(ranking-function):"                                                        \
-  "(smt2)(bitwuzla)(boolector)(cvc3)(cvc4)(cvc5)(mathsat)(yices)(z3)"          \
+  "(smt2)(bitwuzla)(boolector)(cvc5)(mathsat)(yices)(z3)"                      \
   "(minisat)(cadical)(ipasir)"                                                 \
   "(aig)(stop-induction)(stop-minimize)(start):(coverage)(naive)"              \
   "(simple-netlist)"                                                           \
@@ -46,17 +48,21 @@ Author: Daniel Kroening, kroening@kroening.com
   "(random-traces)(trace-steps):(random-seed):(traces):"                       \
   "(random-trace)(random-waveform)(trace-assumptions)"                         \
   "(bmc-with-assumptions)"                                                     \
-  "(coi)(coi-seed)(coi-cert-dir):(ic3-cert-dir):"                              \
+  "(coi)(coi-seed)(coi-cert-dir):"                                             \
   "(liveness-to-safety)(buechi)"                                               \
   "f:"                                                                         \
   "I:(incdir):D:(define):"                                                     \
   "I:(incdir):D:"                                                              \
   "l:(libfile):"                                                               \
   "y:(libdir):(libext):"                                                       \
-  "(preprocess)(systemverilog)(vl2smv-extensions)"                             \
+  "(preprocess)E(systemverilog)(vl2smv-extensions)"                            \
+  "(1800-2023)(1800-2017)(1800-2012)(1800-2009)(1800-2005)"                    \
+  "(1364-2005)(1364-2001)(1364-2001-noconfig)(1364-1995)"                      \
   "(warn-implicit-nets)(allow-constant-oob-read)"                              \
   "(undriven):(undriven-report)"                                               \
   "(cutpoint):"                                                                \
+  "(lean-frontend)"                                                            \
+  "(tla-config):(tla-int-width):(tla-strict)"                                  \
   "(resident-worker)(resident-encoding):"
 
 /// all command-line options, with those of the registered typed front ends

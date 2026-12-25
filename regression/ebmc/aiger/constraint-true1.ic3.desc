@@ -1,6 +1,6 @@
 CORE
 constraint-true1.aag
---new-ic3
+--ic3
 ^\[.*\] .*: PROVED$
 ^EXIT=0$
 ^SIGNAL=0$

@@ -28,18 +28,38 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "verilog_bits.h"
 #include "verilog_expr.h"
 #include "verilog_initializer.h"
+#include "verilog_layout.h"
 #include "verilog_types.h"
 
 #include <algorithm>
 #include <optional>
 #include <unordered_map>
 
-/// Lowers
-/// * the three Verilog real types to floatbv;
-/// * Verilog integer to signedbv[32]
+/// The type of the lowered representation of a variable or net of the
+/// given Verilog type, which is also the type of lowered expressions
+/// that are not operands of operators, e.g. symbols and array elements:
+/// * the three Verilog real types become floatbv;
+/// * Verilog integer becomes signedbv[32];
+/// * four-valued vector types are modelled two-valued, as unsignedbv or
+///   signedbv of the same width; the x/z values are dropped. An unsigned
+///   single bit without a declared range becomes bool (make_two_valued).
+///   Aggregate types are lowered member-wise.
+/// * chandle and event become their encoding.
+/// * enums become the lowered base type, see
+///   verilog_enum_typet::annotated_base_type.
+/// Four-valued values that do contain x/z, e.g. literals, are lowered to
+/// the aval/bval encoding, see aval_bval_encoding.h.
 typet verilog_lowering(typet type)
 {
-  if(type.id() == ID_verilog_real || type.id() == ID_verilog_realtime)
+  if(type.id() == ID_verilog_enum)
+  {
+    auto &enum_type = to_verilog_enum_type(type);
+    auto result = verilog_lowering(enum_type.base_type());
+    result.set(ID_C_verilog_type, ID_verilog_enum);
+    result.set(ID_C_identifier, enum_type.identifier());
+    return result;
+  }
+  else if(type.id() == ID_verilog_real || type.id() == ID_verilog_realtime)
   {
     return ieee_float_spect::double_precision().to_type();
   }
@@ -52,28 +72,11 @@ typet verilog_lowering(typet type)
     return signedbv_typet{32};
   }
   else if(
-    type.id() == ID_verilog_signedbv || type.id() == ID_verilog_unsignedbv)
+    type.id() == ID_verilog_signedbv || type.id() == ID_verilog_unsignedbv ||
+    type.id() == ID_unsignedbv || type.id() == ID_array ||
+    type.id() == ID_struct || type.id() == ID_union)
   {
-    return lower_to_aval_bval(type);
-  }
-  else if(type.id() == ID_struct || type.id() == ID_union)
-  {
-    const auto &fields = to_struct_union_type(std::as_const(type)).components();
-    for(std::size_t i = 0; i < fields.size(); ++i)
-    {
-      auto lowered = verilog_lowering(fields[i].type());
-      if(lowered != fields[i].type())
-        to_struct_union_type(type).components()[i].type() = std::move(lowered);
-    }
-    return type;
-  }
-  else if(type.id() == ID_array)
-  {
-    const auto &element = to_array_type(std::as_const(type)).element_type();
-    auto lowered = verilog_lowering(element);
-    if(lowered != element)
-      to_array_type(type).element_type() = std::move(lowered);
-    return type;
+    return make_two_valued(type);
   }
   else if(type.id() == ID_verilog_chandle)
   {
@@ -87,6 +90,44 @@ typet verilog_lowering(typet type)
     return type;
 }
 
+/// The type of persistent four-state storage: as verilog_lowering, but
+/// four-valued vectors keep their x/z bits in the aval/bval encoding.
+typet verilog_four_state_lowering(typet type)
+{
+  if(type.id() == ID_verilog_enum)
+  {
+    return verilog_four_state_lowering(
+      to_verilog_enum_type(type).annotated_base_type());
+  }
+  else if(type.id() == ID_verilog_signedbv || type.id() == ID_verilog_unsignedbv)
+  {
+    return lower_to_aval_bval(type);
+  }
+  else if(type.id() == ID_struct || type.id() == ID_union)
+  {
+    const auto &fields = to_struct_union_type(std::as_const(type)).components();
+    for(std::size_t i = 0; i < fields.size(); ++i)
+    {
+      auto lowered = verilog_four_state_lowering(fields[i].type());
+      if(lowered != fields[i].type())
+        to_struct_union_type(type).components()[i].type() = std::move(lowered);
+    }
+    return type;
+  }
+  else if(type.id() == ID_array)
+  {
+    const auto &element = to_array_type(std::as_const(type)).element_type();
+    auto lowered = verilog_four_state_lowering(element);
+    if(lowered != element)
+      to_array_type(type).element_type() = std::move(lowered);
+    return type;
+  }
+  else if(type.id() == ID_unsignedbv)
+    return type;
+  else
+    return verilog_lowering(std::move(type));
+}
+
 void verilog_lower_symbol_types(
   symbol_table_baset &symbol_table,
   std::map<irep_idt, typet> *source_types)
@@ -95,24 +136,54 @@ void verilog_lower_symbol_types(
   {
     const auto &symbol = it->second;
 
-    // Parameters are substituted by their value, and types are not
-    // variables.
-    if(symbol.mode != ID_Verilog || symbol.is_macro || symbol.is_type)
+    if(symbol.mode != ID_Verilog || symbol.is_type)
       continue;
 
+    if(symbol.is_macro)
+    {
+      // Parameters are substituted by their value. The back-ends may
+      // still enumerate them, e.g. to show their values in traces, and
+      // hence enum names and parameters of enum type are lowered,
+      // including their value.
+      if(symbol.type.id() == ID_verilog_enum)
+      {
+        auto &writeable_symbol = it.get_writeable_symbol();
+        writeable_symbol.type = verilog_lowering(writeable_symbol.type);
+        if(writeable_symbol.value.is_not_nil())
+        {
+          auto lowered_value = verilog_lowering(writeable_symbol.value);
+
+          // A value with x/z keeps its Verilog encoding, as the
+          // aval/bval encoding cannot be shown.
+          if(is_aval_bval(lowered_value))
+          {
+            auto &value_type = writeable_symbol.value.type();
+            if(value_type.id() == ID_verilog_enum)
+              value_type =
+                to_verilog_enum_type(value_type).annotated_base_type();
+          }
+          else
+            writeable_symbol.value = std::move(lowered_value);
+        }
+      }
+
+      continue;
+    }
+
     auto &type = symbol.type;
+
     if(source_types)
     {
       if(type.id() == ID_module)
       {
         auto &module = it.get_writeable_symbol();
         for(auto &port : to_module_type(module.type).ports())
-          port.type() = verilog_lowering(port.type());
+          port.type() = verilog_four_state_lowering(port.type());
         if(module.value.id() == ID_trans)
           module.value.type() = module.type;
         continue;
       }
-      auto lowered = verilog_lowering(type);
+      auto lowered = verilog_four_state_lowering(type);
       if(lowered != type)
       {
         // Trace renderers have only a namespace. Share the immutable source
@@ -121,11 +192,17 @@ void verilog_lower_symbol_types(
           source_types->emplace(symbol.name, type).first->second;
         lowered.add("#verilog_source_type") = original;
         it.get_writeable_symbol().type = std::move(lowered);
-        continue;
       }
+      continue;
     }
 
-    if(
+    if(type.id() == ID_verilog_enum)
+    {
+      // The lowered type of the base type retains the annotations
+      // that identify the enum, e.g. for showing values in traces.
+      it.get_writeable_symbol().type = verilog_lowering(type);
+    }
+    else if(
       type.id() == ID_verilog_real || type.id() == ID_verilog_shortreal ||
       type.id() == ID_verilog_realtime || type.id() == ID_verilog_chandle ||
       type.id() == ID_verilog_event)
@@ -134,6 +211,37 @@ void verilog_lower_symbol_types(
       auto lowered = verilog_lowering(type);
       lowered.set(ID_C_verilog_type, type.id());
       it.get_writeable_symbol().type = std::move(lowered);
+    }
+    else if(
+      type.id() == ID_verilog_unsignedbv || type.id() == ID_verilog_signedbv ||
+      type.id() == ID_unsignedbv || type.id() == ID_array ||
+      type.id() == ID_struct || type.id() == ID_union)
+    {
+      // The two-valued modelling retains the attributes of the type,
+      // e.g. the Verilog type and the declared range.
+      it.get_writeable_symbol().type = verilog_lowering(type);
+    }
+  }
+
+  if(source_types)
+    return;
+
+  // The ports of a module carry the types of the port symbols; use the
+  // lowered types.
+  for(auto it = symbol_table.begin(); it != symbol_table.end(); it++)
+  {
+    const auto &symbol = it->second;
+
+    if(symbol.mode != ID_Verilog || symbol.type.id() != ID_module)
+      continue;
+
+    auto &ports = to_module_type(it.get_writeable_symbol().type).ports();
+
+    for(auto &port : ports)
+    {
+      auto port_symbol = symbol_table.lookup(port.identifier());
+      if(port_symbol != nullptr)
+        port.type() = port_symbol->type;
     }
   }
 }
@@ -266,6 +374,32 @@ static exprt lower_concatenation_extract(exprt expr)
   return extract(operand, slice->offset, expr.type()).with_source_location(expr);
 }
 
+/// The members of a packed union all have the same width (1800-2017
+/// 7.3.1), but an unpacked union, like a C union, allows members of
+/// different widths, with the union sized to fit its widest member. Any
+/// member as wide as the union itself captures the union's entire
+/// storage, which a narrower member would not; we hence pick such a
+/// member, rather than always the first one, to represent the union as a
+/// bit-vector.
+/// union_typet::find_widest_union_component is not used, since it
+/// computes the width with pointer_offset_bits, which does not know the
+/// widths of the Verilog types; we use verilog_bits instead.
+static const struct_union_typet::componentt &
+widest_union_component(const union_typet &union_type)
+{
+  auto &components = union_type.components();
+  DATA_INVARIANT(
+    !components.empty(), "union type must have at least one field");
+
+  return *std::max_element(
+    components.begin(),
+    components.end(),
+    [](
+      const struct_union_typet::componentt &a,
+      const struct_union_typet::componentt &b)
+    { return verilog_bits(a.type()) < verilog_bits(b.type()); });
+}
+
 exprt from_bitvector(
   const exprt &src,
   const mp_integer &offset,
@@ -330,29 +464,21 @@ exprt from_bitvector(
     exprt::operandst field_values;
     field_values.reserve(struct_type.components().size());
 
-    // start from the top; the first field is the most significant
-    mp_integer component_offset = verilog_bits(dest);
+    auto lower_bits = verilog_struct_component_lower_bits(dest);
 
-    for(auto &component : struct_type.components())
+    for(std::size_t i = 0; i < lower_bits.size(); i++)
     {
-      auto width = verilog_bits(component.type());
-      component_offset -= width;
       // rec. call
-      field_values.push_back(
-        from_bitvector(src, offset + component_offset, component.type()));
+      field_values.push_back(from_bitvector(
+        src, offset + lower_bits[i], struct_type.components()[i].type()));
     }
 
     return struct_exprt{std::move(field_values), struct_type};
   }
   else if(dest.id() == ID_union)
   {
-    // We use the first field of the union.
-    // All fields of a SystemVerilog packed union must have the same width.
     const auto &union_type = to_union_type(dest);
-    DATA_INVARIANT(
-      !union_type.components().empty(),
-      "union type must have at least one field");
-    auto &field = union_type.components().front();
+    auto &field = widest_union_component(union_type);
 
     // rec. call
     auto field_value = from_bitvector(src, offset, field.type());
@@ -369,34 +495,13 @@ exprt from_bitvector(
     element_values.reserve(size_int);
 
     // For packed arrays, we take the index direction into account.
-    bool is_packed =
-      array_type.get(ID_C_verilog_type) == ID_verilog_packed_array;
-
-    mp_integer element_width = verilog_bits(element_type);
-
-    if(is_packed && array_type.get_bool(ID_C_increasing))
+    for(std::size_t index = 0; index < size_int; index++)
     {
-      mp_integer element_offset = verilog_bits(dest);
-
-      for(std::size_t index = 0; index < size_int; index++)
-      {
-        element_offset -= element_width;
-        auto element_value =
-          from_bitvector(src, offset + element_offset, element_type);
-        element_values.push_back(std::move(element_value));
-      }
-    }
-    else
-    {
-      mp_integer element_offset = 0;
-
-      for(std::size_t index = 0; index < size_int; index++)
-      {
-        auto element_value =
-          from_bitvector(src, offset + element_offset, element_type);
-        element_values.push_back(std::move(element_value));
-        element_offset += element_width;
-      }
+      auto element_value = from_bitvector( // rec. call
+        src,
+        offset + verilog_array_element_lower_bit(array_type, index),
+        element_type);
+      element_values.push_back(std::move(element_value));
     }
 
     return array_exprt{std::move(element_values), array_type};
@@ -411,8 +516,7 @@ exprt from_bitvector(
         lower_to_aval_bval(dest)};
     }
     // IEEE 1800-2017 6.11.2: both X and Z become zero in a two-state field.
-    return extract(
-      bitand_exprt{aval(src), bitnot_exprt{bval(src)}}, offset, dest);
+    return extract(known_ones(src), offset, dest);
   }
   else if(is_four_valued(dest))
   {
@@ -584,10 +688,7 @@ exprt to_bitvector(const exprt &src)
   else if(src_type.id() == ID_union)
   {
     const auto &union_type = to_union_type(src_type);
-    DATA_INVARIANT(
-      !union_type.components().empty(),
-      "union type must have at least one field");
-    auto &field = union_type.components().front();
+    auto &field = widest_union_component(union_type);
     auto member = member_exprt{src, field};
     return to_bitvector(member); // rec. call
   }
@@ -601,23 +702,12 @@ exprt to_bitvector(const exprt &src)
 
     // For packed arrays, we take the index direction into account.
     // Concatenation puts the most significant first.
-    bool is_packed =
-      array_type.get(ID_C_verilog_type) == ID_verilog_packed_array;
-
-    // The element indices have the index type of the Verilog array, which
-    // is the type of non-constant indices and of the positions of array
-    // updates. An index of type integer would make the simplification of
-    // (a WITH [i:=v])[j] compare an integer-typed cast of i with j, which
-    // the bit-level flattening cannot convert.
-    const typet index_type =
-      array_type.find(ID_offset).is_nil()
-        ? typet{integer_typet{}}
-        : to_verilog_array_type(array_type).index_type();
+    bool element_zero_first = verilog_array_element_zero_is_msb(array_type);
 
     // An array constructor: use its operands, rather than index
     // expressions on the constructor, which would replicate the entire
     // constructor once per element.
-    auto element = [&src, &index_type](std::size_t index) -> exprt
+    auto element = [&src, &array_type](std::size_t index) -> exprt
     {
       if(src.id() == ID_array)
       {
@@ -627,10 +717,11 @@ exprt to_bitvector(const exprt &src)
         return src.operands()[index];
       }
       else
-        return index_exprt{src, from_integer(index, index_type)};
+        return index_exprt{
+          src, from_integer(index, verilog_array_index_type(array_type))};
     };
 
-    if(is_packed && array_type.get_bool(ID_C_increasing))
+    if(element_zero_first)
     {
       for(std::size_t index = 0; index < size_int; index++)
         element_values.push_back(to_bitvector(element(index))); // rec. call
@@ -678,10 +769,24 @@ exprt verilog_lowering_system_function(const function_call_exprt &call)
 
   if(base_name == "$signed" || base_name == "$unsigned")
   {
-    // lower to typecast
     DATA_INVARIANT(
       arguments.size() == 1, id2string(base_name) + " takes one argument");
-    return verilog_lowering_cast(typecast_exprt{arguments[0], call.type()});
+
+    if(is_aval_bval(arguments[0]))
+    {
+      // Change the signedness annotation in the aval/bval type.
+      auto result = arguments[0];
+      result.type().set(
+        ID_C_verilog_aval_bval,
+        base_name == "$signed" ? ID_verilog_signedbv : ID_verilog_unsignedbv);
+      return result;
+    }
+    else
+    {
+      // lower to typecast
+      return verilog_lowering_cast(typecast_exprt{
+        arguments[0], two_valued_vector_type(call.type())});
+    }
   }
   else if(base_name == "$value$plusargs" || base_name == "$test$plusargs")
   {
@@ -748,11 +853,19 @@ exprt verilog_lowering_system_function(const function_call_exprt &call)
       typecast_exprt{arguments[0], bv_typet{32}}, call.type()};
   }
   else
-    return call;
+  {
+    // Left for later, e.g. $past; the type is lowered.
+    auto result = call;
+    result.type() = verilog_lowering(call.type());
+    return std::move(result);
+  }
 }
 
-exprt verilog_lowering_cast(typecast_exprt expr)
+/// With \p four_state, the members of an aggregate keep x/z bits, see
+/// verilog_four_state_lowering.
+static exprt verilog_lowering_cast(typecast_exprt expr, bool four_state)
 {
+  // The operand is lowered already; the type is the Verilog type.
   auto &src_type = expr.op().type();
   auto &dest_type = expr.type();
 
@@ -779,20 +892,10 @@ exprt verilog_lowering_cast(typecast_exprt expr)
         .to_expr()};
   }
 
-  if(from_real && is_four_valued(dest_type))
-  {
-    // the two-valued integer first
-    const auto encoded_type = lower_to_aval_bval(dest_type);
-    return aval_bval_conversion(
-      verilog_lowering_cast(
-        typecast_exprt{expr.op(), aval_bval_underlying(encoded_type)}),
-      encoded_type);
-  }
-
   // float to int
   if(
-    from_real &&
-    (dest_type.id() == ID_signedbv || dest_type.id() == ID_unsignedbv))
+    from_real && (dest_type.id() == ID_signedbv ||
+                  dest_type.id() == ID_unsignedbv || is_four_valued(dest_type)))
   {
     // 1800-2017 6.12.2 requires rounding away from zero when converting
     // to integers.
@@ -804,7 +907,7 @@ exprt verilog_lowering_cast(typecast_exprt expr)
       rti,
       ieee_floatt::rounding_mode_expr(
         ieee_floatt::rounding_modet::ROUND_TO_ZERO),
-      verilog_lowering(dest_type)};
+      two_valued_vector_type(dest_type)};
     return std::move(new_cast);
   }
 
@@ -830,7 +933,15 @@ exprt verilog_lowering_cast(typecast_exprt expr)
 
   if(is_aval_bval(src_type))
   {
+    // When casting a four-valued scalar to bool,
+    // 'true' is defined as a "nonzero known value" (1800-2017 12.4).
     if(
+      dest_type.id() == ID_bool || dest_type.id() == ID_unsignedbv ||
+      dest_type.id() == ID_signedbv || is_four_valued(dest_type))
+    {
+      return aval_bval(expr);
+    }
+    else if(
       dest_type.id() == ID_struct || dest_type.id() == ID_union ||
       (dest_type.id() == ID_array &&
        to_verilog_array_type(dest_type).is_packed()))
@@ -838,65 +949,94 @@ exprt verilog_lowering_cast(typecast_exprt expr)
       auto width = numeric_cast_v<std::size_t>(verilog_bits(dest_type));
       const auto resized = aval_bval_conversion(
         expr.op(), lower_to_aval_bval(verilog_unsignedbv_typet{width}));
-      return from_bitvector(resized, 0, dest_type);
+      return from_bitvector(
+        resized, 0, four_state ? dest_type : verilog_lowering(dest_type));
     }
-    // When casting a four-valued scalar to bool,
-    // 'true' is defined as a "nonzero known value" (1800-2017 12.4).
-    return aval_bval(expr);
+    else
+    {
+      // use the aval
+      expr.op() = aval_underlying(expr.op());
+    }
+  }
+
+  if(is_four_valued(dest_type))
+  {
+    // The operand is two-valued, and so is the result, which gets the
+    // type of the two-valued modelling of the four-valued type.
+    auto two_valued_dest_type = verilog_lowering(dest_type);
+
+    if(
+      src_type.id() == ID_struct || src_type.id() == ID_union ||
+      src_type.id() == ID_array)
+    {
+      return extract(to_bitvector(expr.op()), 0, two_valued_dest_type);
+    }
+    else if(
+      two_valued_dest_type.id() == ID_bool && src_type.id() != ID_bool &&
+      verilog_bits_opt(src_type).value_or(1) != 1)
+    {
+      // A cast to a single bit truncates (1800-2017 10.7), unlike a cast
+      // to bool.
+      return extractbit_exprt{expr.op(), from_integer(0, integer_typet{})};
+    }
+    else
+      return typecast_exprt::conditional_cast(expr.op(), two_valued_dest_type);
+  }
+  else if(
+    dest_type.id() == ID_struct || dest_type.id() == ID_union ||
+    dest_type.id() == ID_array)
+  {
+    auto lowered_dest_type =
+      four_state ? dest_type : verilog_lowering(dest_type);
+
+    // from_bitvector requires a bit-vector source; a packed aggregate
+    // operand must be flattened first (1800-2017 7.2.1/7.4.1).
+    if(
+      src_type.id() == ID_struct || src_type.id() == ID_union ||
+      src_type.id() == ID_array)
+    {
+      if(src_type.full_eq(lowered_dest_type))
+        return expr.op();
+      return from_bitvector(to_bitvector(expr.op()), 0, lowered_dest_type);
+    }
+    else
+      return from_bitvector(expr.op(), 0, lowered_dest_type);
   }
   else
   {
     if(
-      dest_type.id() == ID_verilog_unsignedbv ||
-      dest_type.id() == ID_verilog_signedbv)
+      src_type.id() == ID_struct || src_type.id() == ID_union ||
+      src_type.id() == ID_array)
     {
-      auto aval_bval_type = lower_to_aval_bval(dest_type);
-      return aval_bval_conversion(expr.op(), aval_bval_type);
-    }
-    else if(
-      dest_type.id() == ID_struct || dest_type.id() == ID_union ||
-      dest_type.id() == ID_array)
-    {
-      // from_bitvector requires a bit-vector source; a packed aggregate
-      // operand must be flattened first (1800-2017 7.2.1/7.4.1).
-      if(
-        src_type.id() == ID_struct || src_type.id() == ID_union ||
-        src_type.id() == ID_array)
+      // 'true' is a nonzero value (1800-2017 12.4), not bit 0
+      if(dest_type.id() == ID_bool)
       {
-        return from_bitvector(to_bitvector(expr.op()), 0, dest_type);
+        auto width = numeric_cast_v<std::size_t>(verilog_bits(src_type));
+        return typecast_exprt{
+          extract(to_bitvector(expr.op()), 0, unsignedbv_typet{width}),
+          dest_type};
       }
-      else
-        return from_bitvector(expr.op(), 0, dest_type);
-    }
-    else
-    {
-      if(
-        src_type.id() == ID_struct || src_type.id() == ID_union ||
-        src_type.id() == ID_array)
-      {
-        // 'true' is a nonzero value (1800-2017 12.4), not bit 0
-        if(dest_type.id() == ID_bool)
-        {
-          auto width = numeric_cast_v<std::size_t>(verilog_bits(src_type));
-          return typecast_exprt{
-            extract(to_bitvector(expr.op()), 0, unsignedbv_typet{width}),
-            dest_type};
-        }
 
-        return extract(to_bitvector(expr.op()), 0, dest_type);
-      }
+      return extract(to_bitvector(expr.op()), 0, dest_type);
     }
   }
 
-  return std::move(expr);
+  // A cast that does not change the (lowered) type is dropped, and so is
+  // a cast that undoes a cast of the same width.
+  return typecast_exprt::conditional_cast(expr.op(), dest_type);
+}
+
+exprt verilog_lowering_cast(typecast_exprt expr)
+{
+  return verilog_lowering_cast(std::move(expr), false);
 }
 
 /// The value of a packed array element that is read with a constant,
 /// out-of-range index (1800-2017 11.5.1): x for a four-state element,
 /// 0 for a two-state element.
-static exprt packed_out_of_range_element(const exprt &expr)
+static exprt
+packed_out_of_range_element(const exprt &expr, const typet &type)
 {
-  const typet &type = expr.type();
   const auto width = numeric_cast_v<std::size_t>(verilog_bits(type));
   if(expr.get_bool("#constant_oob_read_zero"))
     return from_bitvector(from_integer(0, unsignedbv_typet{width}), 0, type);
@@ -916,22 +1056,11 @@ static exprt lower_packed_array_slice(
   auto &src_array_type = to_verilog_array_type(src.type());
   auto &result_array_type = to_verilog_array_type(result_type);
 
-  auto src_offset = src_array_type.offset();
-  auto src_size = src_array_type.size_int();
-  auto element_width = verilog_bits(src_array_type.element_type());
-
   // Flatten the source packed array to a bit vector.
   auto bv = to_bitvector(src);
 
-  // Lowest internal bit of the selected sub-array, following the
-  // element-to-bit mapping used by to_bitvector/from_bitvector and
-  // the write side (decompose_lhs in verilog_rtl.cpp).
-  mp_integer offset_in_bv;
-
-  if(src_array_type.increasing())
-    offset_in_bv = (src_size - 1 - (msb - src_offset)) * element_width;
-  else
-    offset_in_bv = (lsb - src_offset) * element_width;
+  // Lowest internal bit of the selected sub-array, see verilog_layout.h.
+  auto offset_in_bv = verilog_packed_array_lower_bit(src_array_type, lsb, msb);
 
   return from_bitvector(bv, offset_in_bv, result_array_type);
 }
@@ -949,8 +1078,6 @@ static exprt lower_unpacked_array_slice(
   const mp_integer &msb,
   const typet &result_type)
 {
-  auto src_offset = src_array_type.offset();
-  auto src_size = src_array_type.size_int();
   auto &element_type = src_array_type.element_type();
   auto index_type = src_array_type.index_type();
   auto slice_size = msb - lsb + 1;
@@ -966,10 +1093,7 @@ static exprt lower_unpacked_array_slice(
   // Internal element index of a declared index v in the source: elements
   // are stored starting from the left index of the declared range.
   auto src_internal = [&](const mp_integer &v)
-  {
-    return src_array_type.increasing() ? (v - src_offset)
-                                       : (src_offset + src_size - 1 - v);
-  };
+  { return verilog_unpacked_array_element_index(src_array_type, v); };
 
   // The result array stores its elements starting from its own left index.
   // Element j (j=0..slice_size-1) of the result corresponds to the Verilog
@@ -1042,10 +1166,199 @@ static exprt lower_real_arithmetic(const multi_ary_exprt &expr)
   return result;
 }
 
+/// True iff the type is one of the types that a lowered two-valued
+/// operand may have.
+static bool is_two_valued_vector_or_bool(const typet &type)
+{
+  return type.id() == ID_bool || type.id() == ID_unsignedbv ||
+         type.id() == ID_signedbv;
+}
+
+/// The type of a lowered operand of an operator with the given Verilog
+/// type, when it is not aval/bval encoded: a four-valued vector type
+/// becomes the two-valued vector type of the same width.
+static typet two_valued_operand_type(const typet &verilog_type)
+{
+  if(is_four_valued(verilog_type))
+    return two_valued_vector_type(verilog_type);
+  else
+    return verilog_type;
+}
+
+/// Cast the lowered expression \p op to the lowered type \p type, if both
+/// are Booleans or two-valued vectors of the same width. A cast that
+/// undoes a cast of the same width is dropped.
+static exprt coerce_to_type(exprt op, const typet &type)
+{
+  // a mutable access detaches the shared operand
+  if(std::as_const(op).type() == type)
+    return op;
+
+  // 1800-2017 6.11.2: x and z become zero
+  if(is_aval_bval(op) && is_two_valued_vector_or_bool(type))
+    return aval_bval(typecast_exprt{std::move(op), type});
+
+  if(op.id() == ID_typecast)
+  {
+    auto &inner = to_typecast_expr(op).op();
+    if(
+      inner.type() == type && is_two_valued_vector_or_bool(op.type()) &&
+      verilog_bits_opt(op.type()) == verilog_bits_opt(type))
+    {
+      return inner;
+    }
+  }
+
+  if(
+    !is_two_valued_vector_or_bool(type) ||
+    (!is_two_valued_vector_or_bool(op.type()) && op.type().id() != ID_bv))
+  {
+    return op;
+  }
+
+  return typecast_exprt::conditional_cast(std::move(op), type);
+}
+
+/// The lowering of a symbol of a single-bit type yields a Boolean, and the
+/// lowering of an operator yields a vector. The type checker inserts casts
+/// between these only when it sees both; it now sees the four-valued
+/// vector type on both. Hence, cast the lowered operand \p op to the
+/// two-valued type of its Verilog type \p verilog_type, if needed.
+static exprt coerce_two_valued(exprt op, const typet &verilog_type)
+{
+  if(is_aval_bval(op))
+    return op;
+
+  auto target = two_valued_operand_type(verilog_type);
+
+  if(!is_two_valued_vector_or_bool(target))
+    return op;
+
+  const auto &op_type = std::as_const(op).type();
+
+  if(!is_two_valued_vector_or_bool(op_type) && op_type.id() != ID_bv)
+    return op;
+
+  if(op_type == target)
+    return op;
+
+  DATA_INVARIANT(
+    verilog_bits_opt(op.type()).value_or(0) ==
+        verilog_bits_opt(target).value_or(0) ||
+      op.type().id() == ID_bv,
+    "lowered operand must have the width of its Verilog type");
+
+  return coerce_to_type(std::move(op), target);
+}
+
+/// The aval/bval encoding of the lowered operand \p op, whose Verilog type
+/// is \p verilog_type.
+static exprt to_aval_bval(exprt op, const typet &verilog_type)
+{
+  if(is_aval_bval(op))
+    return op;
+  else if(is_four_valued(verilog_type))
+  {
+    return aval_bval_conversion(
+      coerce_two_valued(std::move(op), verilog_type),
+      lower_to_aval_bval(verilog_type));
+  }
+  else
+    return op;
+}
+
+/// The two-valued constant for the given four-valued constant, which must
+/// not contain x/z.
+static constant_exprt
+two_valued_constant(const constant_exprt &aval_bval_constant, const typet &type)
+{
+  PRECONDITION(is_four_valued(type));
+  PRECONDITION(!aval_bval_has_xz(aval_bval_constant));
+  auto width = to_bitvector_type(type).get_width();
+  auto aval = bvrep2integer(aval_bval_constant.get_value(), 2 * width, false) %
+              power(2, width);
+  // interpret as signed if the type is signed
+  if(type.id() == ID_verilog_signedbv && aval >= power(2, width - 1))
+    aval -= power(2, width);
+  return from_integer(aval, two_valued_vector_type(type));
+}
+
+/// Map the lowered Verilog index of a packed array element select to the
+/// internal, zero-based element index, i.e., the declared index minus the
+/// lowest declared index. The lower bound is subtracted in a signed type that
+/// holds the full index value, before any narrowing, so that an index outside
+/// the declared range cannot wrap around onto a valid element. Every
+/// out-of-range index is mapped to the internal index `size`, which is out of
+/// bounds of the internal array.
+static exprt packed_array_internal_index(
+  const verilog_array_typet &array_type,
+  const exprt &verilog_index)
+{
+  // For a four-valued index, the aval part carries the numeric value
+  // (as for unpacked arrays).
+  const exprt index_value =
+    is_aval_bval(verilog_index.type()) ? aval(verilog_index) : verilog_index;
+
+  const auto size = array_type.size_int();
+  const auto offset = array_type.offset();
+
+  // Holds the valid internal indices 0..size-1 and the marker `size`.
+  const unsignedbv_typet internal_type{address_bits(size + 1)};
+  const auto out_of_range = from_integer(size, internal_type);
+
+  if(index_value.is_constant())
+  {
+    auto index_int = numeric_cast<mp_integer>(to_constant_expr(index_value));
+    if(index_int.has_value())
+    {
+      const mp_integer internal = *index_int - offset;
+      if(internal >= 0 && internal < size)
+        return from_integer(internal, internal_type);
+      else
+        return out_of_range;
+    }
+  }
+
+  const std::size_t index_width =
+    can_cast_type<bitvector_typet>(index_value.type())
+      ? to_bitvector_type(index_value.type()).get_width()
+      : 1;
+
+  // Every value of an unsigned index selects an element when the range
+  // starts at 0 and has an element for each value.
+  if(
+    offset == 0 &&
+    (index_value.type().id() == ID_unsignedbv ||
+     index_value.type().id() == ID_bool) &&
+    power(2, index_width) <= size)
+  {
+    return typecast_exprt{index_value, array_type.index_type()};
+  }
+
+  // A signed type wide enough for the index value, the bounds and their
+  // difference, so that neither the conversion nor the subtraction wraps.
+  const mp_integer magnitude = offset < 0 ? -offset : offset;
+  const signedbv_typet wide_type{
+    std::max(index_width, address_bits(magnitude + size + 1)) + 2};
+
+  exprt internal = typecast_exprt{index_value, wide_type};
+  if(offset != 0)
+    internal = minus_exprt{internal, from_integer(offset, wide_type)};
+
+  auto in_range = and_exprt{
+    binary_relation_exprt{internal, ID_ge, from_integer(0, wide_type)},
+    binary_relation_exprt{internal, ID_lt, from_integer(size, wide_type)}};
+
+  return if_exprt{
+    std::move(in_range), typecast_exprt{internal, internal_type}, out_of_range};
+}
+
 /// The result for each node visited, with the node to keep it alive. Values
 /// share subexpressions: as a tree, they can be exponentially larger.
 using lowering_memot =
   std::unordered_map<const void *, std::pair<exprt, exprt>>;
+
+static exprt lower_node(const exprt &verilog_expr, exprt expr, bool four_state);
 
 static exprt verilog_lowering(exprt expr, lowering_memot &memo)
 {
@@ -1074,12 +1387,16 @@ static exprt verilog_lowering(exprt expr, lowering_memot &memo)
     }
   }
 
-  // A mutable operands() access detaches a shared expression, even a leaf.
-  // Keep its storage (including annotations) until a child changes.
-  const auto &node = std::as_const(expr);
-  for(std::size_t i = 0; i < node.operands().size(); ++i)
+  // The Verilog types of the expression and of the operands are needed
+  // after lowering the operands. This is a shallow copy.
+  const exprt verilog_expr = expr;
+
+  // Do the operands recursively. A mutable operands() access detaches a
+  // shared expression, even a leaf. Keep its storage (including annotations)
+  // until a child changes.
+  for(std::size_t i = 0; i < verilog_expr.operands().size(); ++i)
   {
-    const exprt op = node.operands()[i];
+    const exprt &op = verilog_expr.operands()[i];
     auto entry = memo.find(&op.read());
     if(entry == memo.end())
       entry =
@@ -1090,13 +1407,23 @@ static exprt verilog_lowering(exprt expr, lowering_memot &memo)
       expr.operands()[i] = lowered;
   }
 
-  return verilog_lowering_node(std::move(expr));
+  // A node that is not changed keeps its storage: accesses to its operands
+  // and types have detached it and them.
+  auto result = lower_node(verilog_expr, std::move(expr), false);
+  return result.full_eq(verilog_expr) ? verilog_expr : result;
 }
 
 exprt verilog_lowering(exprt expr)
 {
   lowering_memot memo;
   return verilog_lowering(std::move(expr), memo);
+}
+
+exprt verilog_lowering_node(exprt expr)
+{
+  // the encoding of the operands follows their type, and so does the result
+  const exprt verilog_expr = expr;
+  return lower_node(verilog_expr, std::move(expr), true);
 }
 
 static exprt numeric_index(exprt);
@@ -1206,7 +1533,7 @@ static exprt four_state_select(const exprt &expr)
     if(write)
       return updated;
     return array_exprt{
-      std::move(elements), to_array_type(verilog_lowering(result))};
+      std::move(elements), to_array_type(verilog_four_state_lowering(result))};
   }
 
   const auto plane =
@@ -1252,7 +1579,7 @@ exprt verilog_four_state_lowering(exprt expr)
     return expr;
   if(expr.id() == ID_symbol || expr.id() == ID_next_symbol)
   {
-    expr.type() = verilog_lowering(expr.type());
+    expr.type() = verilog_four_state_lowering(expr.type());
     return expr;
   }
 
@@ -1292,8 +1619,7 @@ exprt verilog_four_state_lowering(exprt expr)
       offset,
       is_four_valued(expr) ? expr.type() : typet{verilog_unsignedbv_typet{1}});
     if(expr.type().id() == ID_bool)
-      return extractbit_exprt{
-        bitand_exprt{aval(value), bitnot_exprt{bval(value)}}, 0};
+      return extractbit_exprt{known_ones(value), 0};
     return value;
   }
 
@@ -1313,10 +1639,11 @@ exprt verilog_four_state_lowering(exprt expr)
       return has_xz(value);
     if(is_aval_bval(value))
       value = typecast_exprt{
-        bitand_exprt{aval(value), bitnot_exprt{bval(value)}},
-        unsignedbv_typet{aval_bval_width(value.type())}};
+        known_ones(value), unsignedbv_typet{aval_bval_width(value.type())}};
     return popcount_exprt{std::move(value), call.type()};
   }
+
+  const exprt verilog_expr = expr;
 
   for(auto &op : expr.operands())
     op = verilog_four_state_lowering(std::move(op));
@@ -1328,14 +1655,14 @@ exprt verilog_four_state_lowering(exprt expr)
     // Truth conversion tests all known ones. Assignment to bit is sized
     // separately and consumes only the least significant known one.
     const auto &op = to_typecast_expr(expr).op();
-    auto known = bitand_exprt{aval(op), bitnot_exprt{bval(op)}};
+    auto known = known_ones(op);
     return notequal_exprt{known, to_bv_type(known.type()).all_zeros_expr()};
   }
   if(
     (id == ID_verilog_logical_equality ||
      id == ID_verilog_logical_inequality) &&
     expr.operands().front().type().id() == ID_floatbv)
-    return verilog_lowering_node(std::move(expr));
+    return lower_node(verilog_expr, std::move(expr), true);
   if(
     id == ID_verilog_logical_equality || id == ID_verilog_logical_inequality ||
     id == ID_verilog_wildcard_equality ||
@@ -1373,7 +1700,7 @@ exprt verilog_four_state_lowering(exprt expr)
       id == ID_shl || id == ID_lshr || id == ID_ashr || id == ID_replication ||
       id == ID_lt || id == ID_le || id == ID_gt || id == ID_ge ||
       id == ID_and || id == ID_or)
-      return verilog_lowering_node(std::move(expr));
+      return lower_node(verilog_expr, std::move(expr), true);
   }
   if(id == ID_verilog_case_equality || id == ID_verilog_case_inequality)
   {
@@ -1393,7 +1720,7 @@ exprt verilog_four_state_lowering(exprt expr)
     id == ID_array_of || id == ID_with || id == ID_index || id == ID_if ||
     id == ID_struct || id == ID_member)
   {
-    expr.type() = verilog_lowering(expr.type());
+    expr.type() = verilog_four_state_lowering(expr.type());
     return expr;
   }
   // A new operator must opt in before it can consume a packed operand.
@@ -1409,71 +1736,7 @@ exprt verilog_four_state_lowering(exprt expr)
        [](const exprt &op) { return is_aval_bval(op); })))
     throw ebmc_errort{}.with_exit_code(2).with_location(expr.source_location())
       << "unsupported four-state operator " << id;
-  return verilog_lowering_node(std::move(expr));
-}
-
-/// Map the (lowered) Verilog index of a packed array element select to
-/// the internal, zero-based element index used by from_bitvector.
-/// The lower bound is subtracted in a signed type that holds the full
-/// index value, before any narrowing, so that an index outside the
-/// declared range cannot wrap around onto a valid element. Every
-/// out-of-range index is mapped to the internal index `size`, which is
-/// out of bounds of the internal array; the value read is then the one
-/// the existing index_exprt semantics give for out-of-bounds accesses.
-static exprt packed_array_internal_index(
-  const verilog_array_typet &array_type,
-  const exprt &verilog_index)
-{
-  // The index operand has already been lowered; for a four-valued index
-  // this is an aval/bval encoding, from which the aval part carries the
-  // numeric value (as for unpacked arrays).
-  const exprt index_value =
-    is_aval_bval(verilog_index.type()) ? aval(verilog_index) : verilog_index;
-
-  const auto size = array_type.size_int();
-  const auto offset = array_type.offset();
-
-  // Holds the valid internal indices 0..size-1 and the marker `size`.
-  const unsignedbv_typet internal_type{
-    numeric_cast_v<std::size_t>(address_bits(size + 1))};
-  const auto out_of_range = from_integer(size, internal_type);
-
-  if(index_value.is_constant())
-  {
-    auto index_int = numeric_cast<mp_integer>(to_constant_expr(index_value));
-    if(index_int.has_value())
-    {
-      const mp_integer internal = *index_int - offset;
-      if(internal >= 0 && internal < size)
-        return from_integer(internal, internal_type);
-      else
-        return out_of_range;
-    }
-  }
-
-  // A signed type wide enough for the index value, the bounds and their
-  // difference, so that neither the conversion nor the subtraction wraps.
-  const std::size_t index_width =
-    can_cast_type<bitvector_typet>(index_value.type())
-      ? to_bitvector_type(index_value.type()).get_width()
-      : 1;
-  const mp_integer magnitude = offset < 0 ? -offset : offset;
-  const signedbv_typet wide_type{
-    std::max(
-      index_width,
-      numeric_cast_v<std::size_t>(address_bits(magnitude + size + 1))) +
-    2};
-
-  exprt internal = typecast_exprt{index_value, wide_type};
-  if(offset != 0)
-    internal = minus_exprt{internal, from_integer(offset, wide_type)};
-
-  auto in_range = and_exprt{
-    binary_relation_exprt{internal, ID_ge, from_integer(0, wide_type)},
-    binary_relation_exprt{internal, ID_lt, from_integer(size, wide_type)}};
-
-  return if_exprt{
-    std::move(in_range), typecast_exprt{internal, internal_type}, out_of_range};
+  return lower_node(verilog_expr, std::move(expr), true);
 }
 
 std::optional<exprt> index_in_range(
@@ -1526,11 +1789,14 @@ static exprt numeric_index(exprt index)
   return index;
 }
 
-/// The bit of a vector at a Verilog index, without a range check
-static extractbit_exprt vector_bit(const exprt &src, exprt index)
+/// The position of the bit of a vector at a Verilog index, without a range
+/// check: an index that is out of range aliases a valid bit
+static exprt vector_bit_position(
+  exprt index,
+  const mp_integer &width,
+  const mp_integer &offset,
+  bool increasing)
 {
-  const auto width = verilog_bits(src.type());
-  const auto offset = to_verilog_vector_type(src.type()).offset();
   if(verilog_bits_opt(index.type()).has_value())
   {
     index =
@@ -1538,9 +1804,9 @@ static extractbit_exprt vector_bit(const exprt &src, exprt index)
   }
   if(offset != 0)
     index = minus_exprt{index, from_integer(offset, index.type())};
-  if(src.type().get_bool(ID_C_increasing))
+  if(increasing)
     index = minus_exprt{from_integer(width - 1, index.type()), index};
-  return extractbit_exprt{src, std::move(index)};
+  return index;
 }
 
 exprt verilog_lower_bit_select_lvalue(exprt expr)
@@ -1548,26 +1814,117 @@ exprt verilog_lower_bit_select_lvalue(exprt expr)
   PRECONDITION(expr.id() == ID_verilog_bit_select);
   const auto &bit_select = to_verilog_bit_select_expr(expr);
   PRECONDITION(bit_select.src().type().id() != ID_array);
-  return vector_bit(bit_select.src(), numeric_index(bit_select.index()));
+  const auto &type = bit_select.src().type();
+  return extractbit_exprt{
+    bit_select.src(),
+    vector_bit_position(
+      numeric_index(bit_select.index()),
+      verilog_bits(type),
+      to_verilog_vector_type(type).offset(),
+      type.get_bool(ID_C_increasing))};
 }
 
-exprt verilog_lowering_node(exprt expr)
+/// Lower one operator. The operands of \p expr are lowered already;
+/// \p verilog_expr has the Verilog types of the expression and its operands.
+/// With \p four_state, an expression of four-valued type is always aval/bval
+/// encoded, see verilog_four_state_lowering, and otherwise only if it may
+/// hold x/z.
+static exprt lower_node_rec(const exprt &verilog_expr, exprt expr, bool four_state)
 {
   const exprt &node = expr;
-  if(expr.id() == ID_extractbit || expr.id() == ID_extractbits)
-  {
-    return lower_concatenation_extract(std::move(expr));
-  }
-  else if(expr.id() == ID_constant)
-  {
-    const auto &constant_expr = to_constant_expr(node);
 
-    if(
-      node.type().id() == ID_verilog_unsignedbv ||
-      node.type().id() == ID_verilog_signedbv)
+  // Enum types are replaced by their annotated base type.
+  // The lowering of the expression then proceeds as for the base type.
+  auto without_enum = [](const typet &type) -> typet
+  {
+    return type.id() == ID_verilog_enum
+             ? to_verilog_enum_type(type).annotated_base_type()
+             : type;
+  };
+
+  if(node.type().id() == ID_verilog_enum)
+    expr.type() = without_enum(node.type());
+
+  const typet verilog_type = without_enum(verilog_expr.type());
+
+  auto lower_type = [four_state](const typet &type) {
+    return four_state ? verilog_four_state_lowering(type)
+                      : verilog_lowering(type);
+  };
+
+  // Helpers for the operands. The lowering of a four-valued operator is
+  // the aval/bval encoding if any of its lowered operands is aval/bval
+  // encoded, i.e., may hold x/z. Otherwise, the operator is lowered to the
+  // two-valued operator on the two-valued operands.
+  auto verilog_operand_type = [&](std::size_t i) -> typet
+  { return without_enum(verilog_expr.operands()[i].type()); };
+
+  auto any_aval_bval = [&node, four_state]() -> bool
+  {
+    return four_state ||
+           std::any_of(
+             node.operands().begin(),
+             node.operands().end(),
+             [](const exprt &op) { return is_aval_bval(op); });
+  };
+
+  auto all_bool = [&node]() -> bool
+  {
+    return std::all_of(
+      node.operands().begin(),
+      node.operands().end(),
+      [](const exprt &op) { return op.type().id() == ID_bool; });
+  };
+
+  // Do not detach a shared expression when no operand changes.
+  auto convert_operands = [&](exprt (*convert)(exprt, const typet &))
+  {
+    for(std::size_t i = 0; i < node.operands().size(); i++)
+    {
+      const exprt op = node.operands()[i];
+      auto converted = convert(op, verilog_operand_type(i));
+      if(&converted.read() != &op.read())
+        expr.operands()[i] = std::move(converted);
+    }
+  };
+
+  auto coerce_operands = [&]() { convert_operands(coerce_two_valued); };
+
+  auto aval_bval_operands = [&]() { convert_operands(to_aval_bval); };
+
+  // the two-valued form of a four-valued operator on vectors
+  auto two_valued_operator = [&]() -> exprt
+  {
+    coerce_operands();
+    expr.type() = two_valued_vector_type(expr.type());
+    return expr;
+  };
+
+  // whether the expression is a single bit without declared range
+  auto is_single_bit = [&verilog_type]() -> bool
+  {
+    return is_four_valued(verilog_type) &&
+           to_bitvector_type(verilog_type).get_width() == 1 &&
+           verilog_type.get(ID_C_offset).empty();
+  };
+
+  if(expr.id() == ID_constant)
+  {
+    auto &constant_expr = to_constant_expr(node);
+
+    if(is_four_valued(node.type()))
     {
       // encode into aval/bval
-      return lower_to_aval_bval(constant_expr);
+      auto aval_bval_constant = lower_to_aval_bval(constant_expr);
+
+      // A four-valued constant without x/z is two-valued.
+      if(aval_bval_has_xz(aval_bval_constant))
+        return std::move(aval_bval_constant);
+      else
+      {
+        return two_valued_constant(aval_bval_constant, node.type())
+          .with_source_location(expr.source_location());
+      }
     }
     else if(
       node.type().id() == ID_verilog_real ||
@@ -1598,37 +1955,15 @@ exprt verilog_lowering_node(exprt expr)
     return expr;
   }
   else if(
-    expr.id() == ID_struct || expr.id() == ID_union || expr.id() == ID_array)
+    expr.id() == ID_symbol || expr.id() == ID_nondet_symbol ||
+    expr.id() == ID_next_symbol || expr.id() == ID_sva_local)
   {
-    auto lowered_type = verilog_lowering(node.type());
+    // The symbol table keeps the Verilog type; the symbols in the lowered
+    // expressions have the lowered type.
+    auto lowered_type = lower_type(node.type());
     if(&lowered_type.read() != &node.type().read())
       expr.type() = std::move(lowered_type);
     return expr;
-  }
-  else if(expr.id() == ID_symbol)
-  {
-    const auto &symbol_expr = to_symbol_expr(node);
-    if(node.type().id() == ID_verilog_chandle)
-    {
-      auto &chandle_type = to_verilog_chandle_type(node.type());
-      return symbol_exprt{symbol_expr.identifier(), chandle_type.encoding()};
-    }
-    else if(node.type().id() == ID_verilog_event)
-    {
-      auto &event_type = to_verilog_event_type(node.type());
-      return symbol_exprt{symbol_expr.identifier(), event_type.encoding()};
-    }
-    else if(
-      node.type().id() == ID_verilog_real ||
-      node.type().id() == ID_verilog_shortreal ||
-      node.type().id() == ID_verilog_realtime)
-    {
-      // The symbol table keeps the Verilog type; turn into floatbv.
-      expr.type() = verilog_lowering(node.type());
-      return expr;
-    }
-    else
-      return expr;
   }
   else if(
     expr.id() == ID_le || expr.id() == ID_ge || expr.id() == ID_lt ||
@@ -1649,22 +1984,49 @@ exprt verilog_lowering_node(exprt expr)
                                                : cmp >= 0;
       return make_boolean_expr(result).with_source_location(expr);
     }
-    if(is_four_valued(expr))
+    if(is_four_valued(expr.type()))
     {
-      return aval_bval(to_binary_relation_expr(expr));
+      if(any_aval_bval())
+      {
+        aval_bval_operands();
+        return aval_bval(to_binary_relation_expr(expr));
+      }
+      else
+      {
+        coerce_operands();
+        expr.type() = bool_typet{};
+        return expr;
+      }
     }
     else
+    {
+      coerce_operands();
       return expr;
+    }
   }
   else if(expr.id() == ID_concatenation)
   {
-    if(
-      node.type().id() == ID_verilog_unsignedbv ||
-      node.type().id() == ID_verilog_signedbv)
+    if(is_four_valued(expr.type()))
     {
-      return aval_bval_concatenation(
-        to_concatenation_expr(expr).operands(),
-        lower_to_aval_bval(node.type()));
+      if(any_aval_bval())
+      {
+        // The operands that are two-valued must be vectors.
+        coerce_operands();
+        for(auto &op : expr.operands())
+          if(op.type().id() == ID_bool)
+            op = typecast_exprt{op, unsignedbv_typet{1}};
+
+        return aval_bval_concatenation(
+          to_concatenation_expr(expr).operands(),
+          lower_to_aval_bval(expr.type()));
+      }
+      else
+      {
+        // Operands of any bit-vector type, and Booleans, may be
+        // concatenated.
+        expr.type() = two_valued_vector_type(expr.type());
+        return expr;
+      }
     }
 
     return expr;
@@ -1674,10 +2036,18 @@ exprt verilog_lowering_node(exprt expr)
     auto &power_expr = to_power_expr(expr);
 
     // encode into aval/bval
-    if(is_four_valued(node.type()))
+    if(is_four_valued(expr.type()) && any_aval_bval())
+    {
+      aval_bval_operands();
       return aval_bval(power_expr);
+    }
     else
     {
+      if(is_four_valued(expr.type()))
+        two_valued_operator();
+      else
+        coerce_operands();
+
       DATA_INVARIANT(
         power_expr.base().type() == power_expr.type(),
         "power expression type consistency");
@@ -1686,14 +2056,14 @@ exprt verilog_lowering_node(exprt expr)
       if(exponent_int.has_value())
       {
         if(*exponent_int == 0)
-          return from_integer(1, node.type());
+          return from_integer(1, expr.type());
         else if(*exponent_int == 1)
           return power_expr.base();
         else // >= 2
         {
           auto factors =
             exprt::operandst{exponent_int.value(), power_expr.base()};
-          return mult_exprt{factors, node.type()};
+          return mult_exprt{factors, expr.type()};
         }
       }
       else
@@ -1702,17 +2072,14 @@ exprt verilog_lowering_node(exprt expr)
   }
   else if(expr.id() == ID_typecast)
   {
-    return verilog_lowering_cast(to_typecast_expr(expr));
+    return verilog_lowering_cast(to_typecast_expr(expr), four_state);
   }
   else if(expr.id() == ID_verilog_explicit_type_cast)
   {
     // These act like an assignment, and hence, the type checker
     // has already converted the argument to the target type.
     auto &type_cast = to_verilog_explicit_type_cast_expr(expr);
-    expr.type() = verilog_lowering(node.type());
-    DATA_INVARIANT(
-      type_cast.op().type() == type_cast.type(), "type cast type consistency");
-    return type_cast.op();
+    return coerce_two_valued(type_cast.op(), verilog_type);
   }
   else if(expr.id() == ID_verilog_explicit_signing_cast)
   {
@@ -1727,17 +2094,17 @@ exprt verilog_lowering_node(exprt expr)
       return result;
     }
     else
-      return signing_cast.lower();
+    {
+      return typecast_exprt::conditional_cast(
+        signing_cast.op(), two_valued_operand_type(signing_cast.type()));
+    }
   }
   else if(expr.id() == ID_verilog_explicit_size_cast)
   {
     // These act like an assignment, and hence, the type checker
     // has already converted the argument to the target type.
     auto &size_cast = to_verilog_explicit_size_cast_expr(expr);
-    expr.type() = verilog_lowering(node.type());
-    DATA_INVARIANT(
-      size_cast.op().type() == size_cast.type(), "size cast type consistency");
-    return size_cast.op();
+    return coerce_two_valued(size_cast.op(), verilog_type);
   }
   else if(
     expr.id() == ID_verilog_streaming_concatenation_left_to_right ||
@@ -1745,6 +2112,25 @@ exprt verilog_lowering_node(exprt expr)
   {
     auto &streaming_concatenation =
       to_verilog_streaming_concatenation_expr(expr);
+
+    // The stream expressions are the operands of the braced list, and
+    // must be bit-vectors.
+    auto &stream_expressions = streaming_concatenation.has_slice_size()
+                                 ? expr.operands()[1].operands()
+                                 : expr.operands()[0].operands();
+    auto &verilog_stream_expressions =
+      streaming_concatenation.has_slice_size()
+        ? verilog_expr.operands()[1].operands()
+        : verilog_expr.operands()[0].operands();
+
+    for(std::size_t i = 0; i < stream_expressions.size(); i++)
+    {
+      auto &op = stream_expressions[i];
+      op = coerce_two_valued(op, verilog_stream_expressions[i].type());
+      if(op.type().id() == ID_bool)
+        op = typecast_exprt{op, unsignedbv_typet{1}};
+    }
+
     return streaming_concatenation.lower();
   }
   else if(expr.id() == ID_verilog_non_indexed_part_select)
@@ -1765,7 +2151,8 @@ exprt verilog_lowering_node(exprt expr)
       auto lsb =
         numeric_cast_v<mp_integer>(to_constant_expr(part_select.lsb()));
 
-      return lower_packed_array_slice(src, lsb, msb, part_select.type());
+      return lower_packed_array_slice(
+        src, lsb, msb, lower_type(part_select.type()));
     }
 
     // A non-indexed part-select on an unpacked array selects a range of
@@ -1784,8 +2171,13 @@ exprt verilog_lowering_node(exprt expr)
         numeric_cast_v<mp_integer>(to_constant_expr(part_select.lsb()));
 
       return lower_unpacked_array_slice(
-        src, src_array_type, lsb, msb, part_select.type());
+        src, src_array_type, lsb, msb, lower_type(part_select.type()));
     }
+
+    // The source must be a vector.
+    src = coerce_two_valued(src, verilog_operand_type(0));
+    if(src.type().id() == ID_bool)
+      src = typecast_exprt{src, unsignedbv_typet{1}};
 
     return part_select.lower();
   }
@@ -1809,7 +2201,8 @@ exprt verilog_lowering_node(exprt expr)
       auto lsb = result_array_type.offset();
       auto msb = lsb + result_array_type.size_int() - 1;
 
-      return lower_packed_array_slice(src, lsb, msb, part_select.type());
+      return lower_packed_array_slice(
+        src, lsb, msb, lower_type(part_select.type()));
     }
 
     // An indexed part-select on an unpacked array selects a range of
@@ -1827,20 +2220,30 @@ exprt verilog_lowering_node(exprt expr)
       auto msb = lsb + result_array_type.size_int() - 1;
 
       return lower_unpacked_array_slice(
-        src, src_array_type, lsb, msb, part_select.type());
+        src, src_array_type, lsb, msb, lower_type(part_select.type()));
     }
+
+    // The source must be a vector, and so must be the index.
+    coerce_operands();
+    if(src.type().id() == ID_bool)
+      src = typecast_exprt{src, unsignedbv_typet{1}};
 
     return part_select.lower();
   }
-  else if(expr.id() == ID_verilog_case_equality)
+  else if(
+    expr.id() == ID_verilog_case_equality ||
+    expr.id() == ID_verilog_case_inequality)
   {
     // Result is two-valued, comparing x/z as given.
-    return to_verilog_case_equality_expr(expr).lower();
-  }
-  else if(expr.id() == ID_verilog_case_inequality)
-  {
-    // Result is two-valued, comparing x/z as given.
-    return to_verilog_case_inequality_expr(expr).lower();
+    if(any_aval_bval())
+      aval_bval_operands();
+    else
+      coerce_operands();
+
+    if(expr.id() == ID_verilog_case_equality)
+      return to_verilog_case_equality_expr(expr).lower();
+    else
+      return to_verilog_case_inequality_expr(expr).lower();
   }
   else if(
     (expr.id() == ID_verilog_logical_equality ||
@@ -1853,20 +2256,37 @@ exprt verilog_lowering_node(exprt expr)
              ? equal
              : static_cast<exprt>(not_exprt{std::move(equal)});
   }
-  else if(expr.id() == ID_verilog_logical_equality)
+  else if(
+    expr.id() == ID_verilog_logical_equality ||
+    expr.id() == ID_verilog_logical_inequality)
   {
-    return aval_bval(to_verilog_logical_equality_expr(expr));
-  }
-  else if(expr.id() == ID_verilog_logical_inequality)
-  {
-    return aval_bval(to_verilog_logical_inequality_expr(expr));
+    if(any_aval_bval())
+    {
+      aval_bval_operands();
+      if(expr.id() == ID_verilog_logical_equality)
+        return aval_bval(to_verilog_logical_equality_expr(expr));
+      else
+        return aval_bval(to_verilog_logical_inequality_expr(expr));
+    }
+    else
+    {
+      // On two-valued operands, it's the same as proper equality.
+      coerce_operands();
+      auto &binary_expr = to_binary_expr(expr);
+      if(expr.id() == ID_verilog_logical_equality)
+        return equal_exprt{binary_expr.lhs(), binary_expr.rhs()};
+      else
+        return notequal_exprt{binary_expr.lhs(), binary_expr.rhs()};
+    }
   }
   else if(expr.id() == ID_verilog_wildcard_equality)
   {
+    coerce_operands();
     return aval_bval(to_verilog_wildcard_equality_expr(expr));
   }
   else if(expr.id() == ID_verilog_wildcard_inequality)
   {
+    coerce_operands();
     return aval_bval(to_verilog_wildcard_inequality_expr(expr));
   }
   else if(expr.id() == ID_equal || expr.id() == ID_notequal)
@@ -1922,13 +2342,35 @@ exprt verilog_lowering_node(exprt expr)
       return result;
     }
 
+    // The operands must have the same type.
+    if(binary_expr.lhs().type() != binary_expr.rhs().type())
+    {
+      if(any_aval_bval())
+        aval_bval_operands();
+      else
+        coerce_operands();
+    }
+
     return expr; // leave as is
   }
   else if(expr.id() == ID_not)
   {
-    // encode into aval/bval
-    if(is_four_valued(node.type()))
-      return four_state_logical(expr);
+    auto &not_expr = to_not_expr(expr);
+
+    if(is_four_valued(expr.type()))
+    {
+      // encode into aval/bval
+      if(any_aval_bval())
+      {
+        aval_bval_operands();
+        return four_state_logical(expr);
+      }
+      else
+      {
+        return not_exprt{
+          typecast_exprt::conditional_cast(not_expr.op(), bool_typet{})};
+      }
+    }
     else
       return expr; // leave as is
   }
@@ -1936,45 +2378,82 @@ exprt verilog_lowering_node(exprt expr)
   {
     auto &bitnot_expr = to_bitnot_expr(expr);
 
-    // encode into aval/bval
-    if(is_four_valued(node.type()))
-      return aval_bval(bitnot_expr);
+    if(is_four_valued(expr.type()))
+    {
+      // encode into aval/bval
+      if(any_aval_bval())
+      {
+        aval_bval_operands();
+        return aval_bval(bitnot_expr);
+      }
+      else if(is_single_bit() && all_bool())
+        return not_exprt{bitnot_expr.op()};
+      else
+        return two_valued_operator();
+    }
     else
+    {
+      coerce_operands();
       return expr; // leave as is
+    }
   }
-  else if(expr.id() == ID_bitand)
+  else if(
+    expr.id() == ID_bitand || expr.id() == ID_bitor || expr.id() == ID_bitxor ||
+    expr.id() == ID_bitxnor)
   {
-    // encode into aval/bval
-    if(is_four_valued(node.type()))
-      return aval_bval_bitand(to_bitand_expr(expr));
+    if(is_four_valued(expr.type()) && any_aval_bval())
+    {
+      // encode into aval/bval
+      aval_bval_operands();
+      if(expr.id() == ID_bitand)
+        return aval_bval_bitand(to_bitand_expr(expr));
+      else if(expr.id() == ID_bitor)
+        return aval_bval_bitor(to_bitor_expr(expr));
+      else
+        return aval_bval_xor_xnor(to_multi_ary_expr(expr));
+    }
+    else if(
+      all_bool() && verilog_bits_opt(expr.type()).value_or(0) == 1 &&
+      (expr.operands().size() == 2 || expr.id() != ID_bitxnor))
+    {
+      // Single bits: use the Boolean operators.
+      if(expr.id() == ID_bitand)
+        return and_exprt{expr.operands()};
+      else if(expr.id() == ID_bitor)
+        return or_exprt{expr.operands()};
+      else if(expr.id() == ID_bitxor)
+        return xor_exprt{expr.operands()};
+      else // bitxnor
+        return equal_exprt{expr.operands()[0], expr.operands()[1]};
+    }
+    else if(is_four_valued(expr.type()))
+      return two_valued_operator();
     else
+    {
+      coerce_operands();
       return expr; // leave as is
-  }
-  else if(expr.id() == ID_bitor)
-  {
-    // encode into aval/bval
-    if(is_four_valued(node.type()))
-      return aval_bval_bitor(to_bitor_expr(expr));
-    else
-      return expr; // leave as is
-  }
-  else if(expr.id() == ID_bitxor || expr.id() == ID_bitxnor)
-  {
-    // encode into aval/bval
-    if(is_four_valued(node.type()))
-      return aval_bval_xor_xnor(to_multi_ary_expr(expr));
-    else
-      return expr; // leave as is
+    }
   }
   else if(expr.id() == ID_replication)
   {
     auto &replication_expr = to_replication_expr(expr);
 
     // encode into aval/bval
-    if(is_four_valued(node.type()))
-      return aval_bval_replication(replication_expr);
+    if(is_four_valued(expr.type()))
+    {
+      if(any_aval_bval())
+      {
+        aval_bval_operands();
+        return aval_bval_replication(replication_expr);
+      }
+      else
+        return two_valued_operator();
+    }
     else
+    {
+      coerce_operands();
       return expr; // leave as is
+    }
   }
   else if(
     expr.id() == ID_reduction_or || expr.id() == ID_reduction_and ||
@@ -1982,23 +2461,49 @@ exprt verilog_lowering_node(exprt expr)
     expr.id() == ID_reduction_xor || expr.id() == ID_reduction_xnor)
   {
     // encode into aval/bval
-    if(is_four_valued(node.type()))
-      return aval_bval_reduction(to_unary_expr(expr));
+    if(is_four_valued(expr.type()))
+    {
+      if(any_aval_bval())
+      {
+        aval_bval_operands();
+        return aval_bval_reduction(to_unary_expr(expr));
+      }
+      else
+      {
+        coerce_operands();
+        expr.type() = bool_typet{};
+        return expr;
+      }
+    }
     else
+    {
+      coerce_operands();
       return expr; // leave as is
+    }
   }
   else if(expr.id() == ID_and || expr.id() == ID_or)
   {
     // Logical && and ||.
     // Four-valued only if the type is four-valued; otherwise the
     // operands are boolean and the expression is left as is.
-    if(is_four_valued(node.type()))
+    if(is_four_valued(expr.type()))
     {
       PRECONDITION(expr.operands().size() == 2);
-      if(expr.id() == ID_and)
-        return aval_bval_logical_and(to_and_expr(expr));
+      if(any_aval_bval())
+      {
+        aval_bval_operands();
+        if(expr.id() == ID_and)
+          return aval_bval_logical_and(to_and_expr(expr));
+        else
+          return aval_bval_logical_or(to_or_expr(expr));
+      }
       else
-        return aval_bval_logical_or(to_or_expr(expr));
+      {
+        for(auto &op : expr.operands())
+          op = typecast_exprt::conditional_cast(op, bool_typet{});
+        expr.type() = bool_typet{};
+        return expr;
+      }
     }
     else
       return expr; // leave as is
@@ -2007,9 +2512,10 @@ exprt verilog_lowering_node(exprt expr)
   {
     auto &iff = to_verilog_iff_expr(expr);
 
-    if(is_four_valued(iff.type()))
+    if(is_four_valued(iff.type()) && any_aval_bval())
     {
       // encode into aval/bval
+      aval_bval_operands();
       return four_state_logical(expr);
     }
     else
@@ -2025,9 +2531,10 @@ exprt verilog_lowering_node(exprt expr)
   {
     auto &implies = to_verilog_implies_expr(expr);
 
-    if(is_four_valued(implies.type()))
+    if(is_four_valued(implies.type()) && any_aval_bval())
     {
       // encode into aval/bval
+      aval_bval_operands();
       return four_state_logical(expr);
     }
     else
@@ -2038,6 +2545,21 @@ exprt verilog_lowering_node(exprt expr)
         typecast_exprt::conditional_cast(implies.rhs(), bool_typet{});
       return implies_exprt{lhs_boolean, rhs_boolean};
     }
+  }
+  else if(expr.id() == ID_onehot || expr.id() == ID_onehot0)
+  {
+    // The operand must be a vector, whereas scalars are modelled as bool.
+    coerce_operands();
+    auto &op = expr.operands().front();
+    if(op.type().id() == ID_bool)
+      op = typecast_exprt{op, unsignedbv_typet{1}};
+    else if(is_aval_bval(op))
+    {
+      // x and z do not count as ones (1800-2017 20.9)
+      op = typecast_exprt{
+        known_ones(op), unsignedbv_typet{aval_bval_width(op.type())}};
+    }
+    return expr;
   }
   else if(expr.id() == ID_function_call)
   {
@@ -2050,41 +2572,118 @@ exprt verilog_lowering_node(exprt expr)
   }
   else if(expr.id() == ID_unary_minus || expr.id() == ID_unary_plus)
   {
-    if(is_verilog_real(node.type()))
+    if(is_verilog_real(expr.type()))
     {
       // turn into floatbv
-      expr.type() = verilog_lowering(node.type());
+      expr.type() = verilog_lowering(expr.type());
       return expr;
     }
     else if(is_four_valued(expr))
     {
-      return default_aval_bval_lowering(expr);
+      if(any_aval_bval())
+      {
+        aval_bval_operands();
+        return default_aval_bval_lowering(expr);
+      }
+      else
+        return two_valued_operator();
     }
     else
+    {
+      coerce_operands();
       return expr;
+    }
   }
   else if(expr.id() == ID_plus || expr.id() == ID_minus || expr.id() == ID_mult)
   {
-    if(is_verilog_real(node.type()))
+    if(is_verilog_real(expr.type()))
       return lower_real_arithmetic(to_multi_ary_expr(expr));
     else if(is_four_valued(expr))
-      return default_aval_bval_lowering(expr);
+    {
+      if(any_aval_bval())
+      {
+        aval_bval_operands();
+        return default_aval_bval_lowering(expr);
+      }
+      else
+        return two_valued_operator();
+    }
     else
+    {
+      coerce_operands();
       return expr;
+    }
   }
   else if(expr.id() == ID_div || expr.id() == ID_mod)
   {
-    if(expr.id() == ID_div && is_verilog_real(node.type()))
+    if(expr.id() == ID_div && is_verilog_real(expr.type()))
       return lower_real_arithmetic(to_multi_ary_expr(expr));
     else if(is_four_valued(expr))
-      return aval_bval_div_mod(to_binary_expr(expr));
+    {
+      // Division by zero yields x (1800-2017 11.4.3), even when the
+      // operands are two-valued. This is only encoded when the divisor
+      // is a constant zero; otherwise, the two-valued modelling applies.
+      // The lowering of the divisor may have cast a constant.
+      const exprt *divisor = &to_binary_expr(expr).rhs();
+      while(divisor->id() == ID_typecast)
+        divisor = &to_typecast_expr(*divisor).op();
+
+      bool divisor_is_zero =
+        divisor->is_constant() && !is_aval_bval(*divisor) &&
+        numeric_cast<mp_integer>(to_constant_expr(*divisor)) == mp_integer{0};
+
+      if(any_aval_bval() || divisor_is_zero)
+      {
+        aval_bval_operands();
+        return aval_bval_div_mod(to_binary_expr(expr));
+      }
+      else
+        return two_valued_operator();
+    }
     else
+    {
+      coerce_operands();
       return expr;
+    }
   }
-  else if(expr.id() == ID_lshr || expr.id() == ID_ashr || expr.id() == ID_shl)
+  else if(
+    verilog_shift_exprt::is_verilog_shift_id(expr.id()) ||
+    expr.id() == ID_shl || expr.id() == ID_lshr || expr.id() == ID_ashr)
   {
-    if(is_four_valued(node.type()))
-      return aval_bval(to_shift_expr(expr));
+    // The shifts of CBMC are given by typed front ends, see typed_frontendt.
+    // Map the Verilog shifts to the CBMC shifts. >>> fills with the
+    // sign bit when the expression is signed, and with zeros otherwise
+    // (1800-2017 11.4.10).
+    if(expr.id() == ID_verilog_lshl || expr.id() == ID_verilog_ashl)
+      expr.id(ID_shl);
+    else if(expr.id() == ID_verilog_lshr)
+      expr.id(ID_lshr);
+    else if(expr.id() == ID_verilog_ashr)
+    {
+      if(
+        verilog_type.id() == ID_signedbv ||
+        verilog_type.id() == ID_verilog_signedbv)
+      {
+        expr.id(ID_ashr);
+      }
+      else
+        expr.id(ID_lshr);
+    }
+
+    if(is_four_valued(expr.type()))
+    {
+      if(any_aval_bval())
+      {
+        // The distance is self-determined, and may be two-valued.
+        coerce_operands();
+        aval_bval_operands();
+        return aval_bval(to_shift_expr(expr));
+      }
+      else
+        two_valued_operator();
+    }
+    else
+      coerce_operands();
 
     // The distance is always unsigned (IEEE 1800-2017 11.4.10).
     auto &distance = to_shift_expr(expr).distance();
@@ -2095,10 +2694,21 @@ exprt verilog_lowering_node(exprt expr)
   }
   else if(expr.id() == ID_zero_extend)
   {
-    if(is_four_valued(node.type()))
-      return aval_bval(to_zero_extend_expr(expr));
+    if(is_four_valued(expr.type()))
+    {
+      if(any_aval_bval())
+      {
+        aval_bval_operands();
+        return aval_bval(to_zero_extend_expr(expr));
+      }
+      else
+        return two_valued_operator();
+    }
     else
+    {
+      coerce_operands();
       return expr;
+    }
   }
   else if(expr.id() == ID_verilog_bit_select)
   {
@@ -2114,8 +2724,12 @@ exprt verilog_lowering_node(exprt expr)
 
       if(array_type.is_packed())
       {
-        if(expr.get_bool("#constant_oob_read"))
-          return packed_out_of_range_element(expr).with_source_location(expr);
+        if(verilog_expr.get_bool("#constant_oob_read"))
+          return packed_out_of_range_element(
+                   verilog_expr,
+                   is_four_valued(verilog_type) ? verilog_type
+                                                : lower_type(verilog_type))
+            .with_source_location(expr);
         return index_exprt{
           src,
           packed_array_internal_index(array_type, bit_select.index()),
@@ -2209,10 +2823,6 @@ exprt verilog_lowering_node(exprt expr)
                                     ? (*index_int - offset)
                                     : (offset + array_size - 1 - *index_int);
 
-            // The internal index is a constant, too: the expression above
-            // is not folded, and the back end would treat it as a runtime
-            // index, e.g., for each per-word initial assignment of a
-            // descending memory.
             if(internal >= 0 && internal < array_size)
               return index_exprt{
                 src, from_integer(internal, index_type), element_type};
@@ -2277,17 +2887,50 @@ exprt verilog_lowering_node(exprt expr)
             std::move(*default_value)};
         }
       }
+
       return index_exprt{src, index, array_type.element_type()};
     }
     else
     {
-      // Lower to extractbit
-      auto width = verilog_bits(src.type());
-      auto offset = to_verilog_vector_type(src.type()).offset();
+      // Lower to extractbit. The source and the index must be vectors.
+      coerce_operands();
+      if(src.type().id() == ID_bool)
+        src = typecast_exprt{src, unsignedbv_typet{1}};
+
+      // The declared range is an attribute of the Verilog type.
+      const auto src_type = verilog_operand_type(0);
+      const auto width =
+        src_type.id() == ID_bool ? mp_integer{1} : verilog_bits(src_type);
+      const auto offset = src_type.id() == ID_bool
+                            ? mp_integer{0}
+                            : to_verilog_vector_type(src_type).offset();
+      const bool increasing = src_type.get_bool(ID_C_increasing);
 
       auto index = numeric_index(bit_select.index());
-      const unsignedbv_typet position_type{address_bits(width)};
-      const bool increasing = src.type().get_bool(ID_C_increasing);
+      if(index.type().id() == ID_bool)
+        index = typecast_exprt{index, unsignedbv_typet{1}};
+
+      // the bit at the given position, which is in range
+      auto bit = [&](const exprt &position) -> exprt
+      {
+        if(!is_aval_bval(src))
+          return extractbit_exprt{src, position};
+        if(!is_four_valued(verilog_type))
+          return extractbit_exprt{aval(src), position};
+        return concatenation_exprt{
+          {extractbit_exprt{bval(src), position},
+           extractbit_exprt{aval(src), position}},
+          lower_to_aval_bval(verilog_type)};
+      };
+
+      // 1800-2017 11.5.1: out of range, x. The two-valued modelling has 0.
+      auto out_of_range = [&]() -> exprt
+      {
+        if(is_aval_bval(src) && is_four_valued(verilog_type))
+          return lower_to_aval_bval(
+            to_verilog_unsignedbv_type(verilog_type).all_x_expr());
+        return false_exprt{};
+      };
 
       // a constant index, e.g. after loop unrolling, is resolved here
       if(!has_subexpr(index, ID_symbol))
@@ -2295,21 +2938,21 @@ exprt verilog_lowering_node(exprt expr)
       if(const auto value = numeric_cast<mp_integer>(index))
       {
         if(*value < offset || *value >= offset + width)
-          return false_exprt{};
-        const auto bit =
+          return out_of_range();
+        const auto position =
           increasing ? offset + width - 1 - *value : *value - offset;
-        return extractbit_exprt{src, from_integer(bit, position_type)};
+        return bit(from_integer(position, unsignedbv_typet{address_bits(width)}));
       }
 
       std::optional<exprt> in_range;
       if(verilog_bits_opt(index.type()).has_value())
         in_range = index_in_range(index, offset, offset + width - 1);
-      auto bit = vector_bit(src, std::move(index));
+      auto result =
+        bit(vector_bit_position(std::move(index), width, offset, increasing));
 
-      // 1800-2017 11.5.1: out of range, 0; also for a four-state source (Bool)
       if(in_range.has_value())
-        return if_exprt{*in_range, std::move(bit), false_exprt{}};
-      return std::move(bit);
+        return if_exprt{*in_range, std::move(result), out_of_range()};
+      return result;
     }
   }
   else if(expr.id() == ID_member)
@@ -2321,28 +2964,67 @@ exprt verilog_lowering_node(exprt expr)
     if(compound_type.id() == ID_union)
     {
       auto bv = to_bitvector(member_expr.compound());
-      return from_bitvector(bv, 0, member_expr.type());
+      return from_bitvector(
+        bv,
+        0,
+        four_state ? member_expr.type() : verilog_lowering(member_expr.type()));
     }
-    else
+    else if(compound_type.id() == ID_struct)
     {
-      expr.type() = verilog_lowering(node.type());
+      // The member has the type of the component of the lowered compound.
+      auto &component = to_struct_type(compound_type)
+                          .get_component(member_expr.get_component_name());
+      if(component.is_not_nil())
+        expr.type() = component.type();
       return expr;
     }
+    else
+      return expr;
+  }
+  else if(expr.id() == ID_index)
+  {
+    // The element has the element type of the lowered array.
+    auto &index_expr = to_index_expr(expr);
+    if(index_expr.array().type().id() == ID_array)
+      expr.type() = to_array_type(index_expr.array().type()).element_type();
+    return expr;
   }
   else if(expr.id() == ID_if)
   {
-    if(is_four_valued(node.type()))
-      return aval_bval(to_if_expr(expr));
-    else if(is_verilog_real(node.type()))
+    auto &if_expr = to_if_expr(expr);
+
+    if(is_four_valued(expr.type()) && any_aval_bval())
+    {
+      aval_bval_operands();
+      return aval_bval(if_expr);
+    }
+    else if(is_verilog_real(expr.type()))
     {
       // The operands are floatbv already; the result must be, too.
-      expr.type() = verilog_lowering(node.type());
-      if(is_aval_bval(to_if_expr(expr).cond()))
-        return four_state_conditional(to_if_expr(expr));
+      expr.type() = verilog_lowering(expr.type());
+      if(is_aval_bval(if_expr.cond()))
+        return four_state_conditional(if_expr);
       return expr;
     }
     else
-      return expr; // leave as is
+    {
+      // The condition is Boolean.
+      if(if_expr.cond().type().id() != ID_bool)
+        if_expr.cond() = verilog_lowering_cast(
+          typecast_exprt{if_expr.cond(), bool_typet{}}, four_state);
+
+      // The cases must have the same type.
+      if(if_expr.true_case().type() != if_expr.false_case().type())
+      {
+        if_expr.true_case() =
+          coerce_two_valued(if_expr.true_case(), verilog_operand_type(1));
+        if_expr.false_case() =
+          coerce_two_valued(if_expr.false_case(), verilog_operand_type(2));
+      }
+
+      expr.type() = if_expr.true_case().type();
+      return expr;
+    }
   }
   else if(expr.id() == ID_verilog_unbased_unsized_literal)
   {
@@ -2355,8 +3037,177 @@ exprt verilog_lowering_node(exprt expr)
     return verilog_lowering(
       to_verilog_based_unsized_literal_expr(expr).expand());
   }
+  else if(expr.id() == ID_union)
+  {
+    // Union constructors. Reads of unpacked unions go through the widest
+    // member, see widest_union_component, and so the constructor must
+    // use the layout of that member, too.
+    auto union_type = to_union_type(lower_type(expr.type()));
+    auto &widest = widest_union_component(union_type);
+    auto &union_expr = to_union_expr(expr);
+
+    if(union_expr.get_component_name() == widest.get_name())
+    {
+      return union_exprt{
+        widest.get_name(),
+        coerce_to_type(union_expr.op(), widest.type()),
+        union_type};
+    }
+
+    // The member is narrower than the widest member. It occupies the
+    // least significant bits of the storage; the others are zero.
+    // The members are modelled two-valued: of a value with x/z, the aval
+    // is stored, as for a member write; its bval must not end up in the
+    // bits above the member.
+    exprt value = union_expr.op();
+    if(is_aval_bval(value))
+      value = ::aval(value);
+    auto bv = to_bitvector(value);
+    auto bv_width = *bitvector_bits_opt(bv.type());
+    auto widest_width = verilog_bits(widest.type());
+
+    if(bv_width < widest_width)
+    {
+      bv_typet padding_type{
+        numeric_cast_v<std::size_t>(widest_width - bv_width)};
+      bv = concatenation_exprt{
+        {from_integer(0, padding_type), std::move(bv)},
+        bv_typet{numeric_cast_v<std::size_t>(widest_width)}};
+    }
+
+    return union_exprt{
+      widest.get_name(), from_bitvector(bv, 0, widest.type()), union_type};
+  }
+  else if(expr.id() == ID_struct || expr.id() == ID_array)
+  {
+    // Aggregate constructors: the operands must have the types of the
+    // members of the lowered aggregate type.
+    expr.type() = lower_type(expr.type());
+
+    if(expr.id() == ID_struct)
+    {
+      auto &components = to_struct_type(expr.type()).components();
+      auto &operands = expr.operands();
+      DATA_INVARIANT(
+        components.size() == operands.size(),
+        "struct constructor must have one operand per component");
+      for(std::size_t i = 0; i < operands.size(); i++)
+        operands[i] = coerce_to_type(operands[i], components[i].type());
+    }
+    else
+    {
+      auto &element_type = to_array_type(expr.type()).element_type();
+      for(auto &op : expr.operands())
+        op = coerce_to_type(op, element_type);
+    }
+
+    return expr;
+  }
+  else if(
+    expr.id() == ID_with && expr.type().id() != ID_array &&
+    expr.type().id() != ID_struct && any_aval_bval())
+  {
+    // A write to one bit of a vector with x/z: update both planes.
+    DATA_INVARIANT(
+      expr.operands().size() == 3, "a bit write has one index and value");
+    const auto &with_expr = to_with_expr(expr);
+    const auto index = numeric_index(with_expr.where());
+    const unsignedbv_typet word{
+      to_bitvector_type(verilog_type).get_width()};
+    const auto update = [&](exprt old_value, exprt new_value)
+    {
+      return with_exprt{
+        typecast_exprt{std::move(old_value), word},
+        index,
+        extractbit_exprt{std::move(new_value), 0}};
+    };
+    const auto &old_value = with_expr.old(), &new_value = with_expr.new_value();
+    if(!is_four_valued(verilog_type))
+    {
+      return typecast_exprt::conditional_cast(
+        update(known_ones(old_value), known_ones(new_value)), verilog_type);
+    }
+    const bv_typet plane{word.get_width()};
+    return concatenation_exprt{
+      {typecast_exprt{update(bval(old_value), bval(new_value)), plane},
+       typecast_exprt{update(aval(old_value), aval(new_value)), plane}},
+      lower_to_aval_bval(verilog_type)};
+  }
+  else if(expr.id() == ID_with)
+  {
+    // As for the aggregate constructors, the new values must have the
+    // types of the elements or members of the lowered aggregate type.
+    // E.g., the elements of an unpacked array of 1-bit variables are
+    // lowered to bool, whereas a 1-bit constant is lowered to a vector.
+    expr.type() = lower_type(expr.type());
+
+    auto &operands = expr.operands();
+
+    for(std::size_t i = 1; i + 1 < operands.size(); i += 2)
+    {
+      auto &new_value = operands[i + 1];
+
+      if(expr.type().id() == ID_array)
+      {
+        new_value =
+          coerce_to_type(new_value, to_array_type(expr.type()).element_type());
+      }
+      else if(expr.type().id() == ID_struct)
+      {
+        auto &component = to_struct_type(expr.type())
+                            .get_component(operands[i].get(ID_component_name));
+        if(component.is_not_nil())
+          new_value = coerce_to_type(new_value, component.type());
+      }
+    }
+
+    return expr;
+  }
+  else if(expr.id() == ID_array_of)
+  {
+    expr.type() = lower_type(expr.type());
+    auto &element_type = to_array_type(expr.type()).element_type();
+    auto &what = to_array_of_expr(expr).what();
+    what = coerce_to_type(what, element_type);
+    return expr;
+  }
+  else if(expr.id() == ID_extractbit || expr.id() == ID_extractbits)
+  {
+    // The source must be a vector.
+    if(node.operands()[0].type().id() == ID_bool)
+    {
+      auto &src = to_binary_expr(expr).op0();
+      src = typecast_exprt{src, unsignedbv_typet{1}};
+    }
+
+    if(is_four_valued(expr.type()))
+      expr.type() = two_valued_vector_type(expr.type());
+
+    return lower_concatenation_extract(std::move(expr));
+  }
   else
-    return expr; // leave as is
+  {
+    // Leave as is, but lower the type.
+    if(
+      is_four_valued(expr.type()) || expr.type().id() == ID_array ||
+      expr.type().id() == ID_struct || expr.type().id() == ID_union)
+    {
+      expr.type() = lower_type(expr.type());
+    }
+
+    return expr;
+  }
 
   UNREACHABLE;
+}
+
+static exprt lower_node(const exprt &verilog_expr, exprt expr, bool four_state)
+{
+  auto result = lower_node_rec(verilog_expr, std::move(expr), four_state);
+  if(!four_state || is_aval_bval(result))
+    return result;
+  const auto &type = verilog_expr.type();
+  if(is_four_valued(type) && is_plain_bitvector(result.type()))
+    return aval_bval_conversion(result, lower_to_aval_bval(type));
+  return result;
 }

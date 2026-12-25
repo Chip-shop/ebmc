@@ -1,6 +1,6 @@
 CORE
 fixed_repeat_monitor_overlap.sv
---new-ic3 --buechi --coi --verbosity 10
+--ic3 --buechi --coi --verbosity 10
 ^Using a functional regular sequence monitor$
 ^\[mapv\.p\] .*: REFUTED$
 ^EXIT=10$
