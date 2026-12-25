@@ -1,6 +1,6 @@
 CORE buechi
 followed-by5.sv
---buechi --bdd
+--buechi --bdd --finite-prefix
 ^\[main\.p0\] \(1 \[\*0\]\) #=# main\.x == 0: PROVED$
 ^\[main\.p1\] \(1 \[\*0\]\) #-# 1: REFUTED$
 ^EXIT=10$

@@ -151,7 +151,15 @@ buechi_transt ltl_to_buechi(
   {
     // Spot has no abort operator -- eliminate accept_on and reject_on,
     // and hence "disable iff", first.
-    auto without_abort = rewrite_abort(property);
+    auto without_abort = property;
+    try
+    {
+      without_abort = rewrite_abort(property);
+    }
+    catch(const rewrite_abort_unsupportedt &)
+    {
+      // ltl_sva_to_string eliminates the aborts of bounded sequences
+    }
 
     // Turn the skeleton of the property into a string
     auto string = ltl_sva_to_string(without_abort);
@@ -326,11 +334,6 @@ buechi_transt ltl_to_buechi(
       functional || hoa.has_property("complete")};
   }
   catch(ltl_sva_to_string_unsupportedt error)
-  {
-    // re-throw
-    throw ltl_to_buechi_unsupportedt{error.expr};
-  }
-  catch(rewrite_abort_unsupportedt error)
   {
     // re-throw
     throw ltl_to_buechi_unsupportedt{error.expr};
