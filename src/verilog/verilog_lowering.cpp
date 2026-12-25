@@ -2553,6 +2553,12 @@ static exprt lower_node_rec(const exprt &verilog_expr, exprt expr, bool four_sta
     auto &op = expr.operands().front();
     if(op.type().id() == ID_bool)
       op = typecast_exprt{op, unsignedbv_typet{1}};
+    else if(is_aval_bval(op))
+    {
+      // x and z do not count as ones (1800-2017 20.9)
+      op = typecast_exprt{
+        known_ones(op), unsignedbv_typet{aval_bval_width(op.type())}};
+    }
     return expr;
   }
   else if(expr.id() == ID_function_call)
