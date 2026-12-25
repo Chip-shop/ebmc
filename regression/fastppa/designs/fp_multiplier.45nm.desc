@@ -2,6 +2,6 @@ CORE
 fp_multiplier.sv
 --top multiplier --process 45nm
 ^  Register bits:       291$
-^  Total:               2500\.8 um2$
+^  Total:               2561\.1 um2$
 ^EXIT=0$
 ^SIGNAL=0$
