@@ -2943,7 +2943,8 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
         return divisor == verilog_from_integer(0, divisor.type())
                  ? guarded(false_exprt{})
                  : expr;
-      return guarded(notequal_exprt{divisor, verilog_from_integer(0, divisor.type())});
+      return guarded(
+        notequal_exprt{divisor, verilog_from_integer(0, divisor.type())});
     }
     if(expr.id() == ID_verilog_bit_select)
     {
@@ -5358,17 +5359,6 @@ void verilog_rtl_buildert::build_statement(
       {
         auto lhs = declarator.symbol_expr();
         record_variable(lhs.identifier());
-
-        // The initializer of an automatic variable is evaluated each
-        // time the block is entered, i.e., it is a blocking assignment
-        // at the point of declaration (IEEE 1800-2017 6.21, 10.5).
-        if(decl.is_automatic() && declarator.has_value())
-        {
-          verilog_blocking_assignt assign{lhs, declarator.value()};
-          assign.add_source_location() = declarator.source_location();
-          build_assign(assign, state, true);
-          continue;
-        }
 
         // An automatic variable is initialized on each entry to its
         // block (1800-2017 6.21), like a blocking assignment here, to its
