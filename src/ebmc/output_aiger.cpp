@@ -440,8 +440,10 @@ private:
   }
 
   /// Pairs of constraints of the same structure that have not been followed.
-  /// Those of the same structure are in the same order. When the reduction
-  /// lacks some of them, the choice may be wrong, hence these come last.
+  /// First those that are the only ones of their structure. They may contain
+  /// values that tell the others apart, which need not be in the same order
+  /// in both netlists. Otherwise a single pair, preferably one of a structure
+  /// that the reduction has kept entirely, as the choice may be wrong.
   pairst constraints() const
   {
     std::vector<std::optional<literalt::var_not>> full_known(full.nodes.size());
@@ -450,22 +452,33 @@ private:
         full_known[*node] = *node;
     const auto full_constraints = by_structure(full, full_known);
 
-    pairst result, unclear;
+    pairst result;
+    std::optional<std::pair<literalt, literalt>> choice;
+    bool choice_is_complete = false;
     for(const auto &[hash, literals] : by_structure(reduced, nodes))
     {
       const auto entry = full_constraints.find(hash);
       if(entry == full_constraints.end())
         continue;
       const auto &others = entry->second;
-      auto &pairs = others.size() == literals.size() ? result : unclear;
+      const bool complete = others.size() == literals.size();
       for(std::size_t i = 0; i < std::min(others.size(), literals.size()); i++)
       {
         const auto l = literals[i];
-        if(!l.is_constant() && !nodes[l.var_no()].has_value())
-          pairs.emplace_back(others[i], l);
+        if(l.is_constant() || nodes[l.var_no()].has_value())
+          continue;
+        if(complete && literals.size() == 1)
+          result.emplace_back(others[i], l);
+        else if(!choice.has_value() || (complete && !choice_is_complete))
+        {
+          choice.emplace(others[i], l);
+          choice_is_complete = complete;
+        }
       }
     }
-    return result.empty() ? unclear : result;
+    if(result.empty() && choice.has_value())
+      result.push_back(*choice);
+    return result;
   }
 };
 
