@@ -8,6 +8,7 @@ function_x1.sv
 ^\[main\.r_arg\] .*: REFUTED$
 ^\[main\.r_op\] .*: REFUTED$
 ^\[main\.r_struct\] .*: REFUTED$
+^\[main\.r_field\] .*: REFUTED$
 ^\[main\.r_index\] .*: REFUTED$
 ^\[main\.r_tern\] .*: REFUTED$
 ^\[main\.r_past\] .*: REFUTED$
@@ -18,7 +19,6 @@ function_x1.sv
 ^\[main\.p_known\] .*: PROVED up to bound 2$
 ^\[main\.p_branch\] .*: PROVED up to bound 2$
 ^\[main\.p_bit\] .*: PROVED up to bound 2$
-^\[main\.p_field\] .*: PROVED up to bound 2$
 ^\[main\.p_ones\] .*: PROVED up to bound 2$
 ^\[main\.p_if\] .*: PROVED up to bound 2$
 ^\[main\.p_bus\] .*: PROVED up to bound 2$

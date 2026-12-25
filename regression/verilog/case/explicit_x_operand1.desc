@@ -1,0 +1,11 @@
+CORE
+explicit_x_operand1.sv
+--bound 1
+^\[main\.p_case\] .*: PROVED up to bound 1$
+^\[main\.p_casex\] .*: PROVED up to bound 1$
+^\[main\.r_merged\] .*: REFUTED$
+^\[main\.r_function\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
