@@ -451,6 +451,12 @@ mp_integer vl_simulator_statet::eval_expr(const exprt &expr)
   }
   else if(id == ID_typecast)
     return eval_expr(expr.operands()[0]);
+  else if(id == ID_zero_extend)
+  {
+    const auto &op = to_zero_extend_expr(expr).op();
+    const auto width = type_width(op.type());
+    return extract_bits(eval_expr(op), width, 0, width);
+  }
   else if(id == ID_extractbits)
   {
     // the type checker uses these to narrow values

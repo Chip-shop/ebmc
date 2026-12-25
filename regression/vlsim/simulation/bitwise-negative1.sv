@@ -26,6 +26,8 @@ module top;
     s = 0 - 1;
     g = s & 8'hf0;
     $display("s & 8'hf0 = %d", g);
+    g = s + 8'h00;
+    $display("s + 8'h00 = %d", g);
 
     // wider than 64 bits
     w = 0;
