@@ -193,6 +193,7 @@ const std::set<std::string> check_options = {
   "bdd",
   "ic3",
   "new-ic3",
+  "old-ic3",
   "aig",
   "property",
   "p",
@@ -291,6 +292,7 @@ resident_check_requestt check_request_of(const cmdlinet &cmdline)
        {"bdd", enginet::BDD},
        {"ic3", enginet::IC3},
        {"new-ic3", enginet::NEW_IC3},
+       {"old-ic3", enginet::OLD_IC3},
        {"aig", enginet::AIG}})
   {
     if(cmdline.isset(option))

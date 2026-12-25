@@ -1,0 +1,10 @@
+CORE
+spurious1.sv
+--reset main.reset --ic3 --numbered-trace
+^\[main\.p1\] always \(disable iff \(main\.reset\) main\.x <= 10\): PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+The property holds.  The proof needs the constraint of the reset input on
+the initial state; without it there is a spurious counterexample of length 1.

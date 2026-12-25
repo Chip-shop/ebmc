@@ -95,20 +95,27 @@ public:
   using parse_treet = verilog_parse_treet;
   using parse_treest = std::list<parse_treet>;
 
-protected:
   void preprocess(
     const std::filesystem::path &,
     std::ostream &,
     verilog_macro_tablet &);
   void preprocess();
-  verilog_parse_treet parse(
-    const std::filesystem::path &,
-    verilog_scopest &,
-    verilog_macro_tablet &);
   void show_parse(const std::filesystem::path &, verilog_macro_tablet &);
   void show_parse();
 
   parse_treest parse();
+  symbol_tablet elaborate_compilation_units(const parse_treest &);
+
+protected:
+  // The Verilog standard for the given file: the one given on the
+  // command line, if any, and otherwise a default based on the file
+  // extension.
+  verilog_standardt standard(const std::filesystem::path &) const;
+
+  verilog_parse_treet parse(
+    const std::filesystem::path &,
+    verilog_scopest &,
+    verilog_macro_tablet &);
 
   void resolve_library_modules(parse_treest &);
 
@@ -125,14 +132,12 @@ protected:
     }
   };
 
-  symbol_tablet elaborate_compilation_units(const parse_treest &);
-
   void elaborate_module_hierarchy(
     const parse_treest &,
     const std::vector<irep_idt> &top_level_modules,
     symbol_tablet &);
 
-  void elaborate_module(modulet &, symbol_tablet &);
+  void elaborate_top_level_module(modulet &, symbol_tablet &);
 
   void create_root_module(
     const std::vector<irep_idt> &top_level_modules,

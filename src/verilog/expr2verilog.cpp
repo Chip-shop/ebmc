@@ -280,8 +280,20 @@ expr2verilogt::resultt expr2verilogt::convert_binary(
   bool first=true;
   std::string dest;
 
+  // Per 1800-2017 Table 11-2, all binary operators are left-associative,
+  // except for -> and <->, which are right-associative. An operand that has
+  // the same precedence as the operator needs parentheses when it is on the
+  // side opposite to the associativity: without them, the printed text
+  // would be parsed with a different grouping.
+  const bool right_associative = precedence == verilog_precedencet::IMPLIES;
+
   forall_operands(it, src)
   {
+    auto op = convert_rec(*it);
+
+    const bool same_precedence_needs_parentheses =
+      right_associative ? first : !first;
+
     if(first)
       first=false;
     else
@@ -291,12 +303,14 @@ expr2verilogt::resultt expr2verilogt::convert_binary(
       dest+=' ';
     }
 
-    auto op = convert_rec(*it);
+    const bool parentheses =
+      precedence > op.p ||
+      (precedence == op.p && same_precedence_needs_parentheses);
 
-    if(precedence > op.p)
+    if(parentheses)
       dest += '(';
     dest += op.s;
-    if(precedence > op.p)
+    if(parentheses)
       dest += ')';
   }
 
@@ -508,6 +522,9 @@ expr2verilogt::convert_sva_case(const sva_case_exprt &src)
 
   for(auto &case_item : src.case_items())
   {
+    if(case_item.is_default())
+      cases += "default";
+
     bool first = true;
     for(auto &pattern : case_item.patterns())
     {
@@ -1078,8 +1095,14 @@ expr2verilogt::resultt expr2verilogt::convert_extractbit(
   if(precedence > op.p)
     dest += ')';
 
+  // a constant position is printed as a number, without its lowered type
+  std::optional<mp_integer> position;
+  if(src.index().is_constant())
+    position = numeric_cast<mp_integer>(to_constant_expr(src.index()));
+
   dest+='[';
-  dest += convert_rec(src.op1()).s;
+  dest += position.has_value() ? integer2string(*position)
+                               : convert_rec(src.index()).s;
   dest+=']';
 
   return {precedence, dest};
@@ -1316,38 +1339,58 @@ expr2verilogt::convert_constant(const constant_exprt &src)
   const typet &type=src.type();
   std::string dest;
 
-  if(type.get(ID_C_verilog_type) == ID_verilog_enum)
+  if(
+    type.id() == ID_verilog_enum ||
+    type.get(ID_C_verilog_type) == ID_verilog_enum)
   {
-    const auto int_value = constant_integer(src);
+    // An enum, or the lowered representation of an enum.
+    // Get the numerical value, if there is no x/z.
+    auto int_value_opt = verilog_numeric_cast(src);
 
     // Look up the enum type symbol.
-    auto enum_type_identifier = type.get(ID_C_identifier);
-    auto &symbol = ns.lookup(enum_type_identifier);
-    auto &enum_type = to_verilog_enum_type(symbol.type);
+    auto enum_type_identifier = type.id() == ID_verilog_enum
+                                  ? to_verilog_enum_type(type).identifier()
+                                  : type.get(ID_C_identifier);
 
-    // Find the enum name with the matching value.
-    for(auto &enum_name : enum_type.enum_names())
+    if(!enum_type_identifier.empty())
     {
-      const auto identifier = enum_name.identifier();
-      auto &enum_symbol = ns.lookup(identifier);
-      DATA_INVARIANT(
-        enum_symbol.value.id() == ID_constant,
-        "enum name value must be constant");
-      const auto &value = to_constant_expr(enum_symbol.value);
-      // An X or Z must match the exact four-state pattern.
-      if(
-        int_value
-          ? constant_integer(value) == int_value
-          : is_four_valued(value) && value.get_value() == src.get_value())
-        return {precedence, id2string(enum_symbol.display_name())};
+      auto &symbol = ns.lookup(enum_type_identifier);
+      auto &enum_type = to_verilog_enum_type(symbol.type);
+
+      // Find the enum name with the matching value.
+      for(auto &enum_name : enum_type.enum_names())
+      {
+        const auto identifier = enum_name.identifier();
+        auto &enum_symbol = ns.lookup(identifier);
+        DATA_INVARIANT(
+          enum_symbol.value.id() == ID_constant,
+          "enum name value must be constant");
+        const auto &value = to_constant_expr(enum_symbol.value);
+        const auto enum_int_value = verilog_numeric_cast(value);
+        // An x or z must match the exact four-state pattern.
+        if(
+          int_value_opt.has_value() ? enum_int_value == int_value_opt
+                                    : !enum_int_value.has_value() &&
+                                        value.get_value() == src.get_value())
+          return {precedence, id2string(enum_symbol.display_name())};
+      }
     }
 
-    if(int_value && !is_four_valued(type))
-      return {precedence, integer2string(*int_value)};
+    if(type.id() == ID_verilog_enum)
+    {
+      // show the value of the base type
+      return convert_constant(constant_exprt{
+        src.get_value(), to_verilog_enum_type(type).base_type()});
+    }
+    else if(int_value_opt.has_value())
+      return {precedence, integer2string(*int_value_opt)};
+
+    // otherwise, show the value of the lowered type
   }
+
   if(type.id() == ID_bool)
   {
-    if(src.is_true())
+    if(src == true)
       dest+='1';
     else
       dest+='0';
@@ -1787,6 +1830,22 @@ expr2verilogt::resultt expr2verilogt::convert_rec(const exprt &src)
       to_multi_ary_expr(src), ">>", verilog_precedencet::SHIFT); } },
 
     { ID_ashr, [](expr2verilogt &expr2verilog, const exprt &src) { 
+    return expr2verilog.convert_binary(
+      to_multi_ary_expr(src), ">>>", verilog_precedencet::SHIFT); } },
+
+    { ID_verilog_lshl, [](expr2verilogt &expr2verilog, const exprt &src) { 
+    return expr2verilog.convert_binary(
+      to_multi_ary_expr(src), "<<", verilog_precedencet::SHIFT); } },
+
+    { ID_verilog_ashl, [](expr2verilogt &expr2verilog, const exprt &src) { 
+    return expr2verilog.convert_binary(
+      to_multi_ary_expr(src), "<<<", verilog_precedencet::SHIFT); } },
+
+    { ID_verilog_lshr, [](expr2verilogt &expr2verilog, const exprt &src) { 
+    return expr2verilog.convert_binary(
+      to_multi_ary_expr(src), ">>", verilog_precedencet::SHIFT); } },
+
+    { ID_verilog_ashr, [](expr2verilogt &expr2verilog, const exprt &src) { 
     return expr2verilog.convert_binary(
       to_multi_ary_expr(src), ">>>", verilog_precedencet::SHIFT); } },
 
@@ -2321,20 +2380,41 @@ std::string expr2verilogt::convert(const typet &type)
   else if(type.id() == ID_verilog_time)
     return "time";
   else if(type.id() == ID_bool)
-    return "bool";
-  else if(type.id()==ID_unsignedbv || type.id()==ID_signedbv)
+    return "bit"; // 2-state
+  else if(
+    type.id() == ID_unsignedbv || type.id() == ID_signedbv ||
+    type.id() == ID_verilog_unsignedbv || type.id() == ID_verilog_signedbv)
   {
     auto &verilog_vector_type = to_verilog_vector_type(type);
     auto width = verilog_vector_type.get_width();
     bool increasing = verilog_vector_type.increasing();
     auto offset = verilog_vector_type.offset();
+    auto verilog_type = type.get(ID_C_verilog_type);
+    auto vector_type = type.get(ID_C_verilog_vector_type);
+
+    // scalars and integer atoms, by their keyword
+    if(verilog_type == ID_verilog_bit)
+      return "bit";
+    else if(verilog_type == ID_verilog_logic)
+    {
+      if(vector_type == ID_reg)
+        return "reg";
+      else if(vector_type == ID_wire)
+        return "wire";
+      else
+        return "logic";
+    }
+    else if(verilog_type == ID_integer)
+      return "integer";
+    else if(verilog_type == ID_verilog_time)
+      return "time";
 
     if(width!=0)
     {
       std::string dest;
-      if(type.id()==ID_unsignedbv)
+      if(type.id() == ID_unsignedbv || type.id() == ID_verilog_unsignedbv)
         dest="";
-      else if(type.id()==ID_signedbv)
+      else
         dest="signed ";
 
       dest+='[';
@@ -2399,7 +2479,12 @@ std::string expr2verilogt::convert(const typet &type)
     return "null";
   else if(type.id() == ID_verilog_enum)
   {
-    return "enum";
+    // An elaborated enum type is shown as its base type.
+    auto &enum_type = to_verilog_enum_type(type);
+    if(enum_type.is_elaborated())
+      return convert(enum_type.base_type());
+    else
+      return "enum";
   }
   else if(type.id() == ID_verilog_queue)
   {

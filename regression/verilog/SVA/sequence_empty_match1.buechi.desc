@@ -1,6 +1,6 @@
 CORE buechi
 sequence_empty_match1.sv
---new-ic3 --buechi
+--ic3 --buechi
 ^\[main\.p0\] .*: PROVED$
 ^\[main\.p1\] .*: PROVED$
 ^\[main\.p2\] .*: REFUTED$

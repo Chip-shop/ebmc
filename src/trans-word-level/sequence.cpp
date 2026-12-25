@@ -437,13 +437,23 @@ sequence_matchest instantiate_sequence_rec(
           result.push_back(sequence_matcht::pending_match(std::move(cond)));
         else if(!lhs_match.is_pending() && !rhs_match.is_pending())
         {
+          // An empty match has length 0, and a non-empty match ending at
+          // time u has length u-t+1.  The end time alone does not tell
+          // them apart: an empty match at t has the same end time as a
+          // one-letter match at t.
+          if(lhs_match.empty_match() != rhs_match.empty_match())
+            continue;
+
           // Same length?
           if(lhs_match.end_time() == rhs_match.end_time())
           {
-            result.emplace_back(
-              lhs_match.end_time(),
-              std::move(cond),
-              parallel_locals(lhs_match, rhs_match));
+            if(lhs_match.empty_match()) // both are empty
+              result.push_back(sequence_matcht::empty_match(t));
+            else
+              result.emplace_back(
+                lhs_match.end_time(),
+                std::move(cond),
+                parallel_locals(lhs_match, rhs_match));
           }
         }
       }
@@ -525,6 +535,13 @@ sequence_matchest instantiate_sequence_rec(
 
     for(auto &match : matches)
     {
+      // e throughout R is e[*0:$] intersect R (1800-2017 F.3.4.2.4).
+      // e[*0] matches the empty word, which does not constrain e.
+      if(match.empty_match())
+      {
+        result.push_back(match);
+        continue;
+      }
       exprt::operandst conjuncts = {match.condition()};
 
       // A pending match covers all times up to the bound.
@@ -568,6 +585,24 @@ sequence_matchest instantiate_sequence_rec(
         continue;
       }
 
+      // R1 within R2 is (1[*0:$] ##1 R1 ##1 1[*0:$]) intersect R2
+      // (1800-2017 F.3.4.2.4).  An empty match of R2 only has the empty
+      // match of R1 within it; a non-empty R1 does not fit.
+      if(match_rhs.empty_match())
+      {
+        const auto matches_lhs =
+          instantiate_sequence_rec(within_expr.lhs(), t, times);
+
+        for(auto &match_lhs : matches_lhs)
+        {
+          if(match_lhs.empty_match())
+          {
+            result.push_back(sequence_matcht::empty_match(t));
+          }
+        }
+
+        continue;
+      }
       for(auto start_lhs = t; start_lhs <= match_rhs.end_time(); ++start_lhs)
       {
         auto matches_lhs =
@@ -622,10 +657,17 @@ sequence_matchest instantiate_sequence_rec(
         else
         {
           auto end_time = std::max(match_lhs.end_time(), match_rhs.end_time());
-          result.emplace_back(
-            std::move(end_time),
-            std::move(cond),
-            parallel_locals(match_lhs, match_rhs));
+
+          // The empty match is a prefix of every match.  The conjunction
+          // of two empty matches is the empty match; otherwise the
+          // longer match determines the result.
+          if(match_lhs.empty_match() && match_rhs.empty_match())
+            result.push_back(sequence_matcht::empty_match(t));
+          else
+            result.emplace_back(
+              std::move(end_time),
+              std::move(cond),
+              parallel_locals(match_lhs, match_rhs));
         }
       }
 

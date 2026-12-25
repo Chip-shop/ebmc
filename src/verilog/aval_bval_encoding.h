@@ -46,6 +46,13 @@ bool aval_bval_has_xz(const constant_exprt &);
 // extract a/b vectors
 exprt aval(const exprt &);
 exprt bval(const exprt &);
+/// the bits that are 1, i.e. neither 0 nor x/z
+exprt known_ones(const exprt &);
+
+/// the aval, as a value of the two-valued type corresponding to the
+/// four-valued type of the given aval/bval-encoded expression;
+/// two-valued expressions are returned as is
+exprt aval_underlying(const exprt &);
 
 /// Return true iff 'expr' contains an x or z bit, i.e. a nonzero bval.
 /// For a two-valued operand the result is 'false'.

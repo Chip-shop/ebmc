@@ -1,6 +1,6 @@
 CORE
 array-init-const1.btor2
---new-ic3
+--ic3
 ^\[bad12\] : PROVED$
 ^EXIT=0$
 ^SIGNAL=0$

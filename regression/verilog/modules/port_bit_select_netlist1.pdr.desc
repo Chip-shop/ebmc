@@ -1,6 +1,6 @@
 CORE
 port_bit_select_netlist1.sv
---new-ic3
+--ic3
 ^\[main\.p_hold\] .*: PROVED$
 ^\[main\.p_fail\] .*: REFUTED$
 ^EXIT=10$

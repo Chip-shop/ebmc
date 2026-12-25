@@ -1,0 +1,6 @@
+CORE
+coi_relational.smv
+--ic3 --coi
+^\[spec1\] AG kept: PROVED$
+^EXIT=0$
+^SIGNAL=0$

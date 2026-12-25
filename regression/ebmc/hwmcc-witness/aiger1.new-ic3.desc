@@ -1,6 +1,6 @@
 CORE
 aiger1.aag
---new-ic3 --hwmcc-witness -
+--ic3 --hwmcc-witness -
 ^\[req_in_mode\] : REFUTED$
 ^HWMCC witness for req_in_mode written to -$
 ^b1$

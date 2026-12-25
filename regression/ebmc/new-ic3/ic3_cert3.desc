@@ -1,6 +1,0 @@
-CORE
-ic3_cert1.sv
---k-induction --ic3-cert-dir ic3_cert3-dir.out
-^error: --ic3-cert-dir requires --new-ic3 without --liveness-to-safety and --buechi$
-^EXIT=6$
-^SIGNAL=0$

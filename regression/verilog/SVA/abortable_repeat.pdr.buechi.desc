@@ -1,6 +1,6 @@
 CORE buechi
 abortable_repeat.sv
---new-ic3 --buechi --witness-lasso 20
+--ic3 --buechi --witness-lasso 20
 ^\[main\.zero_overlap\] .*: REFUTED$
 ^\[main\.zero_following\] .*: PROVED$
 ^\[main\.late_reset\] .*: REFUTED$

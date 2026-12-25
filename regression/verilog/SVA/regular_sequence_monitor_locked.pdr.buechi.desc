@@ -1,6 +1,6 @@
 CORE buechi
 regular_sequence_monitor_assume.sv
---new-ic3 --buechi --undriven seq --witness-lasso 12 -D LOCKED
+--ic3 --buechi --undriven seq --witness-lasso 12 -D LOCKED
 ^main\.p: no witness loop within 12 transitions$
 ^\[main\.deadline\] .*: ASSUMED$
 ^\[main\.conflict\] .*: ASSUMED$

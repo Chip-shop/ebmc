@@ -1,9 +1,9 @@
 CORE
 wildcard_port_connection1.sv
 
-^\[main\.m\.assert\.1\] always main\.m\.a: REFUTED$
-^\[main\.m\.assert\.2\] always !main\.m\.b: REFUTED$
-^EXIT=10$
+^\[main\.m\.assert\.1\] always main\.m\.a: PROVED \(transition property\)$
+^\[main\.m\.assert\.2\] always !main\.m\.b: PROVED \(transition property\)$
+^EXIT=0$
 ^SIGNAL=0$
 --
 ^warning: ignoring

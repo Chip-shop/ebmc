@@ -1,6 +1,6 @@
 CORE
 cycle1.sv
---new-ic3 --coi-seed --verbosity 9 --trace
+--ic3 --coi-seed --verbosity 9 --trace
 ^Cone of influence: 2 definitions are cyclic, 0 of them were kept$
 ^Cone of influence: cyclic definition dropped: main\.a
 ^main\.p0: witness-certification: inconclusive reason=no-witness-loop$

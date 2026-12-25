@@ -8,6 +8,8 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include "nnf.h"
 
+#include <util/invariant.h>
+
 #include <verilog/sva_expr.h>
 
 #include "ltl.h"
@@ -78,6 +80,25 @@ std::optional<exprt> negate_property_node(const exprt &expr)
   {
     return to_not_expr(expr).op();
   }
+  else if(expr.id() == ID_if)
+  {
+    // ¬(c ? a : b) ≡ (c ? ¬a : ¬b)
+    auto &if_expr = to_if_expr(expr);
+    return if_exprt{
+      if_expr.cond(),
+      not_exprt{if_expr.true_case()},
+      not_exprt{if_expr.false_case()},
+      if_expr.type()};
+  }
+  else if(
+    expr.id() == ID_equal && to_equal_expr(expr).lhs().type().id() == ID_bool)
+  {
+    // ¬(a ↔ b) ≡ (a ∧ ¬b) ∨ (¬a ∧ b)
+    auto &equal = to_equal_expr(expr);
+    return or_exprt{
+      and_exprt{equal.lhs(), not_exprt{equal.rhs()}},
+      and_exprt{not_exprt{equal.lhs()}, equal.rhs()}};
+  }
   else if(expr.id() == ID_sva_always)
   {
     // not always p --> s_eventually not p
@@ -101,6 +122,13 @@ std::optional<exprt> negate_property_node(const exprt &expr)
   {
     // not s_eventually p --> always not p
     return sva_always_exprt{not_exprt{to_sva_s_eventually_expr(expr).op()}};
+  }
+  else if(expr.id() == ID_sva_ranged_s_eventually)
+  {
+    // not s_eventually [x:y] p --> always [x:y] not p
+    auto &s_eventually = to_sva_ranged_s_eventually_expr(expr);
+    return sva_ranged_always_exprt{
+      s_eventually.from(), s_eventually.to(), not_exprt{s_eventually.op()}};
   }
   else if(expr.id() == ID_sva_eventually)
   {
@@ -212,19 +240,34 @@ std::optional<exprt> negate_property_node(const exprt &expr)
     return {};
 }
 
-exprt property_nnf(exprt expr)
+static exprt property_nnf_rec(exprt expr)
 {
   // Do the node
   if(expr.id() == ID_not)
   {
-    auto node_opt = negate_property_node(to_not_expr(expr).op());
-    if(!node_opt.has_value())
-      return expr; // give up
+    auto &op = to_not_expr(expr).op();
+    auto node_opt = negate_property_node(op);
 
-    // The constructors of the SVA operators yield the SVA property type.
-    // Properties in NNF are Boolean, and may be negated once more.
-    expr = node_opt.value();
-    expr.type() = bool_typet{};
+    if(node_opt.has_value())
+    {
+      // The constructors of the SVA operators yield the SVA property type.
+      // Properties in NNF are Boolean, and may be negated once more.
+      node_opt->type() = bool_typet{};
+
+      // The root of the result may itself need rewriting, e.g.,
+      // ¬¬(a → b) yields a → b, and ¬¬¬φ yields ¬φ. Hence, recurse on
+      // the full result, not just its operands. This terminates, as any
+      // negation in the result is applied to a proper subterm of op.
+      return property_nnf_rec(std::move(*node_opt));
+    }
+
+    // We cannot push the negation further. The operand is not an
+    // implication, Boolean equality or negation, as negate_property_node
+    // handles these. Do the operands of the operand, recursively.
+    for(auto &op_op : op.operands())
+      op_op = property_nnf_rec(op_op);
+
+    return expr;
   }
   else if(expr.id() == ID_implies)
   {
@@ -242,7 +285,37 @@ exprt property_nnf(exprt expr)
 
   // Do the operands, recursively
   for(auto &op : expr.operands())
-    op = property_nnf(op);
+    op = property_nnf_rec(op);
 
   return expr;
+}
+
+exprt property_nnf(exprt expr)
+{
+  auto result = property_nnf_rec(std::move(expr));
+  POSTCONDITION(is_property_nnf(result));
+  return result;
+}
+
+bool is_property_nnf(const exprt &expr)
+{
+  if(expr.id() == ID_not)
+  {
+    // Negations must not be pushable any further.
+    if(negate_property_node(to_not_expr(expr).op()).has_value())
+      return false;
+  }
+  else if(expr.id() == ID_implies)
+    return false;
+  else if(
+    expr.id() == ID_equal && to_equal_expr(expr).lhs().type().id() == ID_bool)
+  {
+    return false;
+  }
+
+  for(auto &op : expr.operands())
+    if(!is_property_nnf(op))
+      return false;
+
+  return true;
 }

@@ -13,6 +13,8 @@ SRC += ebmc/bdd_model_checker.cpp \
        ebmc/slang_unsupported_assumption.cpp \
        ebmc/solver_child_limit.cpp \
        ebmc/transition_property.cpp \
+       fastppa/estimate.cpp \
+       fastppa/technology_db.cpp \
        smvlang/expr2smv.cpp \
        temporal-logic/hoa.cpp \
        temporal-logic/ltl_to_ctl.cpp \
@@ -35,9 +37,18 @@ SRC += ebmc/bdd_model_checker.cpp \
        verilog/typename.cpp \
        verilog/verilog_constant_folding.cpp \
        verilog/verilog_expr.cpp \
+       verilog/verilog_layout.cpp \
        verilog/verilog_lowering.cpp \
        verilog/verilog_rtl.cpp \
        verilog/verilog_simplifier.cpp \
+       vhdl/expr2vhdl.cpp \
+       vhdl/parse_tree.cpp \
+       vhdl/parser.cpp \
+       vhdl/synthesis.cpp \
+       vhdl/vhdl_expr.cpp \
+       vhdl/vhdl_lowering.cpp \
+       vhdl/vhdl_types.cpp \
+       vlsim/vl_simulator_state.cpp \
        # Empty last line
 
 INCLUDES= -I ../src/ -I . -I $(CPROVER_DIR)/unit -I $(CPROVER_DIR)/src
@@ -46,9 +57,10 @@ CPROVER_DIR = ../lib/cbmc
 
 include $(CPROVER_DIR)/src/config.inc
 
-# 'common' includes the dependency files of SRC, which must be complete by then
+# common includes the dependency files (.d) of the sources in SRC, which
+# hence must be complete before common is included.
 ifneq ($(BUILD_ENV),MSVC)
-SRC += new-ic3/ic3_solver.cpp
+SRC += ic3/ic3_solver.cpp
 endif
 
 include $(CPROVER_DIR)/src/common
@@ -62,18 +74,24 @@ OBJ += $(filter-out ../src/ebmc/main$(OBJEXT), \
        $(CPROVER_DIR)/src/json/json$(LIBEXT) \
        ../src/aiger/aiger$(LIBEXT) \
        ../src/btor/btor$(LIBEXT) \
-       $(wildcard ../src/vhdl/vhdl$(LIBEXT)) \
+       ../src/fastppa/estimate$(OBJEXT) \
+       ../src/fastppa/technology_db$(OBJEXT) \
+       ../src/lean-frontend/lean-frontend$(LIBEXT) \
+       ../src/lean-frontend/lean_bridge_link$(OBJEXT) \
        ../src/smvlang/smvlang$(LIBEXT) \
        ../src/temporal-logic/temporal-logic$(LIBEXT) \
+       ../src/tlalang/tlalang$(LIBEXT) \
        ../src/trans-netlist/trans-netlist$(LIBEXT) \
        ../src/trans-word-level/trans-word-level$(LIBEXT) \
-       ../src/verilog/verilog$(LIBEXT)
+       ../src/verilog/verilog$(LIBEXT) \
+       ../src/vhdl/vhdl$(LIBEXT) \
+       ../src/vlsim/vl_simulator_state$(OBJEXT)
 
 ifneq ($(BUILD_ENV),MSVC)
-INCLUDES += -I ../src/ic3/minisat
-OBJ += ../src/new-ic3/new-ic3$(LIBEXT) \
-       ../src/ic3/libic3$(LIBEXT) \
-       ../src/ic3/minisat/build/release/lib/libminisat.a
+INCLUDES += -I ../src/old-ic3/minisat
+OBJ += ../src/ic3/ic3$(LIBEXT) \
+       ../src/old-ic3/libold-ic3$(LIBEXT) \
+       ../src/old-ic3/minisat/build/release/lib/libminisat.a
 endif
 
 cprover.dir:

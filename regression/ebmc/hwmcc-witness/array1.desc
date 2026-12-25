@@ -1,6 +1,6 @@
 CORE
 array1.btor2
---new-ic3 --hwmcc-witness -
+--ic3 --hwmcc-witness -
 ^\[bad11\] : REFUTED$
 ^HWMCC witness for bad11 written to -$
 ^0 \[10\] 0111$

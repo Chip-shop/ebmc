@@ -162,6 +162,11 @@ exprt aval(const exprt &src)
       return src.operands()[1];
     return extractbits_exprt{src, 0, bv_typet{width}};
   }
+  else if(src.type().id() == ID_bool)
+  {
+    const bv_typet bit{1};
+    return if_exprt{src, bit.all_ones_expr(), bit.all_zeros_expr()};
+  }
   else
   {
     auto width = to_bitvector_type(src.type()).get_width();
@@ -197,12 +202,24 @@ exprt bval(const exprt &src)
       return src.operands()[0];
     return extractbits_exprt{src, width, bv_typet{width}};
   }
+  else if(src.type().id() == ID_bool)
+  {
+    return bv_typet{1}.all_zeros_expr();
+  }
   else
   {
     // zeros, signaling 0/1
     auto width = to_bitvector_type(src.type()).get_width();
     return bv_typet{width}.all_zeros_expr();
   }
+}
+
+exprt known_ones(const exprt &src)
+{
+  auto unknown = bval(src);
+  if(unknown == to_bv_type(unknown.type()).all_zeros_expr())
+    return aval(src);
+  return bitand_exprt{aval(src), bitnot_exprt{std::move(unknown)}};
 }
 
 static exprt adjust_size(const exprt &src, std::size_t dest_width)
@@ -493,8 +510,7 @@ static exprt logical_has_one(const exprt &op)
   if(is_aval_bval(op))
   {
     auto width = aval_bval_width(op);
-    auto known_ones = bitand_exprt{aval(op), bitnot_exprt{bval(op)}};
-    return notequal_exprt{known_ones, bv_typet{width}.all_zeros_expr()};
+    return notequal_exprt{known_ones(op), bv_typet{width}.all_zeros_expr()};
   }
   else if(op.type().id() == ID_bool)
   {
@@ -836,7 +852,7 @@ exprt aval_bval(const typecast_exprt &expr)
     // IEEE 1800 6.11.2: X and Z become zero. Mask before resizing
     // and retain the source signedness for sign extension.
     const auto &op = expr.op();
-    auto known = bitand_exprt{aval(op), bitnot_exprt{bval(op)}};
+    auto known = known_ones(op);
     return typecast_exprt::conditional_cast(
       typecast_exprt{std::move(known), aval_bval_underlying(op.type())},
       dest_type);

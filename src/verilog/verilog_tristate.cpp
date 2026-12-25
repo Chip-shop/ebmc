@@ -77,6 +77,8 @@ bool is_verilog_drive_operator(const irep_idt &id)
          id == ID_unary_minus || id == ID_unary_plus || id == ID_plus ||
          id == ID_minus || id == ID_mult || id == ID_div || id == ID_mod ||
          id == ID_power || id == ID_shl || id == ID_lshr || id == ID_ashr ||
+         id == ID_verilog_lshl || id == ID_verilog_ashl ||
+         id == ID_verilog_lshr || id == ID_verilog_ashr ||
          id == ID_zero_extend || id == ID_equal || id == ID_notequal ||
          id == ID_verilog_logical_equality ||
          id == ID_verilog_logical_inequality ||
@@ -84,11 +86,11 @@ bool is_verilog_drive_operator(const irep_idt &id)
          id == ID_lt || id == ID_le || id == ID_gt || id == ID_ge;
 }
 
-bool is_tristate_net_type(const typet &type, bool four_state)
+bool is_tristate_net_type(const typet &type)
 {
   if(type.id() == ID_struct || type.id() == ID_union || type.id() == ID_array)
     return verilog_bits_opt(type).has_value();
-  return (four_state && is_four_valued(type)) || type.id() == ID_bool ||
+  return is_four_valued(type) || type.id() == ID_bool ||
          type.id() == ID_unsignedbv || type.id() == ID_signedbv;
 }
 
@@ -110,9 +112,10 @@ std::size_t width_of(const exprt &value)
 
 exprt from_bits(exprt bits, const typet &type)
 {
-  if(type.id() == ID_bool)
+  const auto two_valued = make_two_valued(type);
+  if(two_valued.id() == ID_bool)
     return extractbit_exprt{std::move(bits), 0};
-  return verilog_lowering_cast(typecast_exprt{std::move(bits), type});
+  return verilog_lowering_cast(typecast_exprt{std::move(bits), two_valued});
 }
 
 typet encoded_type(std::size_t width)
@@ -314,7 +317,7 @@ private:
     {
       // Unknown bits are already in either_unknown. Compare public data
       // on their known neighbours without reintroducing the source masks.
-      return !is_four_valued(arm) && fits_tree(arm, public_projection_nodes) &&
+      return fits_tree(arm, public_projection_nodes) &&
                  is_verilog_net_connection(arm)
                ? typecast_exprt::conditional_cast(
                    to_bitvector(lower(arm)), bv_typet{width})
@@ -485,6 +488,7 @@ private:
       auto update = [&](exprt old_plane, exprt bit_plane)
       {
         exprt result = e;
+        result.type() = make_two_valued(e.type());
         result.operands()[0] = from_bits(std::move(old_plane), e.type());
         result.operands()[1] = index;
         result.operands()[2] =
@@ -520,8 +524,7 @@ private:
     {
       auto &src = e.operands().front();
       if(
-        is_tristate_net_type(src.type()) || is_four_valued(src) ||
-        src.type().id() == ID_bv)
+        is_tristate_net_type(src.type()) || src.type().id() == ID_bv)
       {
         const bv_typet word{width};
         // The result for an unknown index (1800-2017 11.5.1): x, or 0 when
@@ -558,7 +561,9 @@ private:
           else
             selection.operands()[i] = lower(index);
         }
-        selection.type() = make_two_valued(e.type());
+        // Not make_two_valued, as extractbits cannot have type bool.
+        selection.type() =
+          id == ID_extractbits ? bv_typet{width_of(e)} : make_two_valued(e.type());
         auto select = [&](exprt bits)
         {
           exprt result = selection;
@@ -719,14 +724,13 @@ exprt verilog_four_state_value(
   replace_mapt leaves;
   const loweringt lower = [&](exprt leaf) -> exprt
   {
-    if(is_four_valued(leaf))
+    if(leaf.is_constant() || has_unknown_literal(leaf))
       return verilog_lowering(std::move(leaf));
-    if(leaf.is_constant())
-      return leaf;
     replace_expr(leaves, leaf);
-    const symbol_exprt symbol{
-      "operand" + std::to_string(leaves.size()), leaf.type()};
-    leaves.emplace(symbol, std::move(leaf));
+    const auto type = make_two_valued(leaf.type());
+    const symbol_exprt symbol{"operand" + std::to_string(leaves.size()), type};
+    leaves.emplace(
+      symbol, typecast_exprt::conditional_cast(std::move(leaf), type));
     return symbol;
   };
   const share_planet share = [&](exprt plane)
@@ -1058,6 +1062,12 @@ void verilog_resolve_nets(verilog_rtlt &rtl, const namespacet &ns)
   }
 }
 
+/// The variable that models the value of the given net. It is two-valued.
+static symbol_exprt public_symbol(const symbolt &net)
+{
+  return symbol_exprt{net.name, make_two_valued(net.type)};
+}
+
 void verilog_resolve_nets(
   verilog_rtlt &rtl,
   symbol_table_baset &symbols,
@@ -1096,7 +1106,7 @@ void verilog_resolve_nets(
       rtl.composed_output_ports.count(id) != 0;
     for(const auto &range : ranges)
     {
-      const unsignedbv_typet type{numeric_cast_v<std::size_t>(range.width())};
+      const bv_typet type{numeric_cast_v<std::size_t>(range.width())};
       auto held =
         auxiliary(net, "undriven_" + integer2string(range.lower), type, true);
       auto next = held;
@@ -1119,7 +1129,7 @@ void verilog_resolve_nets(
       }
       else
       {
-        const auto visible = to_bitvector(lower(net.symbol_expr()));
+        const auto visible = to_bitvector(lower(public_symbol(net)));
         trans.invar().add_to_operands(equal_exprt{
           extractbits_exprt{
             visible, from_integer(range.lower, integer_typet{}), type},
@@ -1138,12 +1148,13 @@ void verilog_resolve_nets(
   for(const auto &entry : rtl.resolved_nets)
   {
     const auto &net = symbols.lookup_ref(entry.first);
-    const auto width = width_of(net.symbol_expr());
+    const auto width = width_of(public_symbol(net));
     if(!rtl.merging_nets.count(entry.first))
       continue;
     const auto kind = net_kind(net.type);
     if(
       entry.second.empty() && !connected.count(entry.first) &&
+      !rtl.external_bits.count(entry.first) &&
       (kind == ID_tri0 || kind == ID_tri1))
     {
       const bv_typet bits{width};
@@ -1151,7 +1162,7 @@ void verilog_resolve_nets(
         kind == ID_tri1 ? bits.all_ones_expr() : bits.all_zeros_expr();
       nets.emplace(entry.first, pack(value, bits.all_zeros_expr()));
       trans.invar().add_to_operands(
-        equal_exprt{net.symbol_expr(), from_bits(value, net.type)});
+        equal_exprt{public_symbol(net), from_bits(value, net.type)});
     }
     else
       nets.emplace(entry.first, auxiliary(net, "drive", encoded_type(width)));
@@ -1205,7 +1216,7 @@ void verilog_resolve_nets(
   auto consensus = [&](const irep_idt &id, bool physical)
   {
     const auto &net = symbols.lookup_ref(id);
-    const auto width = width_of(net.symbol_expr());
+    const auto width = width_of(public_symbol(net));
     const bv_typet word{width};
     exprt zeros = word.all_zeros_expr(), ones = zeros, unknown = zeros,
           coverage = zeros;
@@ -1250,7 +1261,7 @@ void verilog_resolve_nets(
     auto gap_data = physical ? gaps
                              : static_cast<exprt>(bitand_exprt{
                                  typecast_exprt::conditional_cast(
-                                   to_bitvector(net.symbol_expr()), word),
+                                   to_bitvector(public_symbol(net)), word),
                                  gaps});
     auto data = simplify_expr(
       bitor_exprt{
@@ -1261,7 +1272,7 @@ void verilog_resolve_nets(
   auto constrain_sample =
     [&](const symbolt &net, const exprt &known_ones, const exprt &unknown)
   {
-    const auto visible = net.symbol_expr();
+    const auto visible = public_symbol(net);
     const bv_typet word{width_of(visible)};
     if(unknown == word.all_ones_expr())
       return; // The public wire itself is the free value for this frame.
@@ -1300,7 +1311,7 @@ void verilog_resolve_nets(
     if(source == rtl.resolved_nets.end())
       return nil_exprt{};
     const auto &net = symbols.lookup_ref(id);
-    const auto width = width_of(net.symbol_expr());
+    const auto width = width_of(public_symbol(net));
     if(!active.emplace(id, physical).second)
     {
       // Only a cycle needs an equation to tie the recursive drive.
@@ -1336,7 +1347,7 @@ void verilog_resolve_nets(
         // In ordinary logic an unconnected position is a sampled public
         // input, even when a different position of the vector has a literal X.
         return pack(
-          extractbits_exprt{to_bitvector(net.symbol_expr()), lo, field},
+          extractbits_exprt{to_bitvector(public_symbol(net)), lo, field},
           field.all_zeros_expr());
       };
       std::size_t upper = width;
@@ -1404,7 +1415,7 @@ void verilog_resolve_nets(
       (rtl.ambiguous_drives.count(id) || rtl.binary_conflicts.count(id)))
       constrain_sample(net, data, unknown);
     auto visible =
-      typecast_exprt::conditional_cast(to_bitvector(net.symbol_expr()), word);
+      typecast_exprt::conditional_cast(to_bitvector(public_symbol(net)), word);
     auto public_data = simplify_expr(
       bitor_exprt{
         std::move(released),
@@ -1425,7 +1436,7 @@ void verilog_resolve_nets(
       nets.at(entry.first).id() != ID_symbol)
       continue;
     const auto &net = symbols.lookup_ref(entry.first);
-    const auto visible = net.symbol_expr();
+    const auto visible = public_symbol(net);
     const auto width = width_of(visible);
     const bv_typet bits{width};
     std::vector<exprt> drives;
@@ -1457,9 +1468,17 @@ void verilog_resolve_nets(
       trans.trans().add_to_operands(equal_exprt{saved, visible});
     }
     else if(kind == ID_tri0 || kind == ID_tri1)
+    {
+      // z on the bits that the environment may drive
+      mp_integer external = 0;
+      if(auto it = rtl.external_bits.find(entry.first);
+         it != rtl.external_bits.end())
+        for(const auto bit : it->second)
+          external += power(2, bit);
       fallback = pack(
-        kind == ID_tri1 ? bits.all_ones_expr() : bits.all_zeros_expr(),
-        bits.all_zeros_expr());
+        kind == ID_tri1 ? bits.all_ones_expr() : from_integer(external, bits),
+        from_integer(external, bits));
+    }
 
     // The public wire itself supplies the unknown bits for this frame.
     // A direct connection shares the source's sample on those bits.
@@ -1486,7 +1505,7 @@ void verilog_resolve_nets(
   for(auto &entry : local)
   {
     const auto &raw = nets.at(entry.first);
-    const auto visible = symbols.lookup_ref(entry.first).symbol_expr();
+    const auto visible = public_symbol(symbols.lookup_ref(entry.first));
     const auto width = width_of(visible);
     auto &net = entry.second;
     auto drive = when_released(net.drive, net.fallback);

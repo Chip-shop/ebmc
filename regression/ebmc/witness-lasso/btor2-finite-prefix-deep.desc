@@ -1,6 +1,6 @@
 CORE
 btor2-finite-prefix-deep.btor2
---new-ic3
+--ic3
 ^deep: finite bad frame 60 has an infinite extension by totality$
 ^\[deep\] : REFUTED$
 ^EXIT=10$

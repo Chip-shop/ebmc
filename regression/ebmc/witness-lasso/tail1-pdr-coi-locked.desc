@@ -1,6 +1,6 @@
 CORE buechi
 tail1.sv
---buechi --new-ic3 --coi --witness-lasso 4 --property tail.p --trace
+--buechi --ic3 --coi --witness-lasso 4 --property tail.p --trace
 ^tail.p: no witness loop within 4 transitions$
 ^\[tail\.a1\].*: ASSUMED$
 ^\[tail\.a2\].*: ASSUMED$

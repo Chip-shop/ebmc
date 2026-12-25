@@ -121,18 +121,377 @@ void verilog_typecheck_exprt::enter_named_block(const irep_idt &name)
   }
 }
 
-exprt verilog_typecheck_exprt::assignment_pattern_default(
-  const exprt &key,
+/*******************************************************************\
+
+Function: is_keyed_assignment_pattern
+
+  Inputs:
+
+ Outputs:
+
+ Purpose: 1800-2017 10.9, does the pattern use keys?
+
+\*******************************************************************/
+
+static bool is_keyed_assignment_pattern(const exprt &pattern)
+{
+  // The grammar does not allow mixing keys and positional expressions.
+  return !pattern.operands().empty() &&
+         (pattern.operands().front().id() ==
+            ID_verilog_assignment_pattern_index ||
+          pattern.operands().front().id() ==
+            ID_verilog_assignment_pattern_default ||
+          pattern.operands().front().id() == ID_member_initializer);
+}
+
+/*******************************************************************\
+
+Function: is_type_key
+
+  Inputs:
+
+ Outputs:
+
+ Purpose: 1800-2017 10.9, is the entry of the pattern a type:value?
+
+\*******************************************************************/
+
+static bool is_type_key(const exprt &entry)
+{
+  return entry.id() == ID_verilog_assignment_pattern_index &&
+         to_binary_expr(entry).op0().id() == ID_type;
+}
+
+/*******************************************************************\
+
+Function: assignment_pattern_member_name
+
+  Inputs:
+
+ Outputs:
+
+ Purpose: 1800-2017 10.9.2, the member name of a member:value entry
+
+\*******************************************************************/
+
+static std::optional<irep_idt>
+assignment_pattern_member_name(const exprt &entry)
+{
+  if(entry.id() == ID_member_initializer)
+    return entry.get(ID_member_name);
+  else if(
+    entry.id() == ID_verilog_assignment_pattern_index &&
+    to_binary_expr(entry).op0().id() == ID_verilog_identifier)
+  {
+    return to_binary_expr(entry).op0().get(ID_base_name);
+  }
+  else
+    return {};
+}
+
+/*******************************************************************\
+
+Function: assignment_pattern_value
+
+  Inputs:
+
+ Outputs:
+
+ Purpose: the value of an entry of a keyed assignment pattern
+
+\*******************************************************************/
+
+static exprt assignment_pattern_value(const exprt &entry)
+{
+  if(entry.id() == ID_verilog_assignment_pattern_index)
+    return to_binary_expr(entry).op1();
+  else
+    return to_unary_expr(entry).op();
+}
+
+/*******************************************************************\
+
+Function: duplicate_assignment_pattern_default
+
+  Inputs:
+
+ Outputs:
+
+ Purpose: 1800-2017 10.9, there is at most one default key;
+          returns the second one, if any
+
+\*******************************************************************/
+
+static std::optional<exprt>
+duplicate_assignment_pattern_default(const exprt &pattern)
+{
+  bool found = false;
+
+  for(auto &entry : pattern.operands())
+  {
+    if(entry.id() == ID_verilog_assignment_pattern_default)
+    {
+      if(found)
+        return entry;
+      found = true;
+    }
+  }
+
+  return {};
+}
+
+/*******************************************************************\
+
+Function: verilog_typecheck_exprt::check_assignment_pattern_defaults
+
+  Inputs:
+
+ Outputs:
+
+ Purpose: 1800-2017 10.9, there is at most one default key
+
+\*******************************************************************/
+
+void verilog_typecheck_exprt::check_assignment_pattern_defaults(
+  const exprt &pattern)
+{
+  if(auto duplicate = duplicate_assignment_pattern_default(pattern))
+  {
+    throw errort().with_location(duplicate->source_location())
+      << "duplicate default value in assignment pattern";
+  }
+}
+
+/*******************************************************************\
+
+Function: verilog_typecheck_exprt::assignment_pattern_default
+
+  Inputs:
+
+ Outputs:
+
+ Purpose: 1800-2017 10.9, the value for an element or a member that
+          is not given by an index or a member name
+
+\*******************************************************************/
+
+std::optional<exprt> verilog_typecheck_exprt::assignment_pattern_default(
+  const exprt &pattern,
   const typet &type)
 {
-  exprt value = to_unary_expr(key).op();
-  // 1800-2017 10.9.1-2: descend into an aggregate when the default
-  // does not itself have the member's type.
-  if((type.id() == ID_struct || type.id() == ID_array) && type != value.type())
-    value = unary_exprt{
-      ID_verilog_assignment_pattern, key, typet{ID_verilog_assignment_pattern}};
+  // The last matching type key is used.
+  for(auto it = pattern.operands().rbegin(); it != pattern.operands().rend();
+      it++)
+  {
+    if(is_type_key(*it))
+    {
+      auto key_type = elaborate_type(to_binary_expr(*it).op0().type());
+      if(key_type == type)
+      {
+        auto value = assignment_pattern_value(*it);
+        assignment_conversion(value, type);
+        return value;
+      }
+    }
+  }
+
+  // At most one default entry exists, which is checked here.
+  check_assignment_pattern_defaults(pattern);
+
+  std::optional<exprt> default_entry;
+
+  for(auto &entry : pattern.operands())
+    if(entry.id() == ID_verilog_assignment_pattern_default)
+      default_entry = entry;
+
+  // Descend into packed and unpacked aggregates (1800-2017 10.9.1-2).
+  if(type.id() == ID_struct || type.id() == ID_union || type.id() == ID_array)
+  {
+    // The type keys and the default are applied recursively, unless
+    // the value of the default matches the type.
+    bool recursive = !default_entry.has_value() ||
+                     assignment_pattern_value(*default_entry).type() != type;
+
+    if(recursive && type.id() != ID_union)
+    {
+      exprt sub_pattern{ID_verilog_assignment_pattern};
+      sub_pattern.add_source_location() = pattern.source_location();
+      sub_pattern.type() = typet{ID_verilog_assignment_pattern};
+      for(auto &entry : pattern.operands())
+        if(
+          is_type_key(entry) ||
+          (default_entry.has_value() && entry == *default_entry))
+          sub_pattern.add_to_operands(entry);
+
+      if(sub_pattern.operands().empty())
+        return {};
+
+      assignment_conversion(sub_pattern, type);
+      return sub_pattern;
+    }
+  }
+
+  if(!default_entry.has_value())
+    return {};
+
+  auto value = assignment_pattern_value(*default_entry);
   assignment_conversion(value, type);
   return value;
+}
+
+/*******************************************************************\
+
+Function: verilog_typecheck_exprt::keyed_struct_assignment_pattern
+
+  Inputs:
+
+ Outputs:
+
+ Purpose: 1800-2017 10.9.2
+
+\*******************************************************************/
+
+exprt verilog_typecheck_exprt::keyed_struct_assignment_pattern(
+  const exprt &pattern,
+  const struct_typet &struct_type)
+{
+  check_assignment_pattern_defaults(pattern);
+
+  auto &components = struct_type.components();
+  exprt::operandst initializers{components.size(), nil_exprt{}};
+
+  // member:value
+  for(auto &entry : pattern.operands())
+  {
+    if(
+      entry.id() == ID_verilog_assignment_pattern_default || is_type_key(entry))
+    {
+      continue;
+    }
+
+    auto member_name = assignment_pattern_member_name(entry);
+    if(!member_name.has_value())
+    {
+      throw errort().with_location(entry.source_location())
+        << "the key of a structure assignment pattern must be a member name, "
+           "a type, or default";
+    }
+
+    if(!struct_type.has_component(*member_name))
+    {
+      throw errort().with_location(entry.source_location())
+        << "struct does not have a member `" << *member_name << "'";
+    }
+
+    auto nr = struct_type.component_number(*member_name);
+    auto value = assignment_pattern_value(entry);
+    // rec. call
+    assignment_conversion(value, components[nr].type());
+    initializers[nr] = std::move(value);
+  }
+
+  // type:value and default:value
+  for(std::size_t i = 0; i < components.size(); i++)
+  {
+    if(initializers[i].is_nil())
+    {
+      auto value = assignment_pattern_default(pattern, components[i].type());
+      if(!value.has_value())
+      {
+        throw errort().with_location(pattern.source_location())
+          << "assignment pattern does not assign member `"
+          << components[i].get_name() << "'";
+      }
+      initializers[i] = std::move(*value);
+    }
+  }
+
+  return struct_exprt{std::move(initializers), struct_type}
+    .with_source_location(pattern.source_location());
+}
+
+/*******************************************************************\
+
+Function: verilog_typecheck_exprt::keyed_array_assignment_pattern
+
+  Inputs:
+
+ Outputs:
+
+ Purpose: 1800-2017 10.9.1
+
+\*******************************************************************/
+
+exprt verilog_typecheck_exprt::keyed_array_assignment_pattern(
+  const exprt &pattern,
+  const array_typet &array_type)
+{
+  check_assignment_pattern_defaults(pattern);
+
+  auto &element_type = array_type.element_type();
+  auto array_size =
+    numeric_cast_v<mp_integer>(to_constant_expr(array_type.size()));
+
+  exprt::operandst initializers(
+    numeric_cast_v<std::size_t>(array_size), nil_exprt{});
+
+  // index:value
+  for(auto &entry : pattern.operands())
+  {
+    if(
+      entry.id() == ID_verilog_assignment_pattern_default || is_type_key(entry))
+    {
+      continue;
+    }
+
+    if(entry.id() != ID_verilog_assignment_pattern_index)
+    {
+      throw errort().with_location(entry.source_location())
+        << "the key of an array assignment pattern must be an index, "
+           "a type, or default";
+    }
+
+    auto index =
+      convert_integer_constant_expression(to_binary_expr(entry).op0());
+
+    if(index < 0 || index >= array_size)
+    {
+      throw errort().with_location(entry.source_location())
+        << "array index " << index << " out of range";
+    }
+
+    auto index_int = numeric_cast_v<std::size_t>(index);
+
+    // 1800-2017 10.9.1: "It shall be an error to specify the same index
+    // more than once in a single array pattern expression."
+    if(initializers[index_int].is_not_nil())
+    {
+      throw errort().with_location(entry.source_location())
+        << "array index " << index << " is given more than once";
+    }
+
+    auto value = to_binary_expr(entry).op1();
+    assignment_conversion(value, element_type);
+    initializers[index_int] = std::move(value);
+  }
+
+  // type:value and default:value
+  for(std::size_t i = 0; i < initializers.size(); i++)
+  {
+    if(initializers[i].is_nil())
+    {
+      auto value = assignment_pattern_default(pattern, element_type);
+      if(!value.has_value())
+      {
+        throw errort().with_location(pattern.source_location())
+          << "array index " << i << " not assigned and no default given";
+      }
+      initializers[i] = std::move(*value);
+    }
+  }
+
+  return array_exprt{std::move(initializers), array_type}.with_source_location(
+    pattern);
 }
 
 /*******************************************************************\
@@ -203,58 +562,9 @@ void verilog_typecheck_exprt::assignment_conversion(
       auto &struct_type = to_struct_type(lhs_type);
       auto &components = struct_type.components();
 
-      if(
-        !rhs.operands().empty() &&
-        (rhs.operands().front().id() == ID_member_initializer ||
-         rhs.operands().front().id() == ID_verilog_assignment_pattern_default ||
-         rhs.operands().front().id() == ID_verilog_assignment_pattern_index))
+      if(is_keyed_assignment_pattern(rhs))
       {
-        const exprt *default_key = nullptr;
-        exprt::operandst initializers{components.size(), nil_exprt{}};
-
-        for(auto &op : rhs.operands())
-        {
-          if(op.id() == ID_verilog_assignment_pattern_default)
-          {
-            if(default_key)
-              throw errort{}.with_location(op.source_location())
-                << "duplicate default value in assignment pattern";
-            default_key = &op;
-            continue;
-          }
-          if(op.id() != ID_member_initializer)
-            throw errort{}.with_location(op.source_location())
-              << "expected a structure member name in assignment pattern";
-          auto member_name = op.get(ID_member_name);
-          if(!struct_type.has_component(member_name))
-          {
-            throw errort().with_location(op.source_location())
-              << "struct does not have a member `" << member_name << "'";
-          }
-          auto nr = struct_type.component_number(member_name);
-          auto value = to_unary_expr(op).op();
-          // rec. call
-          assignment_conversion(value, components[nr].type());
-          initializers[nr] = std::move(value);
-        }
-
-        // Is every member covered?
-        for(std::size_t i = 0; i < components.size(); i++)
-          if(initializers[i].is_nil())
-          {
-            if(default_key)
-            {
-              initializers[i] =
-                assignment_pattern_default(*default_key, components[i].type());
-              continue;
-            }
-            throw errort().with_location(rhs.source_location())
-              << "assignment pattern does not assign member `"
-              << components[i].get_name() << "'";
-          }
-
-        rhs = struct_exprt{std::move(initializers), struct_type}
-                .with_source_location(rhs.source_location());
+        rhs = keyed_struct_assignment_pattern(rhs, struct_type);
       }
       else
       {
@@ -281,12 +591,12 @@ void verilog_typecheck_exprt::assignment_conversion(
     {
       if(
         rhs.operands().size() == 1 &&
-        rhs.operands().front().id() == ID_member_initializer)
+        assignment_pattern_member_name(rhs.operands().front()).has_value())
       {
         // find the named component
         auto &union_type = to_struct_union_type(lhs_type);
         auto &initializer = rhs.operands().front();
-        auto member_name = initializer.get(ID_member_name);
+        auto member_name = *assignment_pattern_member_name(initializer);
         auto &component = union_type.get_component(member_name);
         if(component.is_nil())
         {
@@ -294,7 +604,7 @@ void verilog_typecheck_exprt::assignment_conversion(
             << "union does not have a member `" << member_name << "'";
         }
 
-        auto value = to_unary_expr(initializer).op();
+        auto value = assignment_pattern_value(initializer);
 
         // rec. call
         assignment_conversion(value, component.type());
@@ -310,69 +620,10 @@ void verilog_typecheck_exprt::assignment_conversion(
       auto array_size =
         numeric_cast_v<mp_integer>(to_constant_expr(array_type.size()));
 
-      if(
-        !rhs.operands().empty() &&
-        (rhs.operands().front().id() == ID_verilog_assignment_pattern_index ||
-         rhs.operands().front().id() == ID_member_initializer ||
-         rhs.operands().front().id() == ID_verilog_assignment_pattern_default))
+      if(is_keyed_assignment_pattern(rhs))
       {
-        // 1800-2017 10.9.2 -- index-keyed assignment pattern
-        exprt::operandst initializers(
-          numeric_cast_v<std::size_t>(array_size), nil_exprt{});
-
-        // Find the default value, if any.
-        std::optional<exprt> default_value;
-        for(auto &op : rhs.operands())
-        {
-          if(op.id() == ID_verilog_assignment_pattern_default)
-          {
-            if(default_value.has_value())
-            {
-              throw errort().with_location(op.source_location())
-                << "duplicate default value in assignment pattern";
-            }
-            default_value = assignment_pattern_default(op, element_type);
-          }
-          else if(op.id() != ID_verilog_assignment_pattern_index)
-            throw errort{}.with_location(op.source_location())
-              << "expected an array index in assignment pattern";
-        }
-
-        // Apply indexed entries.
-        for(auto &op : rhs.operands())
-        {
-          if(op.id() == ID_verilog_assignment_pattern_index)
-          {
-            auto index = numeric_cast_v<mp_integer>(
-              to_constant_expr(to_binary_expr(op).op0()));
-            if(index < 0 || index >= array_size)
-            {
-              throw errort().with_location(op.source_location())
-                << "array index " << index << " out of range";
-            }
-            auto value = to_binary_expr(op).op1();
-            assignment_conversion(value, element_type);
-            initializers[numeric_cast_v<std::size_t>(index)] = std::move(value);
-          }
-        }
-
-        // Fill remaining entries with default.
-        for(std::size_t i = 0; i < initializers.size(); i++)
-        {
-          if(initializers[i].is_nil())
-          {
-            if(!default_value.has_value())
-            {
-              throw errort().with_location(rhs.source_location())
-                << "array index " << i << " not assigned and no default given";
-            }
-            initializers[i] = *default_value;
-          }
-        }
-
-        auto source_location = rhs.source_location();
-        rhs = array_exprt{std::move(initializers), array_type};
-        rhs.add_source_location() = std::move(source_location);
+        // 1800-2017 10.9.1 -- keyed array assignment pattern
+        rhs = keyed_array_assignment_pattern(rhs, array_type);
         return;
       }
 
@@ -437,17 +688,35 @@ void verilog_typecheck_exprt::assignment_conversion(
     }
   }
 
+  if(
+    rhs.id() == ID_verilog_streaming_concatenation_left_to_right ||
+    rhs.id() == ID_verilog_streaming_concatenation_right_to_left)
+  {
+    // 1800-2017 11.4.14.1: "If the target represents a fixed-size
+    // variable and the stream is larger than the variable, an error
+    // shall be generated."
+    auto lhs_width = verilog_bits_opt(lhs_type);
+    auto rhs_width = verilog_bits_opt(rhs.type());
+    if(
+      lhs_width.has_value() && rhs_width.has_value() && *rhs_width > *lhs_width)
+    {
+      throw errort().with_location(rhs.source_location())
+        << "stream of " << *rhs_width << " bits is wider than the "
+        << *lhs_width << " bits of the target";
+    }
+  }
+
   auto original_rhs_type = rhs.type(); // copy
 
-  auto &verilog_dest_type = lhs_type.get(ID_C_verilog_type);
-  if(verilog_dest_type == ID_verilog_enum)
+  if(lhs_type.id() == ID_verilog_enum)
   {
     // IEEE 1800-2017 6.19.3: "a variable of type enum cannot be directly
     // assigned a value that lies outside the enumeration set unless an
     // explicit cast is used"
     if(
-      rhs.type().get(ID_C_verilog_type) != ID_verilog_enum ||
-      rhs.type().get(ID_C_identifier) != lhs_type.get(ID_C_identifier))
+      rhs.type().id() != ID_verilog_enum ||
+      to_verilog_enum_type(rhs.type()).identifier() !=
+        to_verilog_enum_type(lhs_type).identifier())
     {
       throw errort().with_location(rhs.source_location())
         << "assignment to enum requires enum of the same type, but got "
@@ -654,7 +923,7 @@ bool verilog_typecheck_exprt::unpacked_array_assignment_compatible(
   }
 
   // Enums only accept values of the same enum type, 1800-2017 6.19.3.
-  if(lhs_type.get(ID_C_verilog_type) == ID_verilog_enum)
+  if(lhs_type.id() == ID_verilog_enum)
     return false;
 
   // What remains are the integral and real types, which can be
@@ -669,7 +938,7 @@ bool verilog_typecheck_exprt::unpacked_array_assignment_compatible(
     {
       return type.id() == ID_bool || type.id() == ID_unsignedbv ||
              type.id() == ID_signedbv || type.id() == ID_verilog_unsignedbv ||
-             type.id() == ID_verilog_signedbv ||
+             type.id() == ID_verilog_signedbv || type.id() == ID_verilog_enum ||
              type.id() == ID_verilog_integer || type.id() == ID_integer ||
              type.id() == ID_verilog_real ||
              type.id() == ID_verilog_shortreal ||
@@ -842,16 +1111,14 @@ void verilog_typecheck_exprt::downwards_type_propagation(
     return;
   }
   else if(
-    expr.id() == ID_shl || expr.id() == ID_ashr || expr.id() == ID_lshr ||
+    verilog_shift_exprt::is_verilog_shift_id(expr.id()) ||
     expr.id() == ID_power)
   {
-    // The LHS is context-determined, the RHS is self-determined
+    // The LHS is context-determined, the RHS is self-determined.
+    // Whether >>> fills with the sign bit depends on the type propagated
+    // here (1800-2017 11.8.2); this is decided during lowering.
     auto &binary_expr = to_binary_expr(expr);
     downwards_type_propagation(binary_expr.lhs(), type);
-    if(
-      expr.id() == ID_ashr && type.id() != ID_signedbv &&
-      type.id() != ID_verilog_signedbv)
-      expr.id(ID_lshr);
     expr.type() = type;
     return;
   }
@@ -1083,20 +1350,55 @@ exprt verilog_typecheck_exprt::convert_expr_concatenation(
     }
   }
 
+  // The concatenation is four-valued if any of the operands is. The
+  // operands are not converted; the lowering encodes a four-valued
+  // concatenation with two-valued operands.
   expr.type() = typet(has_verilogbv ? ID_verilog_unsignedbv : ID_unsignedbv);
   expr.type().set(ID_width, integer2string(width));
 
-  if(has_verilogbv)
+  return std::move(expr);
+}
+
+/*******************************************************************\
+
+Function: verilog_typecheck_exprt::expand_assignment_pattern_replication
+
+  Inputs: an assignment pattern, with or without type
+
+ Outputs:
+
+ Purpose: 1800-2017 10.9.1: the operands of '{ n { e1, e2, ... } } are
+          replaced by n copies of e1, e2, ...
+          Any other assignment pattern is left as is.
+
+\*******************************************************************/
+
+void verilog_typecheck_exprt::expand_assignment_pattern_replication(exprt &expr)
+{
+  if(
+    expr.operands().size() != 1 ||
+    expr.operands().front().id() != ID_verilog_assignment_pattern_replication)
   {
-    Forall_operands(it, expr)
-      if(it->type().id() != ID_verilog_unsignedbv)
-      {
-        auto width_int = numeric_cast_v<std::size_t>(get_width(*it));
-        *it = typecast_exprt{*it, verilog_unsignedbv_typet{width_int}};
-      }
+    return;
   }
 
-  return std::move(expr);
+  auto replication = std::move(expr.operands().front());
+  auto count =
+    convert_integer_constant_expression(replication.operands().front());
+
+  if(count < 1)
+  {
+    throw errort().with_location(replication.source_location())
+      << "the replication count of an assignment pattern must be positive";
+  }
+
+  exprt::operandst operands;
+
+  for(mp_integer i = 0; i < count; ++i)
+    for(std::size_t j = 1; j < replication.operands().size(); j++)
+      operands.push_back(replication.operands()[j]);
+
+  expr.operands() = std::move(operands);
 }
 
 /*******************************************************************\
@@ -1132,8 +1434,29 @@ exprt verilog_typecheck_exprt::convert_expr_rec(exprt expr, bool as_lvalue)
   {
     return convert_expr_function_call(to_function_call_expr(expr));
   }
+  else if(
+    expr.id() == ID_verilog_blocking_assign ||
+    expr.id() == ID_verilog_blocking_assign_plus ||
+    expr.id() == ID_verilog_blocking_assign_minus ||
+    expr.id() == ID_verilog_blocking_assign_mult ||
+    expr.id() == ID_verilog_blocking_assign_div ||
+    expr.id() == ID_verilog_blocking_assign_mod ||
+    expr.id() == ID_verilog_blocking_assign_bitand ||
+    expr.id() == ID_verilog_blocking_assign_bitor ||
+    expr.id() == ID_verilog_blocking_assign_bitxor ||
+    expr.id() == ID_verilog_blocking_assign_lshr ||
+    expr.id() == ID_verilog_blocking_assign_lshl ||
+    expr.id() == ID_verilog_blocking_assign_ashr ||
+    expr.id() == ID_verilog_blocking_assign_ashl)
+  {
+    // 1800-2017 11.3.6, e.g., a = (b = c)
+    throw errort().with_location(expr.source_location())
+      << "no support for assignments within expressions";
+  }
   else if(expr.id() == ID_verilog_assignment_pattern)
   {
+    expand_assignment_pattern_replication(expr);
+
     // multi-ary -- may become a struct or array, depending
     // on context.
     for(auto &op : expr.operands())
@@ -1148,6 +1471,29 @@ exprt verilog_typecheck_exprt::convert_expr_rec(exprt expr, bool as_lvalue)
   }
   else if(expr.id() == ID_verilog_assignment_pattern_with_type)
   {
+    // 1800-2017 10.9: the prefix must be a data type
+    auto &prefix = static_cast<const exprt &>(expr.find(ID_prefix));
+    if(prefix.is_not_nil())
+    {
+      // e.g., the identifier of a value parameter, given as the
+      // operand of a size cast
+      if(
+        prefix.id() == ID_verilog_explicit_size_cast &&
+        prefix.operands().size() == 1)
+      {
+        throw errort().with_location(expr.source_location())
+          << "the prefix of an assignment pattern must be a type, but got `"
+          << to_string(to_unary_expr(prefix).op()) << '\'';
+      }
+      else
+      {
+        throw errort().with_location(expr.source_location())
+          << "the prefix of an assignment pattern must be a type";
+      }
+    }
+
+    expand_assignment_pattern_replication(expr);
+
     // multi-ary -- may become a struct or array, depending
     // on context.
     for(auto &op : expr.operands())
@@ -1187,31 +1533,24 @@ exprt verilog_typecheck_exprt::convert_expr_rec(exprt expr, bool as_lvalue)
 
 /*******************************************************************\
 
-Function: verilog_typecheck_exprt::resolve_arguments
+Function: verilog_typecheck_exprt::convert_arguments
 
   Inputs:
 
  Outputs:
 
  Purpose: Reorder a list of ordered and named arguments into positional
-          order, as per 1800-2017 13.5.4.
+          order, as per 1800-2017 13.5.4, fill in default values for
+          formals without actual (1800-2017 13.5.3), and convert the
+          arguments to the types of the formals.
 
 \*******************************************************************/
 
-void verilog_typecheck_exprt::resolve_arguments(
+void verilog_typecheck_exprt::convert_arguments(
   exprt::operandst &arguments,
   const code_typet::parameterst &parameters,
   const source_locationt &source_location)
 {
-  // Any named arguments present?
-  bool have_named = false;
-  for(auto &argument : arguments)
-    if(argument.id() == ID_verilog_named_port_connection)
-      have_named = true;
-
-  if(!have_named)
-    return; // all positional, nothing to do
-
   // 1800-2017 13.5.4: ordered arguments, if any, come first and bind to
   // the leading formals; named arguments follow and bind by name.
   exprt::operandst resolved;
@@ -1257,8 +1596,13 @@ void verilog_typecheck_exprt::resolve_arguments(
           << "malformed named argument";
       }
 
-      resolved[*index] = to_unary_expr(argument).op();
-      assigned[*index] = true;
+      // An empty named argument ".name()" uses the default value, if any
+      // (1800-2017 13.5.4).
+      if(to_unary_expr(argument).op().is_not_nil())
+      {
+        resolved[*index] = to_unary_expr(argument).op();
+        assigned[*index] = true;
+      }
     }
     else
     {
@@ -1280,14 +1624,27 @@ void verilog_typecheck_exprt::resolve_arguments(
     }
   }
 
-  // Every formal must have been given a value: we do not support default
-  // argument values.
   for(std::size_t i = 0; i < parameters.size(); i++)
-    if(!assigned[i])
+  {
+    if(assigned[i])
+    {
+      convert_expr(resolved[i]);
+      assignment_conversion(resolved[i], parameters[i].type());
+    }
+    else if(parameters[i].has_default_value())
+    {
+      // The default value has already been converted to the type of the
+      // formal and evaluated to a constant, in the scope of the subroutine
+      // declaration.
+      resolved[i] = parameters[i].default_value();
+      resolved[i].add_source_location() = source_location;
+    }
+    else
     {
       throw errort().with_location(source_location)
         << "no argument for formal `" << parameters[i].get_base_name() << "'";
     }
+  }
 
   arguments = std::move(resolved);
 }
@@ -1380,6 +1737,9 @@ exprt verilog_typecheck_exprt::convert_expr_function_call(
 
     if(found == nullptr)
     {
+      // The scanner records identifiers made visible by a wildcard
+      // import (IEEE 1800-2017 26.3); a local declaration takes
+      // precedence.
       const auto &import = to_verilog_identifier_expr(f_op).import();
       if(!import.empty())
         ns.lookup("Verilog::" + id2string(import), found);
@@ -1431,14 +1791,6 @@ exprt verilog_typecheck_exprt::convert_expr_function_call(
 
   const code_typet &code_type=to_code_type(symbol->type);
 
-  // Reorder ordered and named arguments (1800-2017 13.5.4) into
-  // positional order before they are converted.
-  resolve_arguments(arguments, code_type.parameters(), expr.source_location());
-
-  // convert the arguments for regular function calls
-  Forall_expr(it, arguments)
-    convert_expr(*it);
-
   f_op = symbol->symbol_expr().with_source_location(f_op);
   expr.type()=code_type.return_type();
 
@@ -1448,17 +1800,9 @@ exprt verilog_typecheck_exprt::convert_expr_function_call(
       << "expected function, but got task";
   }
 
-  // check arguments
-  const code_typet::parameterst &parameter_types=code_type.parameters();
-
-  if(parameter_types.size()!=arguments.size())
-  {
-    throw errort().with_location(expr.source_location())
-      << "wrong number of arguments";
-  }
-
-  for(unsigned i=0; i<arguments.size(); i++)
-    assignment_conversion(arguments[i], parameter_types[i].type());
+  // Reorder ordered and named arguments (1800-2017 13.5.4) into
+  // positional order, fill in defaults, and convert them.
+  convert_arguments(arguments, code_type.parameters(), expr.source_location());
 
   return std::move(expr);
 }
@@ -1870,6 +2214,21 @@ exprt verilog_typecheck_exprt::convert_system_function(function_call_exprt expr)
 
   exprt::operandst &arguments=expr.arguments();
 
+  // These functions operate on the value of their arguments, and enum
+  // arguments decay to their base type.
+  if(
+    base_name == "$signed" || base_name == "$unsigned" ||
+    base_name == "$countones" || base_name == "$countbits" ||
+    base_name == "$onehot" || base_name == "$onehot0" ||
+    base_name == "$clog2" || base_name == "$isunknown" ||
+    base_name == "$rtoi" || base_name == "$itor" ||
+    base_name == "$bitstoreal" || base_name == "$bitstoshortreal" ||
+    base_name == "$realtobits" || base_name == "$shortrealtobits")
+  {
+    for(auto &argument : arguments)
+      enum_decay(argument);
+  }
+
   // The bit-vector functions (1800-2017 20.9) take the bits of a scalar or
   // an aggregate
   if(
@@ -1917,6 +2276,13 @@ exprt verilog_typecheck_exprt::convert_system_function(function_call_exprt expr)
       expr.type() = new_type;
       return std::move(expr);
     }
+    else if(argument.type().id() == ID_verilog_unsignedbv)
+    {
+      typet new_type = argument.type();
+      new_type.id(ID_verilog_signedbv);
+      expr.type() = new_type;
+      return std::move(expr);
+    }
     else if(argument.type().id()==ID_bool)
     {
       expr.type() = signedbv_typet{1};
@@ -1956,6 +2322,13 @@ exprt verilog_typecheck_exprt::convert_system_function(function_call_exprt expr)
       new_type.id(
         is_four_valued(argument.type()) ? ID_verilog_unsignedbv
                                         : ID_unsignedbv);
+      expr.type() = new_type;
+      return std::move(expr);
+    }
+    else if(argument.type().id() == ID_verilog_signedbv)
+    {
+      typet new_type = argument.type();
+      new_type.id(ID_verilog_unsignedbv);
       expr.type() = new_type;
       return std::move(expr);
     }
@@ -2010,7 +2383,8 @@ exprt verilog_typecheck_exprt::convert_system_function(function_call_exprt expr)
       arguments[0].type().id() != ID_verilog_unsignedbv &&
       arguments[0].type().id() != ID_verilog_signedbv &&
       arguments[0].type().id() != ID_bool &&
-      arguments[0].type().id() != ID_array)
+      arguments[0].type().id() != ID_array &&
+      arguments[0].type().id() != ID_verilog_enum)
     {
       throw errort().with_location(arguments[0].source_location())
         << base_name << " expects an array or integral argument";
@@ -2113,15 +2487,19 @@ exprt verilog_typecheck_exprt::convert_system_function(function_call_exprt expr)
       throw errort().with_location(expr.source_location())
         << "$past takes one to four arguments";
     }
-    if(arguments.size() > 2)
+    if(arguments.size() == 4)
       throw errort().with_location(expr.source_location())
-        << "unsupported gate or clock argument to $past";
+        << "unsupported clock argument to $past";
 
-    if(arguments.size() == 2)
+    if(arguments.size() >= 2)
     {
       auto tmp = elaborate_constant_expression_check(arguments[1]);
       arguments[1] = tmp;
     }
+
+    // The gating expression is Boolean, 1800-2017 16.9.3.
+    if(arguments.size() >= 3)
+      make_boolean(arguments[2]);
 
     expr.type() = arguments.front().type();
 
@@ -2340,7 +2718,7 @@ exprt verilog_typecheck_exprt::convert_nullary_expr(nullary_exprt expr)
   else if(expr.id() == ID_type)
   {
     // Used, e.g., for $bits
-    expr.type() = make_two_valued(elaborate_type(expr.type()));
+    expr.type() = elaborate_type(expr.type());
     return std::move(expr);
   }
   else if(expr.id() == ID_this)
@@ -2381,13 +2759,11 @@ exprt verilog_typecheck_exprt::genvar_constant(
   const irep_idt &base_name,
   const source_locationt &source_location)
 {
-  auto genvar_opt = genvar_lookup(base_name);
+  const auto value = genvar_value(base_name);
 
   // Genvars are declared without a value, and hence may be unset.
-  if(!genvar_opt.has_value() || genvar_opt->value < 0)
+  if(value < 0)
     throw errort().with_location(source_location) << "invalid genvar value";
-
-  auto &value = genvar_opt->value;
 
   // 1800-2017 27.4: within each instance of a loop generate block, the
   // loop index is an implicit localparam of type integer (32 bits, signed),
@@ -2397,32 +2773,6 @@ exprt verilog_typecheck_exprt::genvar_constant(
 
   return from_integer(value, integer_type)
     .with_source_location(source_location);
-}
-
-/*******************************************************************\
-
-Function: verilog_typecheck_exprt::genvart::shadows
-
-  Inputs:
-
- Outputs:
-
- Purpose:
-
-\*******************************************************************/
-
-bool verilog_typecheck_exprt::genvart::shadows(const symbolt *symbol) const
-{
-  // A genvar that is declared separately from the loop generate construct
-  // has a symbol of its own, which is found by resolve.
-  if(!is_loop_local())
-    return false;
-
-  // A loop-local genvar shadows anything that is not declared inside the
-  // loop. Note that a clash with a symbol in the scope that contains the
-  // loop is rejected when the genvar is declared.
-  return symbol == nullptr ||
-         !has_prefix(id2string(symbol->name), id2string(loop_scope));
 }
 
 /*******************************************************************\
@@ -2557,15 +2907,6 @@ exprt verilog_typecheck_exprt::convert_verilog_identifier(
   else
   {
     symbol = resolve(base_name);
-
-    // A genvar that is declared in the header of a loop generate construct
-    // is local to that loop, 1800-2017 27.4. It does not have a symbol of
-    // its own, and takes precedence over any symbol that is visible from
-    // the scope that contains the loop.
-    auto genvar = genvar_lookup(base_name);
-
-    if(genvar.has_value() && genvar->shadows(symbol))
-      return genvar_constant(base_name, expr.source_location());
   }
 
   if(symbol != nullptr)
@@ -2651,6 +2992,8 @@ exprt verilog_typecheck_exprt::convert_hierarchical_identifier(
       verilog_root_module_name())
   {
     // $root.somewhere
+    require_system_verilog("$root", expr.source_location());
+
     auto module_base_name = to_verilog_identifier_expr(expr.rhs()).base_name();
 
     const irep_idt full_instance_identifier =
@@ -2841,6 +3184,8 @@ exprt verilog_typecheck_exprt::convert_constant(constant_exprt expr)
   {
     auto result = convert_integral_literal(value);
     result.add_source_location() = source_location;
+    if(result.id() == ID_verilog_unbased_unsized_literal)
+      require_system_verilog("unbased unsized literal", source_location);
     set_literal_spelling(result, value);
 
     return result;
@@ -2882,9 +3227,9 @@ verilog_typecheck_exprt::integer_constant_post_convert(const exprt &expr)
 
   const auto &tmp_constant = to_constant_expr(tmp);
 
-  if(tmp_constant.is_true())
+  if(tmp_constant == true)
     return 1;
-  else if(tmp_constant.is_false())
+  else if(tmp_constant == false)
     return 0;
   else
   {
@@ -2918,9 +3263,7 @@ exprt verilog_typecheck_exprt::elaborate_constant_expression(exprt expr)
   auto expr_replaced = elaborate_constant_expression_rec(std::move(expr));
 
   // do constant folding
-  auto expr_folded = verilog_constant_folding(std::move(expr_replaced), ns);
-
-  return expr_folded;
+  return verilog_elaborate_constant(std::move(expr_replaced), ns);
 }
 
 /*******************************************************************\
@@ -3314,9 +3657,9 @@ verilog_typecheck_exprt::is_constant_integer_post_convert(const exprt &expr)
   if(!tmp.is_constant())
     return {};
 
-  if(tmp.is_true())
+  if(tmp == true)
     return 1;
-  else if(tmp.is_false())
+  else if(tmp == false)
     return 0;
   else
     return numeric_cast<mp_integer>(to_constant_expr(tmp));
@@ -3341,8 +3684,7 @@ void verilog_typecheck_exprt::implicit_typecast(
   if(dest_type.id()==irep_idt())
     return;
 
-  auto &verilog_dest_type = dest_type.get(ID_C_verilog_type);
-  if(verilog_dest_type == ID_verilog_enum)
+  if(dest_type.id() == ID_verilog_enum)
   {
     // IEEE 1800-2017 6.19.3: "a variable of type enum cannot be directly
     // assigned a value that lies outside the enumeration set unless an
@@ -3350,8 +3692,9 @@ void verilog_typecheck_exprt::implicit_typecast(
     const typet &src_type = expr.type();
 
     if(
-      src_type.get(ID_C_verilog_type) != ID_verilog_enum ||
-      src_type.get(ID_C_identifier) != dest_type.get(ID_C_identifier))
+      src_type.id() != ID_verilog_enum ||
+      to_verilog_enum_type(src_type).identifier() !=
+        to_verilog_enum_type(dest_type).identifier())
     {
       throw errort().with_location(expr.source_location())
         << "assignment to enum requires enum of the same type, but got "
@@ -3419,8 +3762,8 @@ void verilog_typecheck_exprt::implicit_typecast(
     else if(dest_type.id()==ID_unsignedbv ||
             dest_type.id()==ID_signedbv)
     {
-      if(expr.is_true() || expr.is_false())
-        expr=from_integer(expr.is_true()?1:0, dest_type);
+      if(expr == true || expr == false)
+        expr = from_integer(expr == true ? 1 : 0, dest_type);
       else if(expr.is_constant())
       {
         mp_integer i;
@@ -3596,13 +3939,8 @@ typet verilog_typecheck_exprt::enum_decay(const typet &type)
 {
   // Verilog enum types decay to their base type when used in relational
   // or arithmetic expressions.
-  if(type.get(ID_C_verilog_type) == ID_verilog_enum)
-  {
-    typet result = type;
-    result.remove(ID_C_verilog_type);
-    result.remove(ID_C_identifier);
-    return result;
-  }
+  if(type.id() == ID_verilog_enum)
+    return to_verilog_enum_type(type).base_type();
   else
     return type;
 }
@@ -3667,7 +4005,7 @@ void verilog_typecheck_exprt::enum_decay(exprt &expr) const
 {
   // Verilog enum types decay to their base type when used in relational
   // or arithmetic expressions.
-  if(expr.type().get(ID_C_verilog_type) == ID_verilog_enum)
+  if(expr.type().id() == ID_verilog_enum)
   {
     expr = typecast_exprt{expr, enum_decay(expr.type())};
   }
@@ -3846,8 +4184,12 @@ typet verilog_typecheck_exprt::max_type(
   if(vt0.is_other() || vt1.is_other())
     return static_cast<const typet &>(get_nil_irep());
 
-  // If one of the operands is a real, we return the real.
-  if(vt0.is_real())
+  // If one of the operands is a real, we return the real. If one is real
+  // and the other is shortreal, the result is real (1800-2017 11.3.1,
+  // 11.4.11).
+  if(vt0.is_real() && vt1.is_real())
+    return vt1.get_width() > vt0.get_width() ? t1 : t0;
+  else if(vt0.is_real())
     return t0;
   else if(vt1.is_real())
     return t1;
@@ -3911,6 +4253,7 @@ exprt verilog_typecheck_exprt::convert_unary_expr(unary_exprt expr)
   {
     // may produce an 'x' if the operand is a verilog_bv
     convert_expr(expr.op());
+    enum_decay(expr.op());
 
     if(
       expr.op().type().id() == ID_verilog_signedbv ||
@@ -3972,11 +4315,11 @@ exprt verilog_typecheck_exprt::convert_unary_expr(unary_exprt expr)
     // SystemVerilog has got type'(expr). This is an explicit
     // type cast. These are assignment contexts.
     convert_expr(expr.op());
-    expr.type() = make_two_valued(elaborate_type(expr.type()));
+    expr.type() = elaborate_type(expr.type());
 
     // In contrast to assignments, these can turn integers into enums
     // (1800-2017 6.19.3).
-    if(expr.type().get(ID_C_verilog_type) == ID_verilog_enum)
+    if(expr.type().id() == ID_verilog_enum)
     {
       expr.op() = typecast_exprt::conditional_cast(expr.op(), expr.type());
     }
@@ -4043,7 +4386,7 @@ exprt verilog_typecheck_exprt::convert_unary_expr(unary_exprt expr)
   else if(expr.id() == ID_verilog_implicit_typecast)
   {
     // We generate implict casts during elaboration.
-    expr.type() = make_two_valued(elaborate_type(expr.type()));
+    expr.type() = elaborate_type(expr.type());
     convert_expr(expr.op());
     // The base type is the context of an enum initializer (1800-2017 6.19).
     assignment_conversion(expr.op(), enum_decay(expr.type()));
@@ -4053,6 +4396,8 @@ exprt verilog_typecheck_exprt::convert_unary_expr(unary_exprt expr)
     expr.id() == ID_verilog_streaming_concatenation_left_to_right ||
     expr.id() == ID_verilog_streaming_concatenation_right_to_left)
   {
+    require_system_verilog("streaming concatenation", expr.source_location());
+
     // slice_size is defaulted to 1
     mp_integer width = 0;
     for(auto &op : expr.op().operands())
@@ -4073,14 +4418,21 @@ exprt verilog_typecheck_exprt::convert_unary_expr(unary_exprt expr)
     decay_to_vector(expr.op());
     expr.type() = expr.op().type();
 
-    // Boolean?
-    if(expr.type().id() == ID_bool)
+    // Boolean, or a single four-valued bit? On a single bit, bit-wise
+    // negation is logical negation.
+    if(
+      expr.type().id() == ID_bool ||
+      (expr.type().id() == ID_verilog_unsignedbv &&
+       to_verilog_unsignedbv_type(expr.type()).width() == 1 &&
+       expr.type().get(ID_C_offset).empty()))
     {
       set_scalar_bitwise(expr, ID_bitnot);
       expr.id(ID_not);
     }
   }
-  else if(expr.id() == ID_posedge || expr.id() == ID_negedge)
+  else if(
+    expr.id() == ID_posedge || expr.id() == ID_negedge ||
+    expr.id() == ID_verilog_edge)
   {
     convert_expr(expr.op());
 
@@ -4407,6 +4759,24 @@ exprt verilog_typecheck_exprt::convert_bit_select_expr(
   // operand.
   exprt &src = expr.src(), &index = expr.index();
   convert_expr(src, as_lvalue);
+
+  // An element of an array of interface instances, 1800-2017 25.4, is
+  // not an ordinary array element: each element is a symbol of its own,
+  // named bus[0], bus[1], and so on. Resolve to that symbol. The index
+  // is an elaboration-time constant, which is converted there.
+  if(is_interface_array_type(src.type()))
+    return convert_interface_array_element(std::move(expr));
+
+  if(src.type().id() == ID_named_block)
+  {
+    // 1800-2017 27.6: a generate loop with a block name yields an array of
+    // generate blocks, the individual blocks being named block_name[0],
+    // block_name[1], and so on.  The parser has read the brackets as a bit
+    // select.  The index must be an elaboration-time constant.
+    auto index_value = convert_integer_constant_expression(expr.index());
+    return convert_array_element_symbol(
+      std::move(expr), index_value, "generate block");
+  }
   convert_expr(index);
 
   if(index.type().id() == ID_verilog_real)
@@ -4418,12 +4788,6 @@ exprt verilog_typecheck_exprt::convert_bit_select_expr(
   if(src.type().id() == ID_array)
   {
     auto &array_type = to_verilog_array_type(src.type());
-
-    // An element of an array of interface instances, 1800-2017 25.4, is
-    // not an ordinary array element: each element is a symbol of its own,
-    // named bus[0], bus[1], and so on. Resolve to that symbol.
-    if(is_interface_array_type(src.type()))
-      return convert_interface_array_element(std::move(expr));
 
     expr.type() = array_type.element_type();
     if(!as_lvalue && array_type.is_packed())
@@ -4461,16 +4825,6 @@ exprt verilog_typecheck_exprt::convert_bit_select_expr(
         }
         expr.set("#constant_oob_read", true);
       }
-  }
-  else if(src.type().id() == ID_named_block)
-  {
-    // 1800-2017 27.6: a generate loop with a block name yields an array of
-    // generate blocks, the individual blocks being named block_name[0],
-    // block_name[1], and so on.  The parser has read the brackets as a bit
-    // select.  The index must be an elaboration-time constant.
-    auto index = integer_constant_post_convert(expr.index());
-    return convert_array_element_symbol(
-      std::move(expr), index, "generate block");
   }
   else
   {
@@ -4535,7 +4889,7 @@ exprt verilog_typecheck_exprt::convert_interface_array_element(
   // must be an elaboration-time constant, and the expression resolves to
   // the symbol for that element.
   auto &array_type = to_verilog_array_type(expr.src().type());
-  auto index = integer_constant_post_convert(expr.index());
+  auto index = convert_integer_constant_expression(expr.index());
 
   auto size = array_type.size_int();
   auto offset = array_type.offset();
@@ -4720,7 +5074,7 @@ exprt verilog_typecheck_exprt::convert_power_expr(power_exprt expr)
 
 /*******************************************************************\
 
-Function: verilog_typecheck_exprt::convert_shl_expr
+Function: verilog_typecheck_exprt::convert_shift_expr
 
   Inputs:
 
@@ -4730,16 +5084,16 @@ Function: verilog_typecheck_exprt::convert_shl_expr
 
 \*******************************************************************/
 
-exprt verilog_typecheck_exprt::convert_shl_expr(shl_exprt expr)
+exprt verilog_typecheck_exprt::convert_shift_expr(verilog_shift_exprt expr)
 {
-  convert_expr(expr.lhs());
-  convert_expr(expr.rhs());
+  convert_expr(expr.op());
+  convert_expr(expr.distance());
 
-  require_vector(expr.lhs());
-  require_vector(expr.rhs());
+  require_vector(expr.op());
+  require_vector(expr.distance());
 
-  const typet &lhs_type = expr.lhs().type();
-  const typet &rhs_type = expr.rhs().type();
+  const typet &lhs_type = expr.op().type();
+  const typet &rhs_type = expr.distance().type();
 
   // The bit width of a shift is always the bit width of the left operand.
   // The result is four-valued if either of the operands is four-valued.
@@ -4859,6 +5213,15 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
 
     return std::move(expr);
   }
+  else if(expr.id() == ID_verilog_event_iff)
+  {
+    // 1800-2017 9.4.2.3 Conditional event controls
+    convert_expr(expr.lhs());
+    convert_expr(expr.rhs());
+    make_boolean(expr.rhs());
+    expr.type() = bool_typet{};
+    return std::move(expr);
+  }
   else if(expr.id() == ID_verilog_iff || expr.id() == ID_verilog_implies)
   {
     // 1800 2017 11.4.7 Logical operators
@@ -4916,6 +5279,10 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
     // == and !=
     convert_expr(expr.lhs());
     convert_expr(expr.rhs());
+
+    // These may yield 'x' if the base type of an enum is four-valued.
+    enum_decay(expr.lhs());
+    enum_decay(expr.rhs());
 
     // There is no need to decay structs, unions, arrays if
     // the types are equal.
@@ -5025,66 +5392,8 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
   }
   else if(expr.id() == ID_power)
     return convert_power_expr(to_power_expr(expr));
-  else if(expr.id()==ID_shl)
-    return convert_shl_expr(to_shl_expr(expr));
-  else if(expr.id()==ID_shr)
-  {
-    // This is the >>> expression, which turns into ID_lshr or ID_ashr
-    // depending on type of first operand.
-
-    convert_expr(expr.lhs());
-    convert_expr(expr.rhs());
-    require_vector(expr.lhs());
-    require_vector(expr.rhs());
-
-    const typet &lhs_type = expr.lhs().type();
-    const typet &rhs_type = expr.rhs().type();
-
-    if(lhs_type.id() == ID_signedbv || lhs_type.id() == ID_verilog_signedbv)
-    {
-      expr.id(ID_ashr);
-    }
-    else
-      expr.id(ID_lshr);
-
-    // The bit width of a shift is always the bit width of the left operand.
-    // The result is four-valued if either of the operands is four-valued.
-    if(is_four_valued(lhs_type))
-      expr.type() = lhs_type;
-    else if(is_four_valued(rhs_type))
-      expr.type() = four_valued(lhs_type);
-    else
-      expr.type() = lhs_type;
-
-    return std::move(expr);
-  }
-  else if(expr.id()==ID_ashr)
-  {
-    // would only happen when re-typechecking, otherwise see above
-    DATA_INVARIANT(false, "no re-typechecking");
-  }
-  else if(expr.id()==ID_lshr)
-  {
-    // logical right shift >>
-    convert_expr(expr.lhs());
-    convert_expr(expr.rhs());
-    require_vector(expr.lhs());
-    require_vector(expr.rhs());
-
-    const typet &lhs_type = expr.lhs().type();
-    const typet &rhs_type = expr.rhs().type();
-
-    // The bit width of a shift is always the bit width of the left operand.
-    // The result is four-valued if either of the operands is four-valued.
-    if(is_four_valued(lhs_type))
-      expr.type() = lhs_type;
-    else if(is_four_valued(rhs_type))
-      expr.type() = four_valued(lhs_type);
-    else
-      expr.type() = lhs_type;
-
-    return std::move(expr);
-  }
+  else if(verilog_shift_exprt::is_verilog_shift_id(expr.id()))
+    return convert_shift_expr(to_verilog_shift_expr(expr));
   else if(expr.id() == ID_div)
   {
     Forall_operands(it, expr)
@@ -5126,6 +5435,7 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
     // type cast, to change the size (in bits) of the rhs to the
     // number given as lhs.
     convert_expr(expr.rhs());
+    enum_decay(expr.rhs());
     auto new_size = convert_integer_constant_expression(expr.lhs());
     expr.lhs() = from_integer(new_size, natural_typet{});
     auto new_size_int = numeric_cast_v<std::size_t>(new_size);
@@ -5169,7 +5479,24 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
     expr.id() == ID_verilog_streaming_concatenation_left_to_right ||
     expr.id() == ID_verilog_streaming_concatenation_right_to_left)
   {
-    auto slice_size = convert_integer_constant_expression(expr.op0());
+    require_system_verilog("streaming concatenation", expr.source_location());
+
+    // The slice size is given by an expression or by a type.
+    mp_integer slice_size;
+
+    if(expr.op0().id() == ID_type)
+    {
+      auto slice_type = elaborate_type(expr.op0().type());
+      auto bits_opt = verilog_bits_opt(slice_type);
+      if(!bits_opt.has_value())
+      {
+        throw errort().with_location(expr.source_location())
+          << "slice type must have a fixed size";
+      }
+      slice_size = *bits_opt;
+    }
+    else
+      slice_size = convert_integer_constant_expression(expr.op0());
 
     if(slice_size < 1)
     {
@@ -5197,10 +5524,13 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
   }
   else if(expr.id() == ID_verilog_inside)
   {
+    // 1800-2017 11.4.13: the operands are compared using the type
+    // determined by all of them, as for a relational operator.
     convert_expr(expr.op0());
 
-    // The left-hand side is compared with these values.
+    // the values of the list, with the bounds of the ranges
     std::vector<exprt *> values;
+
     for(auto &op : expr.op1().operands())
     {
       convert_expr(op);
@@ -5214,11 +5544,26 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
         values.push_back(&op);
     }
 
-    // The first pass determines the common type, the second one applies it
-    // to the values that precede the one that widened the left-hand side.
-    for(std::size_t pass = 0; pass < 2; pass++)
-      for(auto value : values)
-        tc_binary_expr(expr, expr.op0(), *value);
+    decay_to_vector(expr.op0());
+    typet new_type = expr.op0().type();
+
+    for(auto value_ptr : values)
+    {
+      decay_to_vector(*value_ptr);
+      auto old_type = new_type;
+      new_type = max_type(old_type, value_ptr->type());
+      if(new_type.is_nil())
+      {
+        throw errort().with_location(value_ptr->source_location())
+          << "expected operands of compatible type but got:\n"
+          << "  " << to_string(old_type) << '\n'
+          << "  " << to_string(value_ptr->type());
+      }
+    }
+
+    downwards_type_propagation(expr.op0(), new_type);
+    for(auto value_ptr : values)
+      downwards_type_propagation(*value_ptr, new_type);
 
     expr.type() = bool_typet{};
     return std::move(expr);
@@ -5309,8 +5654,10 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
   else if(expr.id() == ID_verilog_assignment_pattern_index)
   {
     // assignment patterns, 1800 2017 10.9
-    for(auto &op : expr.operands())
-      convert_expr(op);
+    // The key is a member name, an index or a type, depending on the type
+    // of the pattern, which is not known yet. The key is converted by
+    // assignment_conversion.
+    convert_expr(expr.op1());
     return std::move(expr);
   }
   else
@@ -5614,28 +5961,31 @@ exprt verilog_typecheck_exprt::convert_trinary_expr(
     if(!is_four_valued(expr.op0().type()))
       make_boolean(expr.op0());
 
-    // A choice between values of one enumeration retains its identity.
-    const auto enum_id = expr.op1().type().get(ID_C_identifier);
-    const bool same_enum =
-      expr.op1().type().get(ID_C_verilog_type) == ID_verilog_enum &&
-      expr.op2().type().get(ID_C_verilog_type) == ID_verilog_enum &&
-      !enum_id.empty() && enum_id == expr.op2().type().get(ID_C_identifier);
-    tc_binary_expr(expr, expr.op1(), expr.op2());
-    expr.type()=expr.op1().type();
+    if(
+      expr.op1().type().id() == ID_verilog_enum &&
+      expr.op1().type() == expr.op2().type())
+    {
+      // When both operands have the same enum type, so does the result,
+      // which can then be assigned to a variable of that enum type.
+      expr.type() = expr.op1().type();
+    }
+    else
+    {
+      tc_binary_expr(expr, expr.op1(), expr.op2());
+      expr.type() = expr.op1().type();
+    }
 
     // An x condition may yield x (1800-2017 11.4.11), also for scalars.
-    if(is_four_valued(expr.op0().type()))
+    // A choice between values of one enumeration retains its type.
+    if(
+      is_four_valued(expr.op0().type()) &&
+      expr.type().id() != ID_verilog_enum)
     {
       expr.type() = four_valued(expr.type());
       downwards_type_propagation(expr.op1(), expr.type());
       downwards_type_propagation(expr.op2(), expr.type());
     }
 
-    if(same_enum)
-    {
-      expr.type().set(ID_C_verilog_type, ID_verilog_enum);
-      expr.type().set(ID_C_identifier, enum_id);
-    }
     return std::move(expr);
   }
   else

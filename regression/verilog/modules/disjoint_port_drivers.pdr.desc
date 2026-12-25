@@ -1,6 +1,6 @@
 CORE
 disjoint_port_drivers.sv
---top top --reset top.rst --undriven const --new-ic3 --witness-lasso 8
+--top top --reset top.rst --undriven const --ic3 --witness-lasso 8
 ^\[top\.p_driven\] .*: PROVED$
 ^\[top\.p_gap_holds\] .*: PROVED$
 ^\[top\.p_gap_zero\] .*: REFUTED$

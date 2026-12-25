@@ -1,6 +1,6 @@
 CORE buechi
 tail.sv
---buechi --new-ic3 --property tail.unreachable --witness-lasso 10 --trace
+--buechi --ic3 --property tail.unreachable --witness-lasso 10 --trace
 tail\.unreachable: no witness loop within 10 transitions
 ^\[tail\.unreachable\].*: INCONCLUSIVE$
 ^EXIT=10$

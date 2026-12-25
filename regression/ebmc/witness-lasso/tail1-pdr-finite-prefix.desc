@@ -1,6 +1,6 @@
 CORE buechi
 tail1.sv
---buechi --new-ic3 --finite-prefix --property tail.p
+--buechi --ic3 --finite-prefix --property tail.p
 ^\[tail\.a1\].*: ASSUMED$
 ^\[tail\.a2\].*: ASSUMED$
 ^\[tail\.p\].*: REFUTED$

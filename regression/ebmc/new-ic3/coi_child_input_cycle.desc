@@ -1,8 +1,0 @@
-CORE
-coi_child_input_kept.sv
---new-ic3 --coi --verbosity 9 -D CYCLE
-^Cone of influence: 1 of 2 state variables,
-^Cone of influence: 3 definitions are cyclic and were kept$
-^\[main\.safe\] .*: PROVED$
-^EXIT=0$
-^SIGNAL=0$

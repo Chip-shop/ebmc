@@ -1,6 +1,6 @@
 CORE buechi
 cover.sv
---buechi --new-ic3 --witness-lasso 8
+--buechi --ic3 --witness-lasso 8
 ^\[main\.due\].*: ASSUMED$
 ^\[main\.quiet\].*: ASSUMED$
 ^\[main\.reachable\].*: PROVED$

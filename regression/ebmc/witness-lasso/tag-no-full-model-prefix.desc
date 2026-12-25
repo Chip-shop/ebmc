@@ -1,6 +1,6 @@
 CORE
 deep.sv
---new-ic3 --coi --property main.deep
+--ic3 --coi --property main.deep
 ^main\.deep: no full-model bad prefix was established within 48 transitions$
 ^main\.deep: witness-certification: inconclusive reason=no-full-model-prefix$
 ^\[main\.deep\].*: INCONCLUSIVE$

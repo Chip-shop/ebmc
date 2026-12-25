@@ -9,7 +9,6 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "output_aiger.h"
 
 #include <util/irep_hash.h>
-#include <util/json.h>
 #include <util/output_file.h>
 #include <util/prefix.h>
 
@@ -25,7 +24,6 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <map>
 #include <memory>
 #include <ostream>
-#include <set>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -146,17 +144,18 @@ static unsigned fresh_aiger_literal(const aiger &model)
   return (model.maxvar + 1) << 1;
 }
 
+// A latch that is 1 in the first frame only.
 static void add_initial_guard(aiger *aig, const bvt &initial)
 {
-  const auto started = fresh_aiger_literal(*aig);
-  aiger_add_latch(aig, started, aiger_true, nullptr);
-  aiger_add_reset(aig, started, aiger_false);
+  const auto first = fresh_aiger_literal(*aig);
+  aiger_add_latch(aig, first, aiger_false, nullptr);
+  aiger_add_reset(aig, first, aiger_true);
 
   for(auto literal : initial)
   {
-    // started || literal holds unconditionally from frame 1 onward.
+    // !first || literal holds unconditionally from frame 1 onward.
     const auto violated = fresh_aiger_literal(*aig);
-    aiger_add_and(aig, violated, started ^ 1, to_aiger_lit(!literal));
+    aiger_add_and(aig, violated, first, to_aiger_lit(!literal));
     aiger_add_constraint(aig, violated ^ 1, nullptr);
   }
 }
@@ -266,12 +265,14 @@ make_aiger(const netlistt &netlist, const ebmc_propertiest &properties)
   // sense (e.g. the product bits of a multiplier), as consumed by
   // gate-level tools such as AMulet. Emitted per bit, LSB first,
   // named "id[bit]". Note the bit's current literal may be negated;
-  // to_aiger_lit preserves the sign.
+  // to_aiger_lit preserves the sign. Output ports that are state
+  // variables (e.g. `output reg`) remain latches, and the output
+  // is driven by the current latch value.
   for(const auto &map_it : netlist.var_map.sorted())
   {
     const auto &id = map_it->first;
     const auto &var = map_it->second;
-    if(!var.is_output())
+    if(!var.is_output() && !var.is_output_port)
       continue;
     for(std::size_t bit_nr = 0; bit_nr < var.bits.size(); bit_nr++)
     {
@@ -508,17 +509,6 @@ static void output_places(
   }
 }
 
-static std::filesystem::path make_directory(const std::string &directory)
-{
-  std::error_code error;
-  const std::filesystem::path path{directory};
-  std::filesystem::create_directories(path, error);
-  if(error)
-    throw ebmc_errort{} << "failed to create " << directory << ": "
-                        << error.message();
-  return path;
-}
-
 void output_coi_certificate(
   const netlistt &full,
   const netlistt &reduced,
@@ -528,7 +518,13 @@ void output_coi_certificate(
   const auto full_model = make_aiger(full, properties);
   const auto reduced_model = make_aiger(reduced, properties);
 
-  const auto path = make_directory(directory);
+  std::error_code error;
+  const std::filesystem::path path{directory};
+  std::filesystem::create_directories(path, error);
+  if(error)
+    throw ebmc_errort{} << "failed to create " << directory << ": "
+                        << error.message();
+
   output_filet map_file{(path / "coi.map").string()};
   auto &map = map_file.stream();
   const corresponding_nodest nodes(full, reduced);
@@ -555,202 +551,4 @@ void output_coi_certificate(
   // This renumbers the variables, but keeps the order of latches and inputs.
   write_aiger(*full_model, aiger_binary_mode, (path / "full.aig").string());
   write_aiger(*reduced_model, aiger_binary_mode, (path / "red.aig").string());
-}
-
-static unsigned
-add_conjunction(aiger *aig, const std::vector<unsigned> &conjuncts)
-{
-  unsigned result = aiger_true;
-  for(const auto conjunct : conjuncts)
-    if(result == aiger_true)
-      result = conjunct;
-    else
-    {
-      const auto both = fresh_aiger_literal(*aig);
-      aiger_add_and(aig, both, result, conjunct);
-      result = both;
-    }
-  return result;
-}
-
-/// The clauses, and the property if it is needed, as a circuit whose inputs
-/// are the latches of the model. Returns {} if this is not an inductive set of
-/// states that contains all resets.
-static std::optional<aiger_ptrt> make_invariant(
-  const netlistt &netlist,
-  const aiger &model,
-  literalt property,
-  const ic3_invariantt &invariant)
-{
-  // The proof may use the hint and, for the property in the next state, the
-  // constraints there, which can depend on inputs.
-  if(
-    invariant.hint.has_value() ||
-    (invariant.needs_property && model.num_constraints != 0))
-    return {};
-
-  // A reset state need not satisfy the constraints.
-  const auto resets = classify_initial(netlist).resets;
-  const auto holds_in_reset = [&resets](literalt l)
-  {
-    const auto reset = resets.find(l.var_no());
-    return reset != resets.end() &&
-           reset->second == (l.sign() ? aiger_false : aiger_true);
-  };
-  for(const auto &clause : invariant.clauses)
-    if(std::none_of(clause.begin(), clause.end(), holds_in_reset))
-      return {};
-
-  aiger_ptrt result(aiger_init(), aiger_reset);
-  auto *aig = result.get();
-
-  // for the nodes of the netlist
-  std::map<literalt::var_not, unsigned> literals;
-  const auto translate = [&literals](literalt l)
-  {
-    return l.is_constant() ? to_aiger_lit(l)
-                           : literals.at(l.var_no()) ^ (l.sign() ? 1u : 0u);
-  };
-
-  for(const auto var_no : netlist.var_map.latches)
-  {
-    literals[var_no] = fresh_aiger_literal(*aig);
-    aiger_add_input(aig, literals[var_no], nullptr);
-  }
-  // the latch of add_initial_guard
-  if(model.num_latches > literals.size())
-    aiger_add_input(aig, fresh_aiger_literal(*aig), nullptr);
-
-  if(invariant.needs_property && !property.is_constant())
-  {
-    // The nodes are in dependency order.
-    std::set<literalt::var_not> cone{property.var_no()};
-    for(auto n = cone.rbegin(); n != cone.rend(); ++n)
-      if(const auto &node = netlist.nodes[*n]; node.is_and())
-        for(const auto l : {node.a, node.b})
-          if(!l.is_constant())
-            cone.insert(l.var_no());
-
-    for(const auto n : cone)
-      if(const auto &node = netlist.nodes[n]; node.is_and())
-        literals[n] =
-          add_conjunction(aig, {translate(node.a), translate(node.b)});
-      else if(literals.count(n) == 0)
-        return {}; // an input
-    aiger_add_output(aig, translate(property), nullptr);
-  }
-
-  for(const auto &clause : invariant.clauses)
-  {
-    std::vector<unsigned> cube;
-    for(const auto l : clause)
-      cube.push_back(translate(!l));
-    aiger_add_output(aig, add_conjunction(aig, cube) ^ 1, nullptr);
-  }
-
-  return result;
-}
-
-/// Add the violation of the invariant to the bad states of the model.
-static void strengthen(aiger *aig, const ic3_invariantt &invariant)
-{
-  std::vector<unsigned> clauses;
-  for(const auto &clause : invariant.clauses)
-  {
-    std::vector<unsigned> cube;
-    for(const auto l : clause)
-      cube.push_back(to_aiger_lit(!l));
-    clauses.push_back(add_conjunction(aig, cube) ^ 1);
-  }
-
-  auto &bad = aig->bad[0].lit;
-  const auto violated = add_conjunction(
-    aig,
-    {to_aiger_lit(invariant.hint.value_or(const_literal(true))),
-     add_conjunction(aig, clauses) ^ 1});
-  bad = add_conjunction(aig, {bad ^ 1, violated ^ 1}) ^ 1;
-}
-
-/// The place of the strengthened model in the model: it has the same latches,
-/// inputs and constraints. In a binary AIGER file, the inputs have the first
-/// variables, followed by the latches.
-static jsont strengthened_obligation(const aiger &model)
-{
-  const auto numbers = [](unsigned first, unsigned count, unsigned step)
-  {
-    json_arrayt result;
-    for(unsigned i = 0; i < count; i++)
-      result.push_back(json_numbert(std::to_string(first + i * step)));
-    return result;
-  };
-
-  json_objectt witness;
-  witness["k"] = json_numbert("1");
-
-  json_objectt result;
-  result["id"] = json_stringt("strengthened");
-  result["hop"] = json_numbert("0");
-  result["circuit"] = json_stringt("strengthened.aig");
-  result["proofs"] = json_stringt("strengthened");
-  result["inputs"] = numbers(2, model.num_inputs, 2);
-  result["latches"] = numbers(2 * (model.num_inputs + 1), model.num_latches, 2);
-  result["now"] = numbers(0, model.num_constraints, 1);
-  result["deps"] = json_arrayt();
-  result["witness"] = std::move(witness);
-  return std::move(result);
-}
-
-void output_ic3_certificate(
-  const netlistt &netlist,
-  const netlistt *full,
-  const ebmc_propertiest &properties,
-  const ic3_invariantt &invariant,
-  const std::string &directory)
-{
-  const auto path = make_directory(directory);
-  const auto model = make_aiger(netlist, properties);
-  PRECONDITION(model->num_bad == 1);
-
-  json_objectt manifest;
-  manifest["format"] = json_stringt("vmc-bundle-v1");
-  if(full != nullptr)
-  {
-    output_coi_certificate(*full, netlist, properties, directory);
-    manifest["top"] = json_stringt("full.aig");
-    json_objectt coi;
-    coi["circuit"] = json_stringt("red.aig");
-    coi["map"] = json_stringt("coi.map");
-    manifest["coi"] = std::move(coi);
-  }
-  else
-  {
-    write_aiger(*model, aiger_binary_mode, (path / "model.aig").string());
-    manifest["top"] = json_stringt("model.aig");
-  }
-
-  // the property, as in make_aiger
-  std::optional<literalt> property;
-  for(const auto &p : properties.properties)
-    if(!p.is_disabled() && !p.is_assumption())
-      property = invariant_literal(netlist.properties.at(p.identifier));
-
-  json_arrayt obligations;
-  if(auto states = make_invariant(netlist, *model, *property, invariant))
-  {
-    write_aiger(**states, aiger_binary_mode, (path / "inv.aig").string());
-    manifest["invariant"] = json_stringt("inv.aig");
-  }
-  else
-  {
-    obligations.push_back(strengthened_obligation(*model));
-    // a new model, as writing one renumbers its variables
-    const auto strengthened = make_aiger(netlist, properties);
-    strengthen(strengthened.get(), invariant);
-    write_aiger(
-      *strengthened, aiger_binary_mode, (path / "strengthened.aig").string());
-  }
-  manifest["obligations"] = std::move(obligations);
-
-  output_filet manifest_file{(path / "manifest.json").string()};
-  manifest_file.stream() << manifest << '\n';
 }

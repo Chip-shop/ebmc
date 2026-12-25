@@ -1,6 +1,6 @@
 CORE
 btor2-justice-false-buechi.btor2
---new-ic3
+--ic3
 ^EXIT=10$
 ^SIGNAL=0$
 --

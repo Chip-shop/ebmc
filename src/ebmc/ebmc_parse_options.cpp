@@ -19,6 +19,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <trans-netlist/ldg.h>
 #include <trans-netlist/smv_netlist.h>
 #include <verilog/typed_frontend.h>
+#include <verilog/verilog_standard.h>
 
 #include "build_transition_system.h"
 #include "command_file.h"
@@ -193,6 +194,10 @@ int ebmc_parse_optionst::doit()
       unsafe_string2unsigned(cmdline.get_value("verbosity")));
   else
     ui_message_handler.set_verbosity(messaget::M_STATUS); // default
+
+  // -E is a synonym for --preprocess, as with C compilers.
+  if(cmdline.isset('E'))
+    cmdline.set("preprocess");
 
   // Process Verilog-style +plusarg+ arguments.
   plus_arg("define");
@@ -439,7 +444,7 @@ int ebmc_parse_optionst::doit()
       instrument_buechi(
         transition_system,
         properties,
-        cmdline.isset("new-ic3"),
+        ic3_requested(cmdline),
         ui_message_handler);
 
     // possibly apply liveness-to-safety
@@ -649,6 +654,7 @@ void ebmc_parse_optionst::help()
     "\n"
     "Additonal options:\n"
     " {y--bound} {unr}               \t set bound (default: 1)\n"
+    " {y--max-bound} {unr}           \t do incremental BMC with bounds 0..nr\n"
     " {y--module} {umodule}          \t set top module (deprecated)\n"
     " {y--top} {umodule}             \t set top module\n"
     " {y-p} {uexpr}                  \t specify a property\n"
@@ -663,21 +669,21 @@ void ebmc_parse_optionst::help()
     " {y--property} {uid}            \t check the property with given ID; may be given more than once\n"
     " {y--liveness-to-safety}        \t translate liveness properties to safety properties\n"
     " {y--buechi}                    \t translate LTL/SVA properties to Buechi acceptance\n"
-    " {y--coi}                       \t reduce the model to the cone of influence of the properties (word-level BMC, k-induction, and new IC3)\n"
-    " {y--coi-seed}                  \t keep only the general constraints connected to the properties (k-induction and new IC3); refutations are certified on the full model\n"
-    " {y--coi-cert-dir} {udir}       \t write the full netlist, the reduced one that the engine works on, and the map between them (full.aig, red.aig, coi.map) (new IC3 with {y--coi} or {y--coi-seed})\n"
-    " {y--ic3-cert-dir} {udir}       \t for each proved property, write the model and the inductive invariant in a subdirectory, as a proof bundle for vmc-check (new IC3)\n"
+    " {y--coi}                       \t reduce the model to the cone of influence of the properties (word-level BMC, k-induction, and IC3)\n"
+    " {y--coi-seed}                  \t keep only the general constraints connected to the properties (k-induction and IC3); refutations are certified on the full model\n"
+    " {y--coi-cert-dir} {udir}       \t write the full netlist, the reduced one that the engine works on, and the map between them (full.aig, red.aig, coi.map) (IC3 with {y--coi} or {y--coi-seed})\n"
     "\n"
     "Methods:\n"
     " {y--finite-prefix}             \t use the original engine's finite-prefix witness semantics\n"
     " {y--witness-lasso} {uN}         \t maximum transitions for an infinite witness (default 48, or BMC bound + 48)\n"
     " {y--witness-lasso-memory} {uMiB} \t set an address-space ceiling per certification process (unset by default)\n"
     " {y--k-induction}               \t do k-induction with k=bound\n"
+    " {y--joint-induction}           \t do k-induction with k=bound, with a joint inductive step for all properties (experimental)\n"
     " {y--bdd}                       \t use (unbounded) BDD engine\n"
-    " {y--ic3}                       \t use IC3 engine with options described below\n"
+    " {y--ic3}, {y--new-ic3}          \t use IC3 engine (bit-level, AIG-based)\n"
+    " {y--old-ic3}                   \t use old IC3 engine with options described below\n"
     "    {y--constr}                 \t use constraints specified in 'file.cnstr'\n"
     "    {y--new-mode}               \t new mode is switched on\n"
-    " {y--new-ic3}                   \t use new IC3 engine (AIG-based)\n"
     " {y--random-traces}             \t generate random traces\n"
     "    {y--traces} {unumber}       \t generate the given number of traces\n"
     "    {y--random-seed} {unumber}  \t use the given random seed\n"
@@ -710,8 +716,9 @@ void ebmc_parse_optionst::help()
 #endif
     " {y--dimacs}                    \t output bit-level CNF in DIMACS format\n"
     " {y--smt2}                      \t output word-level SMT 2 formula\n"
+    " {y--bitwuzla}                  \t use Bitwuzla as solver\n"
     " {y--boolector}                 \t use Boolector as solver\n"
-    " {y--cvc4}                      \t use CVC4 as solver\n"
+    " {y--cvc5}                      \t use cvc5 as solver\n"
     " {y--mathsat}                   \t use MathSAT as solver\n"
     " {y--yices}                     \t use Yices as solver\n"
     " {y--z3}                        \t use Z3 as solver\n"
@@ -728,7 +735,11 @@ void ebmc_parse_optionst::help()
     " {y+libext+}{u.ext}[{y+}{u.ext}...] \t set library file extension(s)\n"
     " {y-l} {ufile}                  \t library file (modules are not top-level)\n"
     " {y+libfile+}{ufile}            \t library file (modules are not top-level)\n"
-    " {y--systemverilog}             \t force SystemVerilog instead of Verilog\n"
+    " {y--systemverilog}             \t force SystemVerilog " + as_string(default_sv_standard) + " instead of Verilog\n"
+    " {y--1800-2023}, {y--1800-2017}, {y--1800-2012}, {y--1800-2009}, {y--1800-2005}\n"
+    "                             \t use the given SystemVerilog standard\n"
+    " {y--1364-2005}, {y--1364-2001}, {y--1364-2001-noconfig}, {y--1364-1995}\n"
+    "                             \t use the given Verilog standard\n"
     // clang-format on
     + frontend_help +
     // clang-format off
@@ -737,9 +748,13 @@ void ebmc_parse_optionst::help()
     " {y--ignore-initial}            \t disregard initial blocks\n"
     " {y--initial-zero}              \t initialize variables with zero\n"
     " {y--allow-constant-oob-read}   \t warn on native constant out-of-range packed reads\n"
+    " {y--lean-frontend}             \t use the SystemVerilog front end written in Lean (experimental)\n"
+    " {y--tla-config} {ufile}        \t TLC model configuration for a TLA+ module\n"
+    " {y--tla-int-width} {u#}        \t bit width of TLA+ integers (default: 32)\n"
+    " {y--tla-strict}                \t check TLA+'s semantics where TLC's differs\n"
     "\n"
     "Debugging options:\n"
-    " {y--preprocess}                \t output the preprocessed source file\n"
+    " {y--preprocess}, {y-E}         \t output the preprocessed source file\n"
     " {y--show-parse}                \t show parse trees\n"
     " {y--show-modules}              \t show a list of the modules\n"
     " {y--show-module-hierarchy}     \t show the hierarchy of module instantiations\n"

@@ -289,6 +289,11 @@ public:
   using net_bitt = std::pair<irep_idt, std::size_t>;
   std::map<std::size_t, std::vector<net_bitt>> inout_groups;
 
+  /// The bits of tri0 and tri1 nets, and of the groups above, that are
+  /// connected to an input or inout of the top module. The environment may
+  /// drive these, and they are hence not pulled.
+  std::map<irep_idt, std::set<std::size_t>> external_bits;
+
   /// the declared state-holding variables, including those
   /// that are not assigned; unassigned variables hold their value
   std::set<irep_idt> variables;

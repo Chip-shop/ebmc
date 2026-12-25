@@ -1,6 +1,6 @@
 CORE
 array_read_x_index_uniform1.sv
---new-ic3
+--ic3
 ^\[main\.p3_last\] .*: PROVED$
 ^\[main\.p3_oob\] .*: PROVED$
 ^\[main\.p4_zero\] .*: PROVED$

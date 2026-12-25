@@ -232,6 +232,7 @@ std::vector<std::string> arguments(const resident_check_requestt &request)
     {enginet::BDD, "--bdd"},
     {enginet::IC3, "--ic3"},
     {enginet::NEW_IC3, "--new-ic3"},
+    {enginet::OLD_IC3, "--old-ic3"},
     {enginet::AIG, "--aig"}};
   if(auto engine = engines.find(request.engine); engine != engines.end())
     result.push_back(engine->second);
@@ -638,7 +639,7 @@ resident_sessiont::run_check(
 
     if(cmdline.isset("buechi"))
       instrument_buechi(
-        transition_system, selected, cmdline.isset("new-ic3"), message_handler);
+        transition_system, selected, ic3_requested(cmdline), message_handler);
 
     // every check of a session runs in its scope; off mode uses no cache
     auto &resident = design->resident;

@@ -22,6 +22,8 @@ class typecast_exprt;
 exprt verilog_lowering(exprt);
 /// Persistent storage uses packed words, including at symbol leaves.
 exprt verilog_four_state_lowering(exprt);
+/// The types of persistent four-state storage.
+typet verilog_four_state_lowering(typet);
 /// Lower one operator whose operands have already been lowered.
 exprt verilog_lowering_node(exprt);
 typet verilog_lowering(typet);
@@ -34,12 +36,16 @@ exprt verilog_lowering_cast(typecast_exprt);
 /// the caller must guard the write on the original index (index_in_range).
 exprt verilog_lower_bit_select_lvalue(exprt bit_select);
 
-/// The type checker needs the Verilog types of the symbols in the symbol
-/// table, e.g. verilog_real for a variable declared as real. The back-ends
-/// read the types of symbols from the symbol table, and need the lowered
-/// types. This lowers the types of the Verilog symbols that are still
-/// Verilog-specific after elaboration (the real types, chandle and event)
-/// once type checking is complete.
+/// The type checker gives the symbols in the symbol table their Verilog
+/// types, e.g. a four-valued vector type for a variable declared as
+/// reg [7:0], or verilog_real for a variable declared as real. The
+/// back-ends read the types of symbols from the symbol table, and need the
+/// lowered types, see verilog_lowering(typet). This lowers the types of
+/// the variables and nets, and of the ports of the modules, once the
+/// transition relation has been built.
+/// With \p source_types, the variables are persistent four-state storage,
+/// see verilog_four_state_lowering(typet), and their Verilog types are
+/// recorded in the map.
 void verilog_lower_symbol_types(
   symbol_table_baset &,
   std::map<irep_idt, typet> *source_types = nullptr);

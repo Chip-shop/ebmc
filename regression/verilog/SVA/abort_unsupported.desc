@@ -6,7 +6,7 @@ abort_unsupported.sv
 ^\[main\.repeat_bad\] .*: REFUTED$
 ^\[main\.repeat_disabled\] .*: PROVED up to bound 8$
 ^\[main\.early\] .*: UNSUPPORTED: abort operand completion is not supported$
-^\[main\.live\] .*: UNSUPPORTED: abort operand completion is not supported$
+^\[main\.live\] .*: PROVED up to bound 8$
 ^\[main\.plain\] .*: PROVED up to bound 8$
 ^EXIT=10$
 ^SIGNAL=0$

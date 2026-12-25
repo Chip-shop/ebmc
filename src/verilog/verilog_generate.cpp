@@ -11,111 +11,6 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "verilog_expr.h"
 #include "verilog_typecheck.h"
 
-namespace
-{
-using generate_itemst = verilog_module_exprt::module_itemst;
-using generate_namest = std::set<irep_idt>;
-
-// Directly nested conditionals share the outer alternatives' scope (27.5.3).
-void generate_bodies(exprt &construct, std::vector<exprt *> &bodies)
-{
-  const auto add = [&](exprt &body)
-  {
-    if(body.id() == ID_generate_if || body.id() == ID_verilog_case_generate)
-      generate_bodies(body, bodies);
-    else
-      bodies.push_back(&body);
-  };
-  if(construct.id() == ID_generate_for)
-    bodies.push_back(&construct.operands()[3]);
-  else if(construct.id() == ID_generate_if)
-  {
-    for(std::size_t i = 1; i < construct.operands().size(); ++i)
-      add(construct.operands()[i]);
-  }
-  else
-    for(auto &item : to_verilog_case_generate(construct).items())
-      add(item.block());
-}
-
-void collect_generate_constructs(
-  generate_itemst &items,
-  std::vector<std::vector<exprt *>> &constructs,
-  generate_namest &names)
-{
-  for(auto &item : items)
-  {
-    if(item.id() == ID_generate_block)
-    {
-      // Explicit generate/endgenerate regions do not introduce a scope.
-      collect_generate_constructs(
-        to_verilog_generate_block(item).module_items(), constructs, names);
-    }
-    else if(
-      item.id() == ID_generate_for || item.id() == ID_generate_if ||
-      item.id() == ID_verilog_case_generate)
-    {
-      auto &bodies = constructs.emplace_back();
-      generate_bodies(item, bodies);
-      for(const auto *body : bodies)
-        if(body->id() == ID_generate_block)
-          names.insert(body->get(ID_base_name));
-    }
-    else
-    {
-      names.insert(item.get(ID_base_name));
-      for(const auto &op : std::as_const(item).operands())
-        names.insert(op.get(ID_base_name));
-    }
-  }
-}
-
-void name_generate_scope(generate_itemst &items, generate_namest names = {})
-{
-  // Number the syntax before evaluating conditions or unrolling loops. All
-  // iterations of a loop then use the same name for each nested construct.
-  std::vector<std::vector<exprt *>> constructs;
-  collect_generate_constructs(items, constructs, names);
-  for(std::size_t i = 0; i < constructs.size(); ++i)
-  {
-    auto number = std::to_string(i + 1);
-    while(names.count("genblk" + number))
-      number.insert(0, 1, '0');
-    const irep_idt implicit_name{"genblk" + number};
-    for(auto *body : constructs[i])
-    {
-      if(body->id() != ID_generate_block)
-      {
-        auto location = body->source_location();
-        *body = verilog_generate_blockt{
-          implicit_name, {static_cast<const verilog_module_itemt &>(*body)}};
-        body->add_source_location() = location;
-      }
-      auto &block = to_verilog_generate_block(*body);
-      if(!block.is_named())
-        block.base_name(implicit_name);
-      name_generate_scope(block.module_items());
-    }
-  }
-}
-} // namespace
-
-verilog_typecheckt::module_itemst
-verilog_typecheckt::name_generate_blocks(const verilog_module_sourcet &source)
-{
-  generate_namest names;
-  for(const auto &decl : source.parameter_port_decls())
-    for(const auto &d : decl.declarators())
-      names.insert(d.base_name());
-  for(const auto &decl : source.ports())
-    for(const auto &d : decl.declarators())
-      names.insert(d.base_name());
-
-  auto items = source.module_items();
-  name_generate_scope(items, std::move(names));
-  return items;
-}
-
 /*******************************************************************\
 
 Function: verilog_typecheckt::elaborate_generate_block
@@ -169,8 +64,7 @@ Function: verilog_typecheckt::elaborate_genvar_decl
 
 void verilog_typecheckt::elaborate_genvar_decl(
   const verilog_genvar_declt &genvar_decl,
-  module_itemst &,
-  bool loop_local)
+  module_itemst &)
 {
   symbolt symbol{irep_idt{}, verilog_genvar_typet{}, mode};
 
@@ -191,20 +85,9 @@ void verilog_typecheckt::elaborate_genvar_decl(
     symbol.name = hierarchical_identifier(symbol.base_name);
     symbol.pretty_name = strip_verilog_root_prefix(symbol.name);
 
-    // A genvar that is declared in the header of a loop generate construct
-    // is local to that loop (1800-2017 27.4), and hence is not added to
-    // the scope that contains the loop. Its state is tracked in the genvars
-    // map, together with the scope of that loop, and references to it are
-    // resolved using that map. We still report a clash with a symbol that
-    // is already present in the scope that contains the loop.
-    if(loop_local && symbol_table.lookup(symbol.name) == nullptr)
-      genvars[symbol.base_name] =
-        genvart{-1, hierarchical_identifier(irep_idt{})};
-    else
-    {
-      genvars[symbol.base_name] = genvart{-1, irep_idt{}};
-      add_symbol(symbol);
-    }
+    genvars[symbol.base_name] = -1;
+
+    add_symbol(symbol);
 
     // When used in a for loop, these come with an initial value.
     if(declarator.has_value())
@@ -217,7 +100,7 @@ void verilog_typecheckt::elaborate_genvar_decl(
           << "must not assign negative value to genvar";
       }
 
-      genvars[symbol.base_name].value = rhs;
+      genvars[symbol.base_name] = rhs;
     }
   }
 }
@@ -257,16 +140,9 @@ verilog_typecheckt::module_itemst verilog_typecheckt::elaborate_generate_item(
     // generate variables.
     verilog_set_genvarst set_genvars(module_item);
     irept &variables = set_genvars.add("variables");
-    irept &loop_scopes = set_genvars.add("loop_scopes");
 
     for(const auto &it : genvars)
-    {
-      variables.set(it.first, integer2string(it.second.value));
-
-      // Remember the scope of the loop a genvar is local to, if any.
-      if(it.second.is_loop_local())
-        loop_scopes.set(it.first, it.second.loop_scope);
-    }
+      variables.set(it.first, integer2string(it.second));
 
     dest = elaborate_level({set_genvars});
   }
@@ -298,6 +174,9 @@ void verilog_typecheckt::elaborate_case_generate(
   const verilog_case_generatet &case_generate,
   module_itemst &dest)
 {
+  auto construct_number =
+    case_generate.get_size_t(ID_C_verilog_construct_number);
+
   // Evaluate the case expression
   mp_integer case_value =
     convert_integer_constant_expression(case_generate.case_expr());
@@ -314,7 +193,8 @@ void verilog_typecheckt::elaborate_case_generate(
         if(item_value == case_value)
         {
           // match
-          elaborate_generate_item(case_item.block(), dest);
+          elaborate_conditional_generate_branch(
+            case_item.block(), construct_number, dest);
           return; // done
         }
       }
@@ -327,7 +207,8 @@ void verilog_typecheckt::elaborate_case_generate(
     if(case_item.is_default())
     {
       // match
-      elaborate_generate_item(case_item.block(), dest);
+      elaborate_conditional_generate_branch(
+        case_item.block(), construct_number, dest);
       return; // done
     }
   }
@@ -356,18 +237,24 @@ void verilog_typecheckt::elaborate_generate_if(
       << "generate_if expects two or three operands";
   }
 
+  auto construct_number = statement.get_size_t(ID_C_verilog_construct_number);
+
   mp_integer condition =
     convert_integer_constant_expression(to_multi_ary_expr(statement).op0());
 
   if(condition==0)
   {
     if(statement.operands().size()==3)
-      elaborate_generate_item(
-        to_verilog_module_item(to_multi_ary_expr(statement).op2()), dest);
+      elaborate_conditional_generate_branch(
+        to_verilog_module_item(to_multi_ary_expr(statement).op2()),
+        construct_number,
+        dest);
   }
   else
-    elaborate_generate_item(
-      to_verilog_module_item(to_multi_ary_expr(statement).op1()), dest);
+    elaborate_conditional_generate_branch(
+      to_verilog_module_item(to_multi_ary_expr(statement).op1()),
+      construct_number,
+      dest);
 }
 
 /*******************************************************************\
@@ -411,7 +298,7 @@ void verilog_typecheckt::elaborate_generate_assign(
       << "must not assign negative value to genvar";
   }
 
-  it->second.value = rhs;
+  it->second=rhs;
 }
 
 /*******************************************************************\
@@ -447,6 +334,282 @@ exprt verilog_typecheckt::generate_for_loop_index(
   }
 }
 
+static void number_generate_block(verilog_module_itemt &);
+
+/*******************************************************************\
+
+Function: number_conditional_generate_construct
+
+  Inputs: a conditional generate construct, and its number
+
+ Outputs:
+
+ Purpose: A conditional generate construct that is the single item of
+          a branch without begin-end is directly nested, 1800-2017
+          27.5, and is part of the enclosing construct, whose number it
+          shares. Any other branch is a generate block, and hence a
+          scope.
+
+\*******************************************************************/
+
+static void number_conditional_generate_construct(
+  verilog_module_itemt &construct,
+  std::size_t number)
+{
+  construct.set_size_t(ID_C_verilog_construct_number, number);
+
+  auto number_branch = [number](verilog_module_itemt &branch)
+  {
+    if(branch.id() == ID_generate_if || branch.id() == ID_verilog_case_generate)
+      number_conditional_generate_construct(branch, number);
+    else
+      number_generate_block(branch);
+  };
+
+  if(construct.id() == ID_generate_if)
+  {
+    for(std::size_t i = 1; i < construct.get_sub().size(); i++)
+      number_branch(
+        static_cast<verilog_module_itemt &>(construct.get_sub()[i]));
+  }
+  else
+  {
+    for(auto &case_item : to_verilog_case_generate(construct).items())
+      number_branch(case_item.block());
+  }
+}
+
+/*******************************************************************\
+
+Function: number_generate_constructs
+
+  Inputs: an item of a scope, and the number of the last generate
+          construct of the scope before the item
+
+ Outputs:
+
+ Purpose: Number the generate constructs of the given item, see
+          verilog_typecheckt::number_generate_constructs.
+
+\*******************************************************************/
+
+static void
+number_generate_constructs(verilog_module_itemt &item, std::size_t &counter)
+{
+  if(item.id() == ID_generate_for)
+  {
+    item.set_size_t(ID_C_verilog_construct_number, ++counter);
+    number_generate_block(
+      static_cast<verilog_module_itemt &>(item.get_sub()[3]));
+  }
+  else if(item.id() == ID_generate_if || item.id() == ID_verilog_case_generate)
+  {
+    number_conditional_generate_construct(item, ++counter);
+  }
+  else if(item.id() == ID_generate_block)
+  {
+    auto &generate_block = to_verilog_generate_block(item);
+
+    // A generate region, which is not a scope, 1800-2017 27.6, unlike a
+    // named generate block.
+    if(generate_block.is_named())
+      number_generate_block(item);
+    else
+    {
+      for(auto &sub_item : generate_block.module_items())
+        number_generate_constructs(sub_item, counter);
+    }
+  }
+}
+
+/*******************************************************************\
+
+Function: number_generate_block
+
+  Inputs: the generate block of a generate construct
+
+ Outputs:
+
+ Purpose: The generate block of a generate construct is a scope, which
+          has its own numbering of the generate constructs in it. This
+          applies to a single item without begin-end as well.
+
+\*******************************************************************/
+
+static void number_generate_block(verilog_module_itemt &block)
+{
+  std::size_t counter = 0;
+
+  if(block.id() == ID_generate_block)
+  {
+    for(auto &item : to_verilog_generate_block(block).module_items())
+      number_generate_constructs(item, counter);
+  }
+  else
+    number_generate_constructs(block, counter);
+}
+
+/*******************************************************************\
+
+Function: verilog_typecheckt::number_generate_constructs
+
+  Inputs: the module items of a design element
+
+ Outputs:
+
+ Purpose: 1800-2017 27.6: the generate constructs of a scope are
+          numbered in the order in which they appear, starting with 1,
+          named or not. An unnamed generate block of a construct is
+          named after the number of the construct, see
+          unnamed_generate_block_name. A conditional generate construct
+          that is directly nested in another one, 27.5, shares the
+          number of the latter. The numbers are recorded on the
+          constructs before the elaboration.
+
+\*******************************************************************/
+
+void verilog_typecheckt::number_generate_constructs(module_itemst &module_items)
+{
+  std::size_t counter = 0;
+
+  for(auto &item : module_items)
+    ::number_generate_constructs(item, counter);
+}
+
+/*******************************************************************\
+
+Function: as_generate_block
+
+  Inputs:
+
+ Outputs:
+
+ Purpose: The generate block that the given body of a generate
+          construct is: the body itself if it has begin-end, or else
+          an unnamed generate block with the single item, 1800-2017
+          27.5 and 27.6.
+
+\*******************************************************************/
+
+static verilog_generate_blockt
+as_generate_block(const verilog_module_itemt &body)
+{
+  if(body.id() == ID_generate_block)
+    return to_verilog_generate_block(body);
+
+  verilog_generate_blockt generate_block{{body}};
+  generate_block.add_source_location() = body.source_location();
+  return generate_block;
+}
+
+/*******************************************************************\
+
+Function: verilog_typecheckt::elaborate_conditional_generate_branch
+
+  Inputs:
+
+ Outputs:
+
+ Purpose: Elaborate the chosen branch of a conditional generate
+          construct. A branch that is a conditional generate construct
+          without begin-end is directly nested, 1800-2017 27.5. Any
+          other branch is a generate block, which is a scope, also when
+          it is a single item without begin-end, and is named genblk<n>
+          if it has no name, 1800-2017 27.6.
+
+\*******************************************************************/
+
+void verilog_typecheckt::elaborate_conditional_generate_branch(
+  const verilog_module_itemt &branch,
+  std::size_t construct_number,
+  module_itemst &dest)
+{
+  if(branch.id() == ID_generate_if || branch.id() == ID_verilog_case_generate)
+  {
+    elaborate_generate_item(branch, dest);
+    return;
+  }
+
+  auto generate_block = as_generate_block(branch);
+  if(!generate_block.is_named())
+    generate_block.base_name(unnamed_generate_block_name(construct_number));
+
+  elaborate_generate_item(generate_block, dest);
+}
+
+/*******************************************************************\
+
+Function: verilog_typecheckt::unnamed_generate_block_name
+
+  Inputs:
+
+ Outputs:
+
+ Purpose: The name of an unnamed generate block of the generate
+          construct with the given number, 1800-2017 27.6: genblk<n>,
+          with leading zeros added to the number until the name does
+          not conflict with a name declared in the scope.
+
+\*******************************************************************/
+
+irep_idt
+verilog_typecheckt::unnamed_generate_block_name(std::size_t construct_number)
+{
+  DATA_INVARIANT(
+    construct_number != 0, "generate constructs are numbered from 1");
+
+  std::string number = std::to_string(construct_number);
+
+  while(true)
+  {
+    irep_idt name = "genblk" + number;
+    if(
+      symbol_table.symbols.find(hierarchical_identifier(name)) ==
+      symbol_table.symbols.end())
+    {
+      return name;
+    }
+    number = '0' + number;
+  }
+}
+
+/*******************************************************************\
+
+Function: verilog_typecheckt::add_loop_index_symbol
+
+  Inputs:
+
+ Outputs:
+
+ Purpose: Add the implicit localparam with the name of the loop index
+          to a generate block of a loop generate construct,
+          1800-2017 27.4. It is a genvar symbol, and hence takes the
+          value of the genvar that is recorded for the items of the
+          block.
+
+\*******************************************************************/
+
+void verilog_typecheckt::add_loop_index_symbol(
+  const irep_idt &block_base_name,
+  const exprt &loop_index)
+{
+  auto &base_name = to_verilog_identifier_expr(loop_index).base_name();
+
+  symbolt symbol{
+    hierarchical_identifier(
+      id2string(block_base_name) + '.' + id2string(base_name)),
+    verilog_genvar_typet{},
+    mode};
+
+  symbol.base_name = base_name;
+  symbol.module = module_identifier;
+  symbol.value.make_nil();
+  symbol.location = loop_index.source_location();
+  symbol.pretty_name = strip_verilog_root_prefix(symbol.name);
+
+  add_symbol(std::move(symbol));
+}
+
 /*******************************************************************\
 
 Function: verilog_typecheckt::elaborate_generate_for
@@ -463,68 +626,100 @@ void verilog_typecheckt::elaborate_generate_for(
   const verilog_generate_fort &for_statement,
   module_itemst &dest)
 {
-  // A genvar that is declared in the header of the loop generate construct
-  // is local to that loop, 1800-2017 27.4. Remember the state of the genvars
-  // it shadows, to restore it once the loop has been elaborated.
-  std::vector<std::pair<irep_idt, std::optional<genvart>>> shadowed_genvars;
-
-  if(for_statement.init().id() == ID_verilog_genvar_decl)
-  {
-    auto &genvar_decl = to_verilog_genvar_decl(for_statement.init());
-
-    for(auto &declarator : genvar_decl.declarators())
-    {
-      auto base_name = declarator.base_name();
-      auto it = genvars.find(base_name);
-      shadowed_genvars.emplace_back(
-        base_name, it == genvars.end() ? std::optional<genvart>{} : it->second);
-    }
-
-    elaborate_genvar_decl(genvar_decl, dest, true);
-  }
-  else
-    elaborate_generate_item(for_statement.init(), dest);
-
-  // work out what the loop index is
-  auto loop_index = generate_for_loop_index(for_statement.init());
+  auto construct_number =
+    for_statement.get_size_t(ID_C_verilog_construct_number);
 
   // 1800-2017 27.6: a generate loop with a block name yields an array of
   // generate blocks, the individual blocks being named block_name[0],
   // block_name[1], and so on.  The array itself is a scope that
   // hierarchical identifiers can select from, hence gets a symbol.
-  if(for_statement.body().id() == ID_generate_block)
+  // A block without a name is given the name genblk<n>, where n is the
+  // number of the loop among the generate constructs of the scope. This
+  // includes a body that is a single item without begin-end, 27.4.
+  const auto body = as_generate_block(for_statement.body());
+
+  const irep_idt block_name = body.is_named()
+                                ? body.base_name()
+                                : unnamed_generate_block_name(construct_number);
+
+  add_named_block_symbol(block_name, body.source_location());
+
+  // 1800-2017 27.4: a genvar that is declared in the header of the loop is
+  // local to the loop, and hence two loops in the same scope may declare a
+  // genvar with the same name. We declare it in the scope of the array of
+  // generate blocks, which is entered when the header of the loop is
+  // evaluated.
+  const bool genvar_in_loop_scope =
+    for_statement.init().id() == ID_verilog_genvar_decl;
+
+  auto enter_loop_scope = [this, genvar_in_loop_scope, &block_name]()
   {
-    auto &generate_block = to_verilog_generate_block(for_statement.body());
-    if(generate_block.is_named())
-      add_named_block_symbol(
-        generate_block.base_name(), generate_block.source_location());
+    if(genvar_in_loop_scope)
+      enter_named_block(block_name);
+  };
+
+  auto leave_loop_scope = [this, genvar_in_loop_scope]()
+  {
+    if(genvar_in_loop_scope)
+      named_blocks.pop_back();
+  };
+
+  // The genvar must still not clash with a name in the scope that contains
+  // the loop.
+  if(genvar_in_loop_scope)
+  {
+    auto &genvar_decl = to_verilog_genvar_decl(for_statement.init());
+    for(auto &declarator : genvar_decl.declarators())
+    {
+      auto existing =
+        symbol_table.lookup(hierarchical_identifier(declarator.base_name()));
+      if(existing != nullptr)
+      {
+        throw errort().with_location(declarator.source_location())
+          << "definition of symbol `" << declarator.base_name()
+          << "' conflicts with earlier definition at line "
+          << existing->location.get_line();
+      }
+    }
   }
+
+  enter_loop_scope();
+  elaborate_generate_item(for_statement.init(), dest);
+
+  // work out what the loop index is
+  auto loop_index = generate_for_loop_index(for_statement.init());
+  leave_loop_scope();
 
   while(true)
   {
+    enter_loop_scope();
     mp_integer condition =
       convert_integer_constant_expression(for_statement.cond());
+    const mp_integer loop_index_int =
+      condition == 0 ? 0 : convert_integer_constant_expression(loop_index);
+    leave_loop_scope();
 
     if(condition==0) break;
 
     // Order is important!
-    // First execute the block.
-    // If it's a generate_block, append the loop counter to
-    // the block's identifier, surrounded by square brackets.
-    auto copy_of_body = for_statement.body();
-    if(copy_of_body.id() == ID_generate_block)
-    {
-      auto &generate_block = to_verilog_generate_block(copy_of_body);
-      const mp_integer loop_index_int =
-        convert_integer_constant_expression(loop_index);
-      auto new_base_name = id2string(generate_block.base_name()) + '[' +
-                           integer2string(loop_index_int) + ']';
-      generate_block.base_name(new_base_name);
-    }
+    // First execute the block, whose identifier is that of the loop
+    // with the loop counter appended, surrounded by square brackets.
+    auto copy_of_body = body;
+    auto new_base_name =
+      id2string(block_name) + '[' + integer2string(loop_index_int) + ']';
+    copy_of_body.base_name(new_base_name);
+
+    // 1800-2017 27.4: each generate block of the loop has an implicit
+    // localparam with the name of the loop index, whose value is that
+    // of the loop index for that block. The value of the genvar is
+    // recorded when the block is elaborated.
+    if(genvar_in_loop_scope)
+      add_loop_index_symbol(new_base_name, loop_index);
 
     elaborate_generate_item(copy_of_body, dest);
 
     // Now increase/decrease the loop counter.
+    enter_loop_scope();
     {
       auto statement = for_statement.iteration().id();
       if(statement == ID_generate_assign)
@@ -532,24 +727,30 @@ void verilog_typecheckt::elaborate_generate_for(
         elaborate_generate_assign(
           to_verilog_generate_assign(for_statement.iteration()), dest);
       }
-      else if(const auto op = compound_operator_id(statement))
-      {
-        const auto &iteration = to_binary_expr(for_statement.iteration());
-        auto value =
-          binary_exprt{iteration.lhs(), *op, iteration.rhs(), typet{}};
-        elaborate_generate_assign(
-          verilog_generate_assignt{iteration.lhs(), std::move(value)}, dest);
-      }
-      else if(statement == ID_preincrement || statement == ID_predecrement)
+      else if(
+        statement == ID_preincrement || statement == ID_predecrement ||
+        statement == ID_postincrement || statement == ID_postdecrement)
       {
         // turn ++x and x++ into x = x + 1
         // turn --x and x-- into x = x - 1
         // The expressions are parse trees, prior to typechecking
         auto &op = to_unary_expr(for_statement.iteration()).op();
         auto one = constant_exprt{ID_1, typet{}};
-        auto new_value = binary_exprt{
-          op, statement == ID_preincrement ? ID_plus : ID_minus, one, typet{}};
+        bool increment =
+          statement == ID_preincrement || statement == ID_postincrement;
+        auto new_value =
+          binary_exprt{op, increment ? ID_plus : ID_minus, one, typet{}};
         auto assignment = verilog_generate_assignt{op, new_value};
+
+        elaborate_generate_assign(assignment, dest);
+      }
+      else if(auto compound_id = compound_operator_id(statement))
+      {
+        // 1800-2017 A.4.2: turn x op= e into x = x op (e)
+        auto &iteration = to_binary_expr(for_statement.iteration());
+        auto new_value =
+          binary_exprt{iteration.lhs(), *compound_id, iteration.rhs(), typet{}};
+        auto assignment = verilog_generate_assignt{iteration.lhs(), new_value};
 
         elaborate_generate_assign(assignment, dest);
       }
@@ -561,14 +762,6 @@ void verilog_typecheckt::elaborate_generate_for(
           for_statement.iteration().pretty());
       }
     }
-  }
-
-  // The genvars that are declared in the loop header now go out of scope.
-  for(auto &[base_name, shadowed] : shadowed_genvars)
-  {
-    if(shadowed.has_value())
-      genvars[base_name] = *shadowed;
-    else
-      genvars.erase(base_name);
+    leave_loop_scope();
   }
 }

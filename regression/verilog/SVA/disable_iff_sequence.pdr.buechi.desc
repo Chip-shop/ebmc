@@ -1,6 +1,6 @@
 CORE buechi
 disable_iff_sequence.sv
---top top --new-ic3 --buechi --witness-lasso 12
+--top top --ic3 --buechi --witness-lasso 12
 ^\[top\.antecedent\] .*: PROVED$
 ^\[top\.multi_abort_late\] .*: PROVED$
 ^\[top\.multi_bad\] .*: REFUTED$

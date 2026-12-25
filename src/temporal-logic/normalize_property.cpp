@@ -48,9 +48,63 @@ exprt normalize_pre_sva_overlapped_implication(
     return std::move(expr);
 }
 
+/// Moves an abort condition into an unbounded operand, whose evaluation has
+/// no last frame. An attempt that is aborted while undecided is true for
+/// accept_on, and false for reject_on (1800-2017 F.5.3).
+/// \return nil if there is no such equivalence
+static exprt distribute_abort(bool accept, const exprt &abort, const exprt &op)
+{
+  const auto is_state_predicate = [](const exprt &expr)
+  { return expr.type().id() == ID_bool && !has_temporal_operator(expr); };
+
+  if(
+    !is_state_predicate(abort) || op.operands().empty() ||
+    !is_state_predicate(op.operands().front()))
+  {
+    return nil_exprt{};
+  }
+
+  exprt result = op;
+  auto &operands = result.operands();
+
+  if(accept && op.id() == ID_implies)
+  {
+    operands[1] = distribute_abort(accept, abort, operands[1]);
+    return operands[1].is_nil() ? nil_exprt{} : result;
+  }
+  else if(accept && op.id() == ID_sva_s_eventually)
+  {
+    operands[0] = or_exprt{operands[0], abort};
+    return result;
+  }
+  else if(
+    accept && (op.id() == ID_sva_s_until || op.id() == ID_sva_until) &&
+    is_state_predicate(operands[1]))
+  {
+    operands[1] = or_exprt{operands[1], abort};
+    return result;
+  }
+  else if(!accept && op.id() == ID_sva_always)
+  {
+    operands[0] = and_exprt{operands[0], not_exprt{abort}};
+    return result;
+  }
+  else
+    return nil_exprt{};
+}
+
 exprt normalize_property_rec(exprt expr)
 {
   // pre-traversal
+  if(expr.id() == ID_sva_ranged_s_eventually)
+  {
+    // s_eventually [m:$] φ --> s_nexttime[m] s_eventually φ
+    // The s_nexttime is rewritten further below.
+    auto &s_eventually = to_sva_ranged_s_eventually_expr(expr);
+    if(s_eventually.is_unbounded())
+      expr = s_eventually.lower();
+  }
+
   if(expr.id() == ID_sva_non_overlapped_implication)
   {
     expr = normalize_pre_sva_non_overlapped_implication(
@@ -99,11 +153,24 @@ exprt normalize_property_rec(exprt expr)
   // post-traversal
   if(expr.id() == ID_R)
   {
-    if(to_R_expr(expr).lhs().is_false())
+    if(to_R_expr(expr).lhs() == false)
     {
       // false R ψ ≡ G ψ
       expr = G_exprt{to_R_expr(expr).rhs()};
     }
+  }
+
+  else if(
+    expr.id() == ID_sva_accept_on || expr.id() == ID_sva_sync_accept_on ||
+    expr.id() == ID_sva_reject_on || expr.id() == ID_sva_sync_reject_on)
+  {
+    const auto &abort = to_sva_abort_expr(expr);
+    auto distributed = distribute_abort(
+      expr.id() == ID_sva_accept_on || expr.id() == ID_sva_sync_accept_on,
+      abort.condition(),
+      abort.property());
+    if(distributed.is_not_nil())
+      return distributed;
   }
 
   return expr;

@@ -1,6 +1,6 @@
 CORE
 verilog-dead-end-ic3.sv
---new-ic3
+--ic3
 ^EXIT=(0|10)$
 ^SIGNAL=0$
 --

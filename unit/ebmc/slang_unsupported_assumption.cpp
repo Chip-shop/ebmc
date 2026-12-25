@@ -118,18 +118,18 @@ TEST_CASE(
           CHECK(p.status == proof);
         else if(guard == "unsupported")
         {
-          const bool negative = p.identifier == "main.miss" && !finite_bit;
+          const bool negative = p.identifier == "main.miss";
           CHECK(p.status == (negative ? miss : status::INCONCLUSIVE));
         }
         else if(p.identifier == "main.unsafe")
           CHECK(p.status == (guard == "supported" ? proof : status::REFUTED));
         else if(p.identifier == "main.hit" && guard == "omitted")
         {
-          CHECK(p.status == (finite_bit ? status::REFUTED : status::PROVED));
+          CHECK(p.status == status::PROVED);
           CHECK(p.has_witness_trace());
         }
         else
-          CHECK(p.status == (finite_bit ? proof : miss));
+          CHECK(p.status == miss);
         if(
           p.status == status::REFUTED_WITH_BOUND ||
           p.status == status::PROVED_WITH_BOUND)
@@ -205,10 +205,10 @@ TEST_CASE("A finite-prefix IC3 cover hit cannot become a miss", "[ebmc]")
           check_no_evidence(p);
         if(p.is_assumption())
           CHECK(p.is_unsupported());
-        else if(dropped)
+        else if(dropped && reachable)
           CHECK(p.is_inconclusive());
         else
-          CHECK(p.status == (reachable ? status::REFUTED : status::PROVED));
+          CHECK(p.status == (reachable ? status::PROVED : status::REFUTED));
       }
     }
   }

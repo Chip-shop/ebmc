@@ -1,6 +1,6 @@
 CORE buechi
 abortable_repeat_unsupported.sv
---new-ic3 --buechi
+--ic3 --buechi
 ^\[main\.empty_antecedent\] .*: UNSUPPORTED: sva_non_overlapped_implication not convertible to Buechi$
 ^\[main\.plus_based\] .*: UNSUPPORTED: sva_non_overlapped_implication not convertible to Buechi$
 ^EXIT=10$

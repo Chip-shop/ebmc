@@ -1,6 +1,6 @@
 CORE
 btor2-finite-prefix-memory.btor2
---new-ic3 --witness-lasso-memory 1
+--ic3 --witness-lasso-memory 1
 ^deep: witness-certification: inconclusive reason=lasso-memory-unavailable$
 ^\[deep\] : INCONCLUSIVE$
 ^\[never\] : PROVED$
