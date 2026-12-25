@@ -94,10 +94,15 @@ void verilog_typecheckt::check_enum_name_value(
       auto base_bits = verilog_bits_opt(base_type);
       if(op_bits.has_value() && base_bits.has_value() && *op_bits != *base_bits)
       {
-        throw errort().with_location(unconverted.source_location())
-          << "the size of the enum value (" << *op_bits
-          << ") differs from the size of the enum base type (" << *base_bits
-          << ')';
+        const auto message =
+          "the size of the enum value (" + integer2string(*op_bits) +
+          ") differs from the size of the enum base type (" +
+          integer2string(*base_bits) + ')';
+        if(!allow_constant_oob_read)
+          throw errort().with_location(unconverted.source_location())
+            << message;
+        warning().source_location = unconverted.source_location();
+        warning() << message << eom;
       }
     }
   }

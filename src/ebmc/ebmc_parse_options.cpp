@@ -747,7 +747,7 @@ void ebmc_parse_optionst::help()
     " {y--cutpoint} {unet}           \t replace the net's driver by a fresh input in every frame\n"
     " {y--ignore-initial}            \t disregard initial blocks\n"
     " {y--initial-zero}              \t initialize variables with zero\n"
-    " {y--allow-constant-oob-read}   \t warn on native constant out-of-range packed reads\n"
+    " {y--allow-constant-oob-read}   \t warn on native constant out-of-range packed reads and enum values of the wrong size\n"
     " {y--lean-frontend}             \t use the SystemVerilog front end written in Lean (experimental)\n"
     " {y--tla-config} {ufile}        \t TLC model configuration for a TLA+ module\n"
     " {y--tla-int-width} {u#}        \t bit width of TLA+ integers (default: 32)\n"
