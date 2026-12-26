@@ -11,6 +11,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <util/arith_tools.h>
 #include <util/bitvector_expr.h>
 #include <util/bitvector_types.h>
+#include <util/expr_util.h>
 #include <util/output_file.h>
 #include <util/string2int.h>
 
@@ -1224,18 +1225,25 @@ property_checker_resultt property_checker(
 
   if(result.status == property_checker_resultt::statust::VERIFICATION_RESULT)
   {
-    const bool dropped_assumption = std::any_of(
-      frontend_unsupported.begin(),
-      frontend_unsupported.end(),
-      [](const auto &p) { return p.is_assumption(); });
+    const auto is_undecided = [](const auto &p)
+    { return has_subexpr(p.original_expr, is_undecided_unknowns); };
+    const bool dropped_assumption =
+      std::any_of(
+        frontend_unsupported.begin(),
+        frontend_unsupported.end(),
+        [](const auto &p) { return p.is_assumption(); }) ||
+      std::any_of(
+        result.properties.begin(),
+        result.properties.end(),
+        [&](const auto &p) { return p.is_assumption() && is_undecided(p); });
     result.properties.merge(
       frontend_unsupported,
       [](const auto &a, const auto &b) { return a.number < b.number; });
     // The old IC3 engine reports a cover hit as REFUTED.
     using propertyt = ebmc_propertiest::propertyt;
     const bool ambiguous = !strict && cmdline.isset("old-ic3");
-    if(dropped_assumption)
-      for(auto &p : result.properties)
+    for(auto &p : result.properties)
+      if(dropped_assumption || is_undecided(p))
       {
         // Universal proofs and cover misses survive without a witness.
         const bool negative =

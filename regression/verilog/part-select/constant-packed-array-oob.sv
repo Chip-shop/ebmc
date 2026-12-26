@@ -1,4 +1,4 @@
-module packed_oob(input logic clk, input logic [7:0] d);
+module packed_oob(input logic clk, input bit [7:0] d);
   wire [2:1][3:0] down = d;
   wire [-1:0][3:0] up = d;
   wire [7:0] dp = down[3:2];

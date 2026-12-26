@@ -120,6 +120,32 @@ inline bool is_undecided_isunknown(const exprt &call)
   return call.get_bool("#undecided_isunknown");
 }
 
+// An operand of ===, ==?, $countbits or a case statement that may hold x/z
+// bits that two-valued storage has lost.
+
+inline void set_lost_unknowns(exprt &expr)
+{
+  expr.set("#lost_unknowns", true);
+}
+
+inline bool has_lost_unknowns(const exprt &expr)
+{
+  return expr.get_bool("#lost_unknowns");
+}
+
+// A free choice of the x/z bits that such an operand may hold. A property
+// that reads it is not refuted by a counterexample.
+
+inline void set_undecided_unknowns(exprt &expr)
+{
+  expr.set("#undecided_unknowns", true);
+}
+
+inline bool is_undecided_unknowns(const exprt &expr)
+{
+  return expr.get_bool("#undecided_unknowns");
+}
+
 // The conversion of an operand to the type of its context. If that context
 // turns out to be an operand of a larger one, the operand itself is
 // converted again (1800-2017 11.8.2).

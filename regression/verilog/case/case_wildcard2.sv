@@ -1,4 +1,4 @@
-module main(input clk, input [1:0] sel);
+module main(input clk, input bit [1:0] sel);
 
   reg rx, rz;
 

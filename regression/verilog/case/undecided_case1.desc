@@ -1,0 +1,11 @@
+CORE
+undecided_case1.sv
+--bound 2
+^\[main\.r_case\] .*: REFUTED$
+^\[main\.r_casez\] .*: REFUTED$
+^\[main\.p_two_state\] .*: PROVED up to bound 2$
+^\[main\.p_explicit\] .*: PROVED up to bound 2$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring

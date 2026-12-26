@@ -1,4 +1,4 @@
-module vector_oob(input logic clk, input logic [3:0] data);
+module vector_oob(input logic clk, input bit [3:0] data);
   logic signed [3:0] descending;
   logic [-2:1] ascending;
   bit [3:0] two_state;

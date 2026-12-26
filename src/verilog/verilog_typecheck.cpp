@@ -1617,7 +1617,14 @@ void verilog_typecheckt::convert_case(verilog_case_statement_baset &statement)
 
   // Second pass: propagate the maximum type to the case operand
   // and all case item values.
-  downwards_type_propagation(case_operand, max_t);
+  const auto propagate = [&](exprt &expr)
+  {
+    const bool lost = may_be_unknown(expr);
+    downwards_type_propagation(expr, max_t);
+    mark_lost_unknowns(expr, lost);
+  };
+
+  propagate(case_operand);
 
   for(auto op_it = std::next(statement.operands().begin());
       op_it != statement.operands().end();
@@ -1629,7 +1636,7 @@ void verilog_typecheckt::convert_case(verilog_case_statement_baset &statement)
     if(values.id() != ID_default)
     {
       for(auto &op : values.operands())
-        downwards_type_propagation(op, max_t);
+        propagate(op);
     }
   }
 }

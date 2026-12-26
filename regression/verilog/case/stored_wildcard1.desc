@@ -1,0 +1,14 @@
+CORE
+stored_wildcard1.sv
+--bound 1
+^\[main\.r_casez\] .*: REFUTED$
+^\[main\.r_casex\] .*: REFUTED$
+^\[main\.r_net\] .*: REFUTED$
+^\[main\.r_item\] .*: REFUTED$
+^\[main\.p_blocking\] .*: PROVED up to bound 1$
+^\[main\.p_known\] .*: PROVED up to bound 1$
+^\[main\.p_input\] .*: PROVED up to bound 1$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
