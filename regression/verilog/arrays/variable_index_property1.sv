@@ -1,5 +1,5 @@
 // The netlist uses fresh variables, with constraints, for the value of mem[i]
-// and of i / d. The latter is not constrained if d is zero.
+// and of i / d. The latter is x if d is zero (1800-2017 11.4.3).
 module main(input clk, input [1:0] i, input [1:0] d);
   reg [1:0] mem [3:0];
   initial begin
@@ -13,5 +13,5 @@ module main(input clk, input [1:0] i, input [1:0] d);
 
   p0: assert property (@(posedge clk) mem[i] != 2);
   p1: assert property (@(posedge clk) mem[i] != 1); // fails
-  p2: assert property (@(posedge clk) q == i / d);
+  p2: assert property (@(posedge clk) d != 0 |-> q == i / d);
 endmodule

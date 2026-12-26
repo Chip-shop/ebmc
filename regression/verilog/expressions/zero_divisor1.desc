@@ -1,0 +1,14 @@
+CORE
+zero_divisor1.sv
+--bound 1
+^\[main\.p_known\] .*: PROVED up to bound 1$
+^\[main\.p_div\] .*: PROVED up to bound 1$
+^\[main\.p_mod\] .*: PROVED up to bound 1$
+^\[main\.p_dynamic\] .*: PROVED up to bound 1$
+^\[main\.r_div\] .*: REFUTED$
+^\[main\.r_mod\] .*: REFUTED$
+^\[main\.r_dynamic\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring

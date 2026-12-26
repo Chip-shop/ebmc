@@ -605,6 +605,12 @@ lower(const verilog_indexed_part_select_plus_or_minus_exprt &part_select)
 
 exprt verilog_indexed_part_select_plus_or_minus_exprt::lower() const
 {
+  if(type().id() == ID_bool)
+  {
+    auto slice = *this;
+    slice.type() = unsignedbv_typet{1};
+    return typecast_exprt{::lower(slice), type()};
+  }
   return ::lower(*this);
 }
 

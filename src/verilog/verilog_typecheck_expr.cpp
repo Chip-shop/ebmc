@@ -494,6 +494,37 @@ exprt verilog_typecheck_exprt::keyed_array_assignment_pattern(
     pattern);
 }
 
+/// Whether out-of-range bits of a read from \p type are x (four-state)
+/// rather than 0. A packed struct with at least one four-state member is
+/// treated as four-state as a whole.
+static bool reads_x_out_of_range(const typet &type)
+{
+  if(is_four_valued(type) || is_four_state_vector(type))
+    return true;
+  if(type.id() == ID_array)
+    return reads_x_out_of_range(to_array_type(type).element_type());
+  if(type.id() == ID_struct || type.id() == ID_union)
+  {
+    for(const auto &component : to_struct_union_type(type).components())
+      if(reads_x_out_of_range(component.type()))
+        return true;
+  }
+  return false;
+}
+
+/// Mark a division or a select whose value is x for some of its operands
+/// (1800-2017 11.4.3 and 11.5.1).
+static exprt mark_free_x_read(exprt expr)
+{
+  if(
+    expr.id() == ID_div || expr.id() == ID_mod
+      ? !is_real_type(expr.type())
+      : !expr.operands()[1].is_constant() &&
+          reads_x_out_of_range(expr.operands().front().type()))
+    set_free_x_read(expr);
+  return expr;
+}
+
 /*******************************************************************\
 
 Function: verilog_typecheck_exprt::assignment_conversion
@@ -4624,24 +4655,6 @@ constant_out_of_range_bits(const mp_integer &width, bool four_state)
   return from_integer(0, unsignedbv_typet{numeric_cast_v<std::size_t>(width)});
 }
 
-/// Whether out-of-range bits of a read from \p type are x (four-state)
-/// rather than 0. A packed struct with at least one four-state member is
-/// treated as four-state as a whole.
-static bool reads_x_out_of_range(const typet &type)
-{
-  if(is_four_valued(type) || is_four_state_vector(type))
-    return true;
-  if(type.id() == ID_array)
-    return reads_x_out_of_range(to_array_type(type).element_type());
-  if(type.id() == ID_struct || type.id() == ID_union)
-  {
-    for(const auto &component : to_struct_union_type(type).components())
-      if(reads_x_out_of_range(component.type()))
-        return true;
-  }
-  return false;
-}
-
 /// Use the literals that the native driver analysis recognises in an
 /// explicit concatenation: one in-range slice and up to two runs of x
 /// (or of 0 for a two-state source).
@@ -4876,7 +4889,9 @@ exprt verilog_typecheck_exprt::convert_bit_select_expr(
     expr.type() = bool_typet{};
   }
 
-  return std::move(expr);
+  if(as_lvalue)
+    return std::move(expr);
+  return mark_free_x_read(std::move(expr));
 }
 
 /*******************************************************************\
@@ -5433,7 +5448,7 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
 
     expr.type()=expr.op0().type();
 
-    return std::move(expr);
+    return mark_free_x_read(std::move(expr));
   }
   else if(expr.id() == ID_mod)
   {
@@ -5447,7 +5462,7 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
 
     expr.type() = expr.lhs().type();
 
-    return std::move(expr);
+    return mark_free_x_read(std::move(expr));
   }
   else if(expr.id()==ID_hierarchical_identifier)
   {
@@ -5973,7 +5988,7 @@ exprt verilog_typecheck_exprt::convert_trinary_expr(
         expr.type().set(ID_C_verilog_vector_type, ID_verilog_logic);
     }
 
-    return std::move(expr);
+    return as_lvalue ? std::move(expr) : mark_free_x_read(std::move(expr));
   }
   else if(expr.id()==ID_if)
   {

@@ -4,8 +4,9 @@ divmod1.sv
 ^MODULE main$
 ^INVAR a = 0ud8_100$
 ^INVAR b = 0ud8_7$
-^INVAR w_div = a / b$
-^INVAR w_mod = a mod b$
+^VAR .*w_div__sample0 : unsigned word\[8\];$
+^INVAR w_div = \(b != 0ud8_0\?a / b:.*w_div__sample0\)$
+^INVAR w_mod = \(b != 0ud8_0\?a mod b:.*w_mod__sample0\)$
 ^EXIT=0$
 ^SIGNAL=0$
 --

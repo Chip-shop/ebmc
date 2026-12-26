@@ -9,6 +9,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "output_smv_word_level.h"
 
 #include <util/bitvector_types.h>
+#include <util/expr_iterator.h>
 #include <util/replace_symbol.h>
 
 #include <smvlang/expr2smv.h>
@@ -23,6 +24,8 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include <ostream>
 #include <unordered_set>
+
+irep_idt create_smv_identifier(const irep_idt &);
 
 std::string
 smv_expr_printer(const exprt &expr, const replace_symbolt &smv_identifier_map)
@@ -39,6 +42,9 @@ smv_expr_printer(const exprt &expr, const replace_symbolt &smv_identifier_map)
         auto identifier = to_next_symbol_expr(node).identifier();
         node = smv_next_exprt{symbol_exprt{identifier, node.type()}};
       }
+      else if(node.id() == ID_nondet_symbol)
+        node = smv_identifier_exprt{
+          create_smv_identifier(node.get(ID_identifier)), node.type()};
     });
 
   // now apply replace_symbolt
@@ -198,6 +204,21 @@ static void smv_state_variables(
     out << '\n';
 }
 
+/// A free value is an unconstrained variable.
+static void smv_free_values(
+  const exprt &expr,
+  std::unordered_set<irep_idt, irep_id_hash> &done,
+  std::ostream &out)
+{
+  for(auto it = expr.unique_depth_begin(); it != expr.unique_depth_end(); ++it)
+  {
+    const auto &identifier = it->get(ID_identifier);
+    if(it->id() == ID_nondet_symbol && done.insert(identifier).second)
+      out << "VAR " << create_smv_identifier(identifier) << " : "
+          << smv_type_printert(it->type()) << ";\n";
+  }
+}
+
 static void smv_initial_states(
   const exprt &expr,
   const replace_symbolt &identifier_map,
@@ -336,6 +357,11 @@ void output_smv_word_level(
 
   // state-holding elements first
   smv_state_variables(transition_system, identifier_map, out);
+
+  std::unordered_set<irep_idt, irep_id_hash> free_values;
+  smv_free_values(transition_system.trans_expr, free_values, out);
+  for(auto &property : properties.properties)
+    smv_free_values(property.normalized_expr, free_values, out);
 
   // initial state constraints
   smv_initial_states(transition_system, identifier_map, out);

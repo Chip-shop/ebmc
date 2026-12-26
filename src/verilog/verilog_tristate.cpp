@@ -222,6 +222,7 @@ bool fits_tree(const exprt &e, std::size_t budget)
 // same data and unknown-mask equations, with named intermediate signals.
 constexpr std::size_t inline_plane_nodes = 48;
 constexpr std::size_t public_projection_nodes = 64;
+constexpr std::size_t flattened_memory_bits = 256;
 using share_planet = std::function<exprt(exprt)>;
 
 class driver_valuet
@@ -523,8 +524,21 @@ private:
       id == ID_verilog_indexed_part_select_minus)
     {
       auto &src = e.operands().front();
+      // Do not flatten a large memory to read one element.
+      const bool is_memory_read =
+        src.type().id() == ID_array &&
+        verilog_bits_opt(src.type()).value_or(0) > flattened_memory_bits &&
+        !has_unknown_literal(e) &&
+        !has_subexpr(
+          e,
+          [this](const exprt &op)
+          {
+            return op.id() == ID_symbol &&
+                   lookup(to_symbol_expr(op).get_identifier()).is_not_nil();
+          });
       if(
-        is_tristate_net_type(src.type()) || src.type().id() == ID_bv)
+        !is_memory_read &&
+        (is_tristate_net_type(src.type()) || src.type().id() == ID_bv))
       {
         const bv_typet word{width};
         // The result for an unknown index (1800-2017 11.5.1): x, or 0 when
@@ -575,7 +589,13 @@ private:
             to_bitvector(verilog_lowering_node(std::move(result))),
             bv_typet{width}};
         };
-        auto selected = pack(select(aval(raw)), select(bval(raw)));
+        // The selection gives 0 for missing bits, which are x here.
+        const bool may_miss = !two_state && e.operands().size() > 1 &&
+                              !e.operands()[1].is_constant();
+        auto selected = pack(
+          select(aval(raw)),
+          may_miss ? exprt{bitnot_exprt{select(bitnot_exprt{bval(raw)})}}
+                   : select(bval(raw)));
         if(index_unknown.is_false())
           return selected;
         return if_exprt{std::move(index_unknown), missing, selected};
@@ -766,13 +786,9 @@ static bool is_sampled_by_operand(const exprt &e)
   return (e.id() == ID_member || e.id() == ID_index ||
           e.id() == ID_extractbit || e.id() == ID_extractbits ||
           e.id() == ID_verilog_bit_select ||
-          e.id() == ID_verilog_non_indexed_part_select ||
-          e.id() == ID_verilog_indexed_part_select_plus ||
-          e.id() == ID_verilog_indexed_part_select_minus) &&
+          e.id() == ID_verilog_non_indexed_part_select) &&
          std::none_of(
-           e.operands().begin() + 1,
-           e.operands().end(),
-           has_unknown_literal);
+           e.operands().begin() + 1, e.operands().end(), has_unknown_literal);
 }
 
 exprt verilog_sample_drive(
