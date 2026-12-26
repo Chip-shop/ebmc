@@ -922,7 +922,12 @@ exprt verilog_sample_drive(
     if(e.id() == ID_concatenation)
     {
       for(auto &op : result.operands())
+      {
         op = verilog_sample_drive(op, fresh, ns, bind);
+        // the lowering would encode a four-valued operand
+        if(is_four_valued(op))
+          op = typecast_exprt{op, unsignedbv_typet{width_of(op)}};
+      }
       // not bool, even when it has one bit
       result.type() = unsignedbv_typet{width};
       return typecast_exprt::conditional_cast(std::move(result), type);
