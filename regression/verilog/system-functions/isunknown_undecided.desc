@@ -6,6 +6,7 @@ isunknown_undecided.sv
 ^\[main\.u_bit\] .*: UNSUPPORTED: four-state \$isunknown argument$
 ^\[main\.u_expr\] .*: UNSUPPORTED: four-state \$isunknown argument$
 ^\[main\.u_field\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^\[main\.u_two_state_field\] .*: UNSUPPORTED: four-state \$isunknown argument$
 ^\[main\.u_let\] .*: UNSUPPORTED: four-state \$isunknown argument$
 ^\[main\.u_fun\] .*: UNSUPPORTED: four-state \$isunknown argument$
 ^\[main\.u_past\] .*: UNSUPPORTED: four-state \$isunknown argument$

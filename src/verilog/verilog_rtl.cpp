@@ -1110,7 +1110,7 @@ std::optional<exprt> verilog_rtl_buildert::automatic_default(
 {
   if(semantics.four_state)
     return verilog_default_initializer(type, true);
-  if(type.id() == ID_struct)
+  if(type.id() == ID_struct && !type.get_bool(ID_packed))
   {
     exprt::operandst members;
     for(const auto &component : to_struct_type(type).components())
@@ -4103,6 +4103,10 @@ void verilog_rtl_buildert::assign_to(
       slice = clipped;
     }
 
+    if(
+      !semantics.four_state && lhs.id() == ID_member &&
+      !has_four_state_bits(lhs.type()))
+      rhs = known_value(rhs, ns);
     record_assignment(lhs_opt->symbol, slice, std::move(rhs), state, blocking);
   }
   else
@@ -6384,7 +6388,9 @@ static void four_state_ranges(
   const auto width = verilog_bits_opt(type);
   if(!width.has_value() || *width < 1)
     return;
-  if(type.id() == ID_struct)
+  // A packed struct with a four-state member is four-state as a whole
+  // (1800-2017 7.2.1).
+  if(type.id() == ID_struct && !type.get_bool(ID_packed))
   {
     // the first member is the most significant one
     mp_integer member_offset = offset;
@@ -6403,7 +6409,7 @@ static void four_state_ranges(
     four_state_ranges(to_array_type(type).element_type(), 0, element);
     four_state = !element.empty();
   }
-  else if(type.id() == ID_union)
+  else if(type.id() == ID_struct || type.id() == ID_union)
   {
     for(const auto &component : to_struct_union_type(type).components())
     {

@@ -21,7 +21,7 @@ module main(input clk, input logic en, input logic [1:0] t);
   logic o = 0, s = 0;
   always_ff @(posedge clk) begin o <= 1'bx; s <= o; end
   p_nba_old:   assert property (@(posedge clk) ##1 s == $past(o));
-  // packed struct: x only on the four-state field
+  // packed struct: x also on the two-state field (1800-2017 7.2.1)
   typedef struct packed { logic a; bit b; logic [1:0] c; } st_t;
   st_t m = '0;
   always_ff @(posedge clk) m <= 4'bxxxx;
@@ -31,7 +31,7 @@ module main(input clk, input logic en, input logic [1:0] t);
   logic [3:0] w = 0;
   always_ff @(posedge clk) w <= 'x;
   r_vector_fill: assert property (@(posedge clk) w[3] == 0);
-  p_two_state_field: assert property (@(posedge clk) m.b == 0);
+  r_two_state_field: assert property (@(posedge clk) m.b == 0);
   r_four_state_a:    assert property (@(posedge clk) m.a == 0);
   r_four_state_c:    assert property (@(posedge clk) m.c == 0);
   // reads inside the process still see x/z
