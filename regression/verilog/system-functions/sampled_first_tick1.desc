@@ -1,0 +1,22 @@
+CORE
+sampled_first_tick1.sv
+--bound 2
+^\[main\.r_changed_xx\] .*: REFUTED$
+^\[main\.r_stable_xx\] .*: REFUTED$
+^\[main\.r_edge_xx\] .*: REFUTED$
+^\[main\.r_changed_zz\] .*: REFUTED$
+^\[main\.r_stable_zz\] .*: REFUTED$
+^\[main\.r_edge_zz\] .*: REFUTED$
+^\[main\.p_consistent\] .*: PROVED up to bound 2$
+^\[main\.p_changed_x1\] .*: PROVED up to bound 2$
+^\[main\.r_stable_x1\] .*: REFUTED$
+^\[main\.p_rose_x1\] .*: PROVED up to bound 2$
+^\[main\.p_fell_x1\] .*: PROVED up to bound 2$
+^\[main\.p_changed_x0\] .*: PROVED up to bound 2$
+^\[main\.p_rose_x0\] .*: PROVED up to bound 2$
+^\[main\.p_fell_x0\] .*: PROVED up to bound 2$
+^\[main\.p_stable_11\] .*: PROVED up to bound 2$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring

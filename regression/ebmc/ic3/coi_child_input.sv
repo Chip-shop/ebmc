@@ -5,7 +5,7 @@ module child(input logic clk, input logic [7:0] in, output logic [7:0] out);
   always_ff @(posedge clk) out <= in;
 endmodule
 
-module main(input logic clk, input logic y);
+module main(input logic clk, input bit y);
   logic [7:0] cnt = 0;
   always_ff @(posedge clk) cnt <= cnt + 1;
   logic [7:0] o;

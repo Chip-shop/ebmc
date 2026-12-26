@@ -159,6 +159,25 @@ inline bool is_undecided_unknowns(const exprt &expr)
   return expr.get_bool("#undecided_unknowns");
 }
 
+inline void clear_undecided_unknowns(exprt &expr)
+{
+  expr.remove("#undecided_unknowns");
+}
+
+// A call of a sampled value function that reads the default sampled value
+// (1800-2017 16.9.3) before the first clock ticks. The calls that the Slang
+// front end generates read zero.
+
+inline void set_reads_default_sampled_value(exprt &call)
+{
+  call.set("#default_sampled_value", true);
+}
+
+inline bool reads_default_sampled_value(const exprt &call)
+{
+  return call.get_bool("#default_sampled_value");
+}
+
 // An argument of an otherwise ignored system task that has side effects
 
 inline void set_evaluated_argument(exprt &expr)
