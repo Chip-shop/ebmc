@@ -17,9 +17,9 @@ module main(input bit clk);
 
   width_kept: assert property (@(posedge clk)
     $bits($past(descending, 2)) == 8 && $bits($past(ascending, 2)) == 8);
-  default_zero: assert property (@(posedge clk) cycle < 2 |->
-    widen($past(descending, 2)) == 12'h000 &&
-    widen($past(ascending, 2)) == 12'h000);
+  default_sample: assert property (@(posedge clk) cycle < 2 |->
+    widen($past(descending, 2)) == 12'hf96 &&
+    widen($past(ascending, 2)) == 12'hfa3);
   first_sample: assert property (@(posedge clk) cycle == 2 |->
     widen($past(descending, 2)) == 12'hf96 &&
     widen($past(ascending, 2)) == 12'hfa3);

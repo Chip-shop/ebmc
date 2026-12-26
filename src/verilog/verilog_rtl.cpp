@@ -698,8 +698,28 @@ protected:
   bool reads_lost_unknown(const exprt &) const;
   void keep_exact_nets();
 
+  /// The four-state bits of a value, with its lost x/z restored
+  exprt restored_vector(const exprt &);
+
   /// Substitute an operator that tests its operands for x/z.
   exprt substitute_unknown_test(exprt, statet &);
+
+  /// The state in which sampled values are read: static variables are
+  /// sampled before the process runs, automatic ones have their value.
+  statet sampled_state(statet &) const;
+
+  /// The value before the first clock tick (1800-2017 16.5.1, 16.9.3)
+  exprt default_sampled_value(exprt);
+  exprt declared_value(const symbol_exprt &);
+  exprt substitute_sampled_value(function_call_exprt, statet &);
+
+  /// the declarations, with the initializer or nil
+  std::map<irep_idt, exprt> declarations;
+  void collect_declarations(const symbolt &module_symbol);
+  /// the values for initializers that are not constant
+  std::map<irep_idt, exprt> undecided_defaults;
+  /// the clock ticks that precede the evaluation of the subproperty
+  mp_integer preceding_ticks = 0;
 
   /// The comparisons of casez and casex, and the values compared. A stored
   /// x/z in either is a wildcard, but storage has lost it.
@@ -1214,6 +1234,28 @@ static bool reads_unknown(const exprt &e)
     });
 }
 
+/// Is the given condition known to be \p value? This keeps the operands of
+/// long conditions apart, and does not repeat them.
+static exprt known_test(exprt condition, bool value, const namespacet &ns)
+{
+  while(condition.id() == ID_typecast &&
+        verilog_bits_opt(condition.operands()[0].type()) == mp_integer{1})
+    condition = exprt{to_typecast_expr(condition).op()};
+  if(condition.id() == ID_not)
+    return known_test(to_not_expr(condition).op(), !value, ns);
+  if(condition.id() == ID_and || condition.id() == ID_or)
+  {
+    const bool all = (condition.id() == ID_and) == value;
+    for(auto &op : condition.operands())
+      op = known_test(op, value, ns);
+    return all ? conjunction(condition.operands())
+               : disjunction(condition.operands());
+  }
+  condition = typecast_exprt::conditional_cast(condition, bool_typet{});
+  return known_value(
+    value ? std::move(condition) : not_exprt{std::move(condition)}, ns);
+}
+
 /// A property that reads x/z: these are not true (1800-2017 16.6).
 static exprt known_property(exprt property, const namespacet &ns)
 {
@@ -1222,7 +1264,8 @@ static exprt known_property(exprt property, const namespacet &ns)
   if(
     !has_temporal_operator(property) &&
     verilog_bits_opt(property.type()).has_value())
-    return known_value(property, ns);
+    return property.type().id() == ID_bool ? known_test(property, true, ns)
+                                           : known_value(property, ns);
   for(auto &op : property.operands())
     op = known_property(std::move(op), ns);
   return property;
@@ -2864,6 +2907,14 @@ static std::vector<exprt *> tested_operands(exprt &expr)
   return result;
 }
 
+exprt verilog_rtl_buildert::restored_vector(const exprt &value)
+{
+  exprt encoded = verilog_four_state_value(restore_unknowns(value), ns, {});
+  encoded.set("#unknown_bits", true);
+  const verilog_unsignedbv_typet type{aval_bval_width(encoded.type())};
+  return typecast_exprt{std::move(encoded), type};
+}
+
 exprt verilog_rtl_buildert::substitute_unknown_test(exprt expr, statet &state)
 {
   const auto operands = tested_operands(expr);
@@ -2889,11 +2940,9 @@ exprt verilog_rtl_buildert::substitute_unknown_test(exprt expr, statet &state)
     auto &op = *operands[i];
     if(lost[i])
     {
-      exprt encoded = verilog_four_state_value(restore_unknowns(op), ns, {});
-      encoded.set("#unknown_bits", true);
-      encoded.add("#lost_value") = op;
-      const verilog_unsignedbv_typet type{aval_bval_width(encoded.type())};
-      op = typecast_exprt{std::move(encoded), type};
+      auto restored = restored_vector(op);
+      to_typecast_expr(restored).op().add("#lost_value") = op;
+      op = std::move(restored);
     }
     else if(const auto bits = verilog_bits_opt(op.type());
             bits && !::is_four_valued(op))
@@ -2903,6 +2952,206 @@ exprt verilog_rtl_buildert::substitute_unknown_test(exprt expr, statet &state)
     }
   }
   return expr;
+}
+
+/// $past and the functions that compare with the previous tick
+static bool is_sampled_value_function(const exprt &expr)
+{
+  if(expr.id() != ID_function_call)
+    return false;
+  const auto &call = to_function_call_expr(expr);
+  if(!call.is_system_function_call())
+    return false;
+  const auto name = to_verilog_identifier_expr(call.function()).base_name();
+  return name == "$past" || name == "$rose" || name == "$fell" ||
+         name == "$stable" || name == "$changed";
+}
+
+verilog_rtl_buildert::statet
+verilog_rtl_buildert::sampled_state(statet &state) const
+{
+  statet sampled;
+  sampled.unsampled = &state;
+  for(const auto &binding : state.blocking_values)
+    if(
+      automatic_variables.count(binding.first) || is_cycle_local(binding.first))
+    {
+      auto entry = sampled.blocking_values.insert(binding).first;
+      if(rtl.events)
+        for(auto &[slice, value] : entry->second)
+          value.set("#active_capture", true);
+    }
+  return sampled;
+}
+
+/// Record the declarations in the module and its instances.
+void verilog_rtl_buildert::collect_declarations(const symbolt &module_symbol)
+{
+  if(module_symbol.type.id() == ID_module)
+    for(const auto &port : to_module_type(module_symbol.type).declared_ports())
+      declarations.emplace(port.identifier(), nil_exprt{});
+  const std::function<void(const verilog_module_itemt &)> collect =
+    [&](const verilog_module_itemt &item)
+  {
+    if(item.id() == ID_generate_block)
+      for(const auto &block_item :
+          to_verilog_generate_block(item).module_items())
+        collect(block_item);
+    else if(item.id() == ID_inst)
+      for(const auto &instance : to_verilog_inst(item).instances())
+        collect_declarations(ns.lookup(instance.module_identifier()));
+    else if(item.id() == ID_decl)
+      for(const auto &declarator : to_verilog_decl(item).declarators())
+        if(declarator.id() == ID_declarator)
+          declarations.insert_or_assign(
+            declarator.symbol_expr().identifier(),
+            declarator.has_value() ? declarator.value() : nil_exprt{});
+  };
+  for(const auto &item :
+      to_verilog_module_expr(module_symbol.value).module_items())
+    collect(item);
+}
+
+/// The initializer of a static variable, nil if it has none, and an
+/// arbitrary value if the initializer is not a constant.
+exprt verilog_rtl_buildert::declared_value(const symbol_exprt &expr)
+{
+  const auto &identifier = expr.identifier();
+  const auto undecided = [&]
+  {
+    auto entry = undecided_defaults.emplace(identifier, nil_exprt{}).first;
+    if(entry->second.is_nil())
+    {
+      entry->second = unknown_value(expr.type());
+      set_undecided_unknowns(entry->second);
+    }
+    return entry->second;
+  };
+
+  if(declarations.empty())
+    collect_declarations(ns.lookup(module));
+  const auto found = declarations.find(identifier);
+  if(found == declarations.end())
+    return undecided();
+  // the value of a net declaration is a driver
+  if(found->second.is_nil() || !ns.lookup(identifier).is_lvalue)
+    return nil_exprt{};
+  statet state;
+  auto value = substitute(found->second, state);
+  const bool is_constant = !has_subexpr(
+    value,
+    [](const exprt &e)
+    {
+      return e.id() == ID_symbol || e.id() == ID_nondet_symbol ||
+             e.id() == ID_function_call;
+    });
+  return is_constant ? typecast_exprt::conditional_cast(value, expr.type())
+                     : undecided();
+}
+
+exprt verilog_rtl_buildert::default_sampled_value(exprt expr)
+{
+  // see substitute_sampled_value
+  if(expr.id() == ID_if && expr.operands()[0].id() == ID_verilog_past)
+    return default_sampled_value(to_if_expr(expr).true_case());
+  if(is_sampled_value_function(expr))
+  {
+    const auto &call = to_function_call_expr(expr);
+    const auto name = to_verilog_identifier_expr(call.function()).base_name();
+    return name == "$past" ? default_sampled_value(call.arguments().front())
+                           : make_boolean_expr(name == "$stable");
+  }
+
+  // the variable or net that is read, possibly in part
+  const exprt *read = &expr;
+  while(read->id() == ID_member || read->id() == ID_index ||
+        read->id() == ID_verilog_bit_select ||
+        read->id() == ID_verilog_non_indexed_part_select)
+    read = &read->operands().front();
+  if(read->id() == ID_symbol)
+  {
+    auto value = declared_value(to_symbol_expr(*read));
+    if(value.is_not_nil() && read == &expr)
+      return value;
+    if(value.is_nil())
+    {
+      const auto initial = verilog_default_initializer(expr.type(), true);
+      return initial.has_value() ? *initial : unknown_value(expr.type());
+    }
+  }
+  for(auto &op : expr.operands())
+    op = default_sampled_value(std::move(op));
+  return expr;
+}
+
+/// Before the first clock ticks, these functions read the default sampled
+/// value (1800-2017 16.9.3), which may have x/z. Make that value explicit,
+/// unless it is zero.
+exprt verilog_rtl_buildert::substitute_sampled_value(
+  function_call_exprt call,
+  statet &state)
+{
+  auto &arguments = call.arguments();
+  const bool is_binary = !semantics.four_state && !rtl.events;
+  // Blocking writes do not change the sampled value.
+  auto sampled = sampled_state(state);
+  const auto what = substitute(arguments[0], is_binary ? sampled : state);
+  arguments[0] = sample_read_unknowns(what);
+  for(std::size_t i = 1; i < arguments.size(); ++i)
+    arguments[i] = substitute(arguments[i], state);
+
+  if(
+    !is_binary || !reads_default_sampled_value(call) || arguments.size() > 2 ||
+    !verilog_bits_opt(what.type()).has_value())
+    return std::move(call);
+  const auto ticks =
+    arguments.size() == 2 ? arguments[1] : from_integer(1, integer_typet{});
+  const auto ticks_int = numeric_cast<mp_integer>(ticks);
+  if(!ticks_int.has_value() || *ticks_int <= preceding_ticks)
+    return std::move(call);
+
+  const auto before = default_sampled_value(what);
+  if(!has_unknown_literal(before))
+  {
+    const auto simplified = simplify_expr(verilog_lowering(before), ns);
+    const auto zero = verilog_default_initializer(simplified.type());
+    if(zero.has_value() && simplified == *zero)
+      return std::move(call);
+  }
+
+  // The current value may have x/z as well, which storage has lost. As
+  // elsewhere, the two-valued sample decides if there is a doubt.
+  const auto equal = [&](const exprt &current, const exprt &other)
+  {
+    auto restored = restored_vector(current);
+    for(auto it = restored.depth_begin(); it != restored.depth_end(); ++it)
+      if(is_undecided_unknowns(*it))
+        clear_undecided_unknowns(it.mutate());
+    return verilog_case_equality_exprt{
+      std::move(restored), restored_vector(other)};
+  };
+  const auto name = to_verilog_identifier_expr(call.function()).base_name();
+  exprt first;
+  if(name == "$past")
+    first = before;
+  else if(name == "$stable")
+    first = equal(what, before);
+  else if(name == "$changed")
+    first = not_exprt{equal(what, before)};
+  else
+  {
+    const verilog_unsignedbv_typet bit{1};
+    const auto edge = verilog_from_integer(name == "$rose" ? 1 : 0, bit);
+    first = and_exprt{
+      equal(typecast_exprt::conditional_cast(what, bit), edge),
+      not_exprt{equal(typecast_exprt::conditional_cast(before, bit), edge)}};
+  }
+  // false in these cycles
+  const verilog_past_exprt ticked{true_exprt{}, ticks};
+  return if_exprt{
+    ticked,
+    call,
+    typecast_exprt::conditional_cast(std::move(first), call.type())};
 }
 
 exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
@@ -3173,6 +3422,25 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
   if(!semantics.four_state && !tested_operands(expr).empty())
     return substitute_unknown_test(std::move(expr), state);
 
+  if(is_sampled_value_function(expr))
+    return substitute_sampled_value(to_function_call_expr(expr), state);
+
+  if(
+    expr.id() == ID_sva_nexttime || expr.id() == ID_sva_s_nexttime ||
+    expr.id() == ID_sva_non_overlapped_implication)
+  {
+    // The antecedent of an implication may match the empty sequence.
+    auto &ops = expr.operands();
+    const bool ticks =
+      ops.size() == 1 || !has_subexpr(ops[0], ID_sva_sequence_repetition_star);
+    for(std::size_t i = 0; i + 1 < ops.size(); ++i)
+      ops[i] = substitute(ops[i], state);
+    preceding_ticks += ticks;
+    ops.back() = substitute(ops.back(), state);
+    preceding_ticks -= ticks;
+    return expr;
+  }
+
   for(auto &op : expr.operands())
     op = substitute(op, state);
 
@@ -3180,16 +3448,6 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
   {
     auto &index = to_verilog_bit_select_expr(expr).index();
     index = sample_read_unknowns(index);
-  }
-  else if(expr.id() == ID_function_call)
-  {
-    auto &call = to_function_call_expr(expr);
-    const auto name = to_verilog_identifier_expr(call.function()).base_name();
-    // the others count known bits, or depend on the type only
-    if(
-      name == "$past" || name == "$stable" || name == "$changed" ||
-      name == "$rose" || name == "$fell")
-      call.arguments()[0] = sample_read_unknowns(call.arguments()[0]);
   }
 
   // Bind large operators before they become operands themselves. Selects,
@@ -5280,15 +5538,25 @@ void verilog_rtl_buildert::drop_unneeded_choices()
       may_be_unknown(wildcard.operand, from) ||
       may_be_unknown(wildcard.pattern, from));
   }
-  std::set<irep_idt> known;
-  for(const auto &[choice, value] : unknown_choices)
-    if(!may_be_unknown(value, sourcest::ALL))
-      known.insert(choice);
+  // Neither do the sampled value functions doubt the inputs.
+  std::map<std::pair<irep_idt, bool>, bool> known;
+  const auto is_known = [&](const exprt &choice)
+  {
+    const auto value = unknown_choices.find(choice.get(ID_identifier));
+    if(value == unknown_choices.end())
+      return false;
+    const bool tested = is_undecided_unknowns(choice);
+    const auto entry = known.emplace(std::pair{value->first, tested}, false);
+    if(entry.second)
+      entry.first->second = !may_be_unknown(
+        value->second, tested ? sourcest::ALL : sourcest::INTERNAL);
+    return entry.first->second;
+  };
 
   dag_rewritert rewrite{
     [&](const exprt &expr) -> exprt
     {
-      if(expr.id() == ID_nondet_symbol && known.count(expr.get(ID_identifier)))
+      if(expr.id() == ID_nondet_symbol && is_known(expr))
         return from_integer(0, expr.type());
       const auto &index = expr.get("#stored_wildcard");
       return expr.id() == ID_or && !index.empty() &&
@@ -5814,18 +6082,7 @@ void verilog_rtl_buildert::build_check(
   {
     // Static variables are sampled before the active region. Only automatic
     // values are captured at the assertion site (1800-2017 16.5.1, 16.14.6).
-    statet sampled;
-    sampled.unsampled = &state;
-    for(const auto &binding : state.blocking_values)
-      if(
-        automatic_variables.count(binding.first) ||
-        is_cycle_local(binding.first))
-      {
-        auto entry = sampled.blocking_values.insert(binding).first;
-        if(rtl.events)
-          for(auto &[slice, value] : entry->second)
-            value.set("#active_capture", true);
-      }
+    auto sampled = sampled_state(state);
     condition = substitute(std::move(condition), sampled);
   }
   else

@@ -2551,6 +2551,7 @@ exprt verilog_typecheck_exprt::convert_system_function(function_call_exprt expr)
       make_boolean(arguments[2]);
 
     expr.type() = arguments.front().type();
+    set_reads_default_sampled_value(expr);
 
     return std::move(expr);
   }
@@ -2568,6 +2569,7 @@ exprt verilog_typecheck_exprt::convert_system_function(function_call_exprt expr)
         << "unsupported clock argument to " << base_name;
 
     expr.type() = bool_typet();
+    set_reads_default_sampled_value(expr);
 
     return std::move(expr);
   }

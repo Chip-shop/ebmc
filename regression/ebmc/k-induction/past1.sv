@@ -1,7 +1,6 @@
 module main(input clk);
 
-  reg [31:0] x;
-  initial x = 1;
+  reg [31:0] x = 1;
 
   always @(posedge clk)
     if(x<10)

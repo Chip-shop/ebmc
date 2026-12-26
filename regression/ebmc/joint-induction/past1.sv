@@ -1,4 +1,4 @@
-module main(input clk, input i);
+module main(input clk, input bit i);
   reg r = 0, s = 0;
 
   always @(posedge clk) begin

@@ -1,0 +1,22 @@
+CORE
+past_default1.sv
+--bound 2
+^\[main\.p_declared\] .*: PROVED up to bound 2$
+^\[main\.r_declared\] .*: REFUTED$
+^\[main\.r_assigned_0\] .*: REFUTED$
+^\[main\.r_assigned_5\] .*: REFUTED$
+^\[main\.p_two_state\] .*: PROVED up to bound 2$
+^\[main\.p_stable\] .*: PROVED up to bound 2$
+^\[main\.p_no_match\] .*: PROVED up to bound 2$
+^\[main\.p_partial\] .*: PROVED up to bound 2$
+^\[main\.p_partial_neg\] .*: PROVED up to bound 2$
+^\[main\.i_partial_x\] .*: INCONCLUSIVE$
+^\[main\.i_partial\] .*: INCONCLUSIVE$
+^\[main\.i_copied\] .*: INCONCLUSIVE$
+^\[main\.p_nested\] .*: PROVED up to bound 2$
+^\[main\.p_blocking\] .*: PROVED up to bound 2$
+^\[main\.p_later\] .*: PROVED up to bound 2$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
