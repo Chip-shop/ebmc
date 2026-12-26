@@ -1,0 +1,19 @@
+CORE
+packed_struct_x1.sv
+--bound 2
+^\[main\.r_whole\] .*: REFUTED$
+^\[main\.p_known\] .*: PROVED up to bound 2$
+^\[main\.p_member\] .*: PROVED up to bound 2$
+^\[main\.p_member_x\] .*: PROVED up to bound 2$
+^\[main\.p_two_state\] .*: PROVED up to bound 2$
+^\[main\.i_uninitialized\] .*: INCONCLUSIVE$
+^\[main\.i_member\] .*: INCONCLUSIVE$
+^\[main\.i_bits\] .*: INCONCLUSIVE$
+^\[main\.i_nested\] .*: INCONCLUSIVE$
+^\[main\.i_isunknown\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^\[main\.i_two_state\] .*: INCONCLUSIVE$
+^\[main\.i_countbits\] .*: INCONCLUSIVE$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring

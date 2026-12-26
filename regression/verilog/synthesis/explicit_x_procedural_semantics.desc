@@ -10,7 +10,7 @@ explicit_x_procedural_semantics.sv
 ^\[main\.p_nba_old\] .*: PROVED up to bound 4$
 ^\[main\.r_struct_fill\] .*: REFUTED$
 ^\[main\.r_vector_fill\] .*: REFUTED$
-^\[main\.p_two_state_field\] .*: PROVED up to bound 4$
+^\[main\.r_two_state_field\] .*: REFUTED$
 ^\[main\.r_four_state_a\] .*: REFUTED$
 ^\[main\.r_four_state_c\] .*: REFUTED$
 ^\[main\.r_comb_value\] .*: REFUTED$
@@ -23,6 +23,7 @@ explicit_x_procedural_semantics.sv
 --
 The value of an explicit x committed by an always construct: one value per
 write, read consistently and held until the next write; known neighbour
-bits, the old value read by a non-blocking assignment, two-state struct
-fields and two-state variables are unchanged. The x can be the result of an
-operator, and is x when read back inside the same process.
+bits, the old value read by a non-blocking assignment, and two-state variables
+are unchanged. A packed struct with a four-state field is four-state as a
+whole. The x can be the result of an operator, and is x when read back inside
+the same process.

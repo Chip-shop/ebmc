@@ -837,17 +837,16 @@ exprt verilog_sample_drive(
   }
   if(e.id() == ID_struct && e.type().get_bool(ID_packed))
   {
-    const auto &components = to_struct_type(e.type()).components();
     exprt result = e;
     result.type() = type;
-    for(std::size_t i = 0; i < components.size(); ++i)
+    for(std::size_t i = 0; i < result.operands().size(); ++i)
     {
-      const auto &member_type = components[i].type();
+      // A two-state member also keeps the x/z of a write to the whole struct
+      // (1800-2017 7.2.1). A write to the member itself has none.
       auto &member = result.operands()[i];
-      if(member_type.id() == ID_struct || is_four_state_vector(member_type))
-        member = verilog_sample_drive(member, fresh, ns, bind);
       member = typecast_exprt::conditional_cast(
-        member, to_struct_type(type).components()[i].type());
+        verilog_sample_drive(member, fresh, ns, bind),
+        to_struct_type(type).components()[i].type());
     }
     return result;
   }

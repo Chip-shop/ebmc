@@ -1889,7 +1889,15 @@ bool verilog_typecheck_exprt::may_be_unknown(const exprt &expr)
       return has_four_state_bits(symbol->type);
     }
   }
-  else if(expr.id() == ID_member || expr.id() == ID_verilog_explicit_type_cast)
+  else if(expr.id() == ID_member)
+  {
+    // A packed struct or union with a four-state member is four-state as a
+    // whole (1800-2017 7.2.1), and keeps x/z in its two-state members.
+    const auto &compound = to_member_expr(expr).compound();
+    return has_four_state_bits(expr.type()) ||
+           (compound.type().get_bool(ID_packed) && may_be_unknown(compound));
+  }
+  else if(expr.id() == ID_verilog_explicit_type_cast)
     return has_four_state_bits(expr.type());
   else if(expr.id() == ID_div || expr.id() == ID_mod)
   {
