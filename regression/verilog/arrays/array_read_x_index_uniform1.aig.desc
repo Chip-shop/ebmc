@@ -2,12 +2,12 @@ CORE
 array_read_x_index_uniform1.sv
 --aig --bound 1
 ^\[main\.p3_last\] .*: PROVED up to bound 1$
-^\[main\.p3_oob\] .*: PROVED up to bound 1$
+^\[main\.p3_oob\] .*: REFUTED$
 ^\[main\.p4_zero\] .*: PROVED up to bound 1$
 ^\[main\.p4_top\] .*: PROVED up to bound 1$
 ^\[main\.ps_top\] .*: PROVED up to bound 1$
-^\[main\.ps_neg1\] .*: PROVED up to bound 1$
-^\[main\.ps_neg2\] .*: PROVED up to bound 1$
+^\[main\.ps_neg1\] .*: REFUTED$
+^\[main\.ps_neg2\] .*: REFUTED$
 ^\[main\.x_any\] .*: REFUTED$
 ^\[main\.bad4_top\] .*: REFUTED$
 ^\[main\.bad3_oob\] .*: REFUTED$

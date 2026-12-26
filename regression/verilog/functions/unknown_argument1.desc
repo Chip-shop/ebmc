@@ -1,0 +1,14 @@
+CORE
+unknown_argument1.sv
+--bound 1
+^\[main\.p0\] always .*: PROVED up to bound 1$
+^\[main\.p1\] always .*: PROVED up to bound 1$
+^\[main\.p2\] always .*: REFUTED$
+^\[main\.p3\] always .*: REFUTED$
+^\[main\.p4\] always .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+The four-state value of the conditions in the functions is large.

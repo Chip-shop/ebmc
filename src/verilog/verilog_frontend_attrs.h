@@ -26,7 +26,7 @@ Author: EBMC contributors
 // Unknown results in two-state mode.
 //
 // A select or division whose result may be X. The RTL makes the unknown
-// bits a free choice, separate for each evaluation.
+// bits explicit.
 
 inline void set_free_x_read(exprt &expr)
 {
@@ -59,6 +59,19 @@ inline bool is_zero_x_read(const exprt &expr)
 inline void clear_zero_x_read(exprt &expr)
 {
   expr.remove("#zero_x_read");
+}
+
+// A value that the front end leaves free, chosen at each evaluation. Unlike an
+// x, it is one of the values of its type, e.g., when it is a condition.
+
+inline exprt free_choice(typet type)
+{
+  return exprt{ID_nondet_symbol, std::move(type)};
+}
+
+inline bool is_free_choice(const exprt &expr)
+{
+  return expr.id() == ID_nondet_symbol && expr.get(ID_identifier).empty();
 }
 
 // A logical operator that evaluates its second operand only when needed

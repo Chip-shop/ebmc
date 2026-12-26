@@ -13,14 +13,14 @@ module main(input logic clk, s, input logic [1:0] i, input logic [3:0] a);
     if(k < 2) assign arr2[k] = {5'b0, a} + k;
   end
   wire [8:0] r3 = arr3[idx], r4 = arr4[idx], rs = arr2[sidx];
-  // representable size: last element known; the size itself takes EBMC's
-  // existing out-of-range path, which reads 0 here (not X, before and after)
+  // representable size: last element known; the size itself is out of range,
+  // which reads X (1800-2017 7.4.5), so p3_oob is refuted
   p3_last: assert property (@(posedge clk) !s && i == 2 |-> r3 == {5'b0, a} + 2);
   p3_oob:  assert property (@(posedge clk) !s && i == 3 |-> r3 == 0);
   // size above the largest index value: every index, including the top one
   p4_zero: assert property (@(posedge clk) !s && i == 0 |-> r4 == {5'b0, a});
   p4_top:  assert property (@(posedge clk) !s && i == 3 |-> r4 == {5'b0, a} + 3);
-  // signed index: non-negative indices known, negative ones out of range
+  // signed index: non-negative indices known, negative ones out of range (X)
   ps_top:  assert property (@(posedge clk) !s && sidx == 1 |-> rs == {5'b0, a} + 1);
   ps_neg1: assert property (@(posedge clk) !s && sidx == -1 |-> rs == 0);
   ps_neg2: assert property (@(posedge clk) !s && sidx == -2 |-> rs == 0);

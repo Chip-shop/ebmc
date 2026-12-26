@@ -127,6 +127,8 @@ protected:
   /// Bind large procedural values in always constructs and in functions
   /// called from module-level properties.
   bool bind_values = false;
+  /// Bind the operands of large values without x/z, see known_value.
+  bool bind_known_values = false;
   bool combinational = false;
 
   /// the auxiliary wires, per value, to share a wire between the
@@ -139,7 +141,8 @@ protected:
   bind_value(exprt value, const irep_idt &identifier, bool sample = false);
 
   /// binds large value or unknown planes of a four-state value
-  std::function<exprt(exprt)> bind_plane(const irep_idt &identifier);
+  std::function<exprt(exprt)>
+  bind_plane(const irep_idt &identifier, bool known = false);
 
   // Each expansion needs its own property, guard and event owner.
   std::map<irep_idt, unsigned> check_instances;
@@ -1184,14 +1187,18 @@ void verilog_rtl_buildert::initialize_automatic_locals(
 
 /// The value with 0 instead of x/z, e.g., for a two-state variable, or for a
 /// condition, where x/z does not count as true (1800-2017 6.11.2, 12.4)
-static exprt known_value(const exprt &value, const namespacet &ns)
+static exprt known_value(
+  const exprt &value,
+  const namespacet &ns,
+  const std::function<exprt(exprt)> &bind = {})
 {
   if(!has_unknown_literal(value))
     return value;
   return verilog_sample_drive(
     value,
     [](const typet &type) { return from_integer(0, type); },
-    ns);
+    ns,
+    bind);
 }
 
 /// Has x/z in a variable or function result that \p e reads? The type of
@@ -1222,9 +1229,9 @@ static exprt known_property(exprt property, const namespacet &ns)
 }
 
 std::function<exprt(exprt)>
-verilog_rtl_buildert::bind_plane(const irep_idt &identifier)
+verilog_rtl_buildert::bind_plane(const irep_idt &identifier, bool known)
 {
-  if(!bind_values)
+  if(!bind_values && !(known && bind_known_values))
     return {};
   return [this, identifier](exprt plane) -> exprt
   {
@@ -2645,6 +2652,45 @@ exprt verilog_rtl_buildert::slice_of(
     symbol, slice.lower, numeric_cast_v<std::size_t>(slice.width()));
 }
 
+namespace
+{
+/// Replaces nodes top down, and visits each shared node once.
+class dag_rewritert
+{
+public:
+  explicit dag_rewritert(std::function<exprt(const exprt &)> _replace)
+    : replace(std::move(_replace))
+  {
+  }
+
+  exprt operator()(const exprt &expr)
+  {
+    if(!expr.has_operands())
+      return replace(expr);
+    const auto found = done.find(&expr.read());
+    if(found != done.end())
+      return found->second.second;
+    exprt result = replace(expr);
+    if(&result.read() != &expr.read())
+      result = (*this)(result);
+    else
+      for(std::size_t i = 0; i < expr.operands().size(); ++i)
+      {
+        auto op = (*this)(expr.operands()[i]);
+        if(&op.read() != &expr.operands()[i].read())
+          result.operands()[i] = std::move(op);
+      }
+    done.emplace(&expr.read(), std::make_pair(expr, result));
+    return result;
+  }
+
+protected:
+  std::function<exprt(const exprt &)> replace;
+  // the original keeps the key of the node alive
+  std::unordered_map<const void *, std::pair<exprt, exprt>> done;
+};
+} // namespace
+
 /*******************************************************************\
 
 Function: verilog_rtl_buildert::substitute
@@ -2678,6 +2724,19 @@ exprt verilog_rtl_buildert::sample_read_unknowns(exprt value)
     return nondet_symbol_exprt{
       id2string(module) + "::read_x" + std::to_string(read_unknowns++), type};
   };
+  if(tree_size_exceeds(value, auxiliary_wire_threshold))
+  {
+    // The four-state value of nested selects would be too large. Sample the
+    // literals instead.
+    dag_rewritert rewrite{
+      [&](const exprt &e) -> exprt
+      {
+        if(e.has_operands() || !has_unknown_literal(e))
+          return e;
+        return typecast_exprt{verilog_sample_drive(e, fresh, ns), e.type()};
+      }};
+    return rewrite(value);
+  }
   return has_four_state_bits(value.type())
            ? sample_committed_unknowns(
                module, value.type(), whole_slice(value), value)
@@ -2708,6 +2767,16 @@ exprt verilog_rtl_buildert::restore_unknowns(exprt value)
 {
   if(!reads_lost_unknown(value) || !verilog_bits_opt(value.type()).has_value())
     return value;
+
+  // A part select with an explicit x for the missing bits. The four-state
+  // evaluation of the select itself has these, and also keeps z.
+  if(value.id() == ID_bitor)
+  {
+    const auto &select =
+      static_cast<const exprt &>(value.find("#zero_x_value"));
+    if(select.is_not_nil())
+      return restore_unknowns(select);
+  }
 
   // Restore the operands of an operator, unless that is too large.
   const auto &id = value.id();
@@ -3131,6 +3200,9 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
     expr.id() != ID_extractbits && !has_subexpr(expr, ID_function_call))
     return bind_value(std::move(expr), module);
 
+  if(is_free_choice(expr))
+    return unknown_value(expr.type());
+
   // Slang represents four-state storage with one bit per bit. Allocate X
   // after substitution so loop iterations and inlined calls get independent
   // choices, while all uses of a captured result share the same choice.
@@ -3141,11 +3213,20 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
     clear_zero_x_read(expr);
     // Keep the two-state view with the captured value, after substitution.
     // Both views use the same operands even if the source changes later.
-    const auto invalid = [&]()
+    const auto invalid = [&]() -> exprt
     {
-      return nondet_symbol_exprt{
-        id2string(module) + "::read_x" + std::to_string(read_unknowns++),
-        expr.type()};
+      const auto &type = expr.type();
+      if(type.id() != ID_bool && !can_cast_type<bitvector_typet>(type))
+        return unknown_value(type);
+      // An explicit x is sampled when it is stored.
+      const auto width = numeric_cast_v<std::size_t>(verilog_bits(type));
+      return typecast_exprt::conditional_cast(
+        verilog_unsignedbv_typet{width}.all_x_expr(), type);
+    };
+    const auto is_known_true = [&](const exprt &e)
+    {
+      return !tree_size_exceeds(e, auxiliary_wire_threshold) &&
+             simplify_expr(verilog_lowering(e), ns) == true;
     };
     const auto guarded = [&](const exprt &valid) -> exprt
     {
@@ -3165,12 +3246,13 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
     if(expr.id() == ID_div || expr.id() == ID_mod)
     {
       const auto &divisor = to_binary_expr(expr).op1();
-      if(divisor.is_constant())
-        return divisor == verilog_from_integer(0, divisor.type())
-                 ? guarded(false_exprt{})
-                 : expr;
+      const notequal_exprt valid{
+        divisor, verilog_from_integer(0, divisor.type())};
+      if(is_known_true(valid))
+        return expr;
       return guarded(
-        notequal_exprt{divisor, verilog_from_integer(0, divisor.type())});
+        is_known_true(not_exprt{valid}) ? false_exprt{}
+                                        : static_cast<exprt>(valid));
     }
     if(expr.id() == ID_verilog_bit_select)
     {
@@ -3182,14 +3264,29 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
         array ? array->offset() : to_verilog_vector_type(type).offset();
       const auto size = array ? array->size_int() : verilog_bits(type);
       if(auto valid = index_in_range(select.index(), low, low + size - 1))
+      {
+        // Keep a repeated lookup, e.g. of the next enum value, a constant.
+        if(is_known_true(*valid))
+        {
+          if(tree_size_exceeds(expr, auxiliary_wire_threshold))
+            return expr;
+          const auto value = simplify_expr(verilog_lowering(expr), ns);
+          return value.is_constant()
+                   ? typecast_exprt::conditional_cast(value, expr.type())
+                   : expr;
+        }
         return guarded(*valid);
+      }
     }
     else
     {
-      // The normal indexed slice zero-fills missing bits. Slice all ones
-      // with the same coordinates to identify just those missing bits.
       if(zero)
         return expr;
+      // The lowering of explicit x/z gives x for the missing bits.
+      if(has_unknown_literal(expr))
+        return expr;
+      // The normal indexed slice zero-fills missing bits. Slice all ones
+      // with the same coordinates to identify just those missing bits.
       auto mask = expr;
       auto &src = to_verilog_indexed_part_select_plus_or_minus_expr(mask).src();
       src = verilog_from_integer(-1, src.type());
@@ -4063,7 +4160,7 @@ void verilog_rtl_buildert::record_assignment(
 {
   const auto &identifier = symbol.identifier();
   if(!semantics.four_state && !has_four_state_bits(symbol.type()))
-    value = known_value(value, ns);
+    value = known_value(value, ns, bind_plane(identifier, true));
   value = bind_value(std::move(value), identifier);
   if(blocking)
   {
@@ -4466,7 +4563,8 @@ void verilog_rtl_buildert::build_branches(
   Else take_else)
 {
   const auto cond =
-    semantics.four_state ? condition : known_value(condition, ns);
+    semantics.four_state ? condition
+                         : known_value(condition, ns, bind_plane(module, true));
 
   // Constant conditions do not branch; the path condition
   // of break, continue and return statements in the branch
@@ -5091,45 +5189,6 @@ verilog_rtl_buildert::may_hold_unknown(unknown_sourcest from)
   }
   return result;
 }
-
-namespace
-{
-/// Replaces nodes top down, and visits each shared node once.
-class dag_rewritert
-{
-public:
-  explicit dag_rewritert(std::function<exprt(const exprt &)> _replace)
-    : replace(std::move(_replace))
-  {
-  }
-
-  exprt operator()(const exprt &expr)
-  {
-    if(!expr.has_operands())
-      return replace(expr);
-    const auto found = done.find(&expr.read());
-    if(found != done.end())
-      return found->second.second;
-    exprt result = replace(expr);
-    if(&result.read() != &expr.read())
-      result = (*this)(result);
-    else
-      for(std::size_t i = 0; i < expr.operands().size(); ++i)
-      {
-        auto op = (*this)(expr.operands()[i]);
-        if(&op.read() != &expr.operands()[i].read())
-          result.operands()[i] = std::move(op);
-      }
-    done.emplace(&expr.read(), std::make_pair(expr, result));
-    return result;
-  }
-
-protected:
-  std::function<exprt(const exprt &)> replace;
-  // the original keeps the key of the node alive
-  std::unordered_map<const void *, std::pair<exprt, exprt>> done;
-};
-} // namespace
 
 /// The resolution of net drivers keeps the x/z of nets that are only driven
 /// by literals and by other such nets. A driver that tests them is exact.
@@ -7666,15 +7725,17 @@ exprt verilog_rtl_buildert::net_value(const exprt &target, exprt value)
       if(e.id() == ID_symbol)
         targets.insert(e.get(ID_identifier));
     });
-  bind_values =
-    semantics.four_state &&
-    !has_subexpr(
-      value,
-      [&](const exprt &e)
-      { return e.id() == ID_symbol && targets.count(e.get(ID_identifier)); });
+  const bool reads_target = has_subexpr(
+    value,
+    [&](const exprt &e)
+    { return e.id() == ID_symbol && targets.count(e.get(ID_identifier)); });
+  // The drivers are searched for x/z, which a wire would hide. The operands
+  // of a value that is known to have none can be bound.
+  bind_values = semantics.four_state && !reads_target;
+  bind_known_values = !reads_target;
   statet state;
   auto result = substitute(std::move(value), state);
-  bind_values = false;
+  bind_values = bind_known_values = false;
   return result;
 }
 

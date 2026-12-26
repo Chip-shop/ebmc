@@ -2,12 +2,12 @@ CORE
 array_read_x_index_uniform1.sv
 --ic3
 ^\[main\.p3_last\] .*: PROVED$
-^\[main\.p3_oob\] .*: PROVED$
+^\[main\.p3_oob\] .*: REFUTED$
 ^\[main\.p4_zero\] .*: PROVED$
 ^\[main\.p4_top\] .*: PROVED$
 ^\[main\.ps_top\] .*: PROVED$
-^\[main\.ps_neg1\] .*: PROVED$
-^\[main\.ps_neg2\] .*: PROVED$
+^\[main\.ps_neg1\] .*: REFUTED$
+^\[main\.ps_neg2\] .*: REFUTED$
 ^\[main\.x_any\] .*: REFUTED$
 ^\[main\.bad4_top\] .*: REFUTED$
 ^\[main\.bad3_oob\] .*: REFUTED$

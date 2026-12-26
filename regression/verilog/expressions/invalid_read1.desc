@@ -1,0 +1,24 @@
+CORE
+invalid_read1.sv
+--bound 2
+^\[main\.r_div\] .*: REFUTED$
+^\[main\.r_mod\] .*: REFUTED$
+^\[main\.r_bit\] .*: REFUTED$
+^\[main\.r_direct\] .*: REFUTED$
+^\[main\.r_part\] .*: REFUTED$
+^\[main\.r_pattern\] .*: REFUTED$
+^\[main\.r_merged\] .*: REFUTED$
+^\[main\.r_cancelled\] .*: REFUTED$
+^\[main\.r_driven\] .*: REFUTED$
+^\[main\.r_memory\] .*: REFUTED$
+^\[main\.p_div\] .*: PROVED up to bound 2$
+^\[main\.p_bit\] .*: PROVED up to bound 2$
+^\[main\.p_part\] .*: PROVED up to bound 2$
+^\[main\.p_pattern\] .*: PROVED up to bound 2$
+^\[main\.p_two_state\] .*: PROVED up to bound 2$
+^\[main\.p_memory\] .*: PROVED up to bound 2$
+^\[main\.p_z\] .*: PROVED up to bound 2$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
