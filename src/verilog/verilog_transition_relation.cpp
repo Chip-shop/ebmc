@@ -611,13 +611,6 @@ exprt verilog_transition_relationt::lower_system_functions(
         call.arguments().begin() + 1, call.arguments().end()};
       return aval_bval_countbits(value, controls, result_type);
     }
-    else if(base_name == "$value$plusargs" || base_name == "$test$plusargs")
-    {
-      // IEEE 1800-2017 section 21.6
-      // Return 0, indicating plusarg not found.
-      auto result_type = verilog_lowering(call.type());
-      return from_integer(0, result_type).with_source_location(call);
-    }
     else if(
       base_name == "$time" || base_name == "$stime" || base_name == "$realtime")
     {

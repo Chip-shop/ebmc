@@ -710,7 +710,7 @@ protected:
   std::unordered_map<exprt, exprt, irep_hash> restored_unknowns;
   /// the free choices of restore_unknowns, and the value each is for
   std::map<irep_idt, exprt> unknown_choices;
-  /// the variables that are assigned z
+  /// the variables that are assigned z, or a value that may have one
   std::set<irep_idt> released_variables;
 
   /// \p match, or a match once the stored wildcards are ignored
@@ -727,6 +727,14 @@ protected:
   };
   std::set<irep_idt> may_hold_unknown(unknown_sourcest);
   void drop_unneeded_choices();
+
+  /// $test$plusargs and $value$plusargs
+  exprt plusargs(const function_call_exprt &, statet &);
+
+  /// A free value that a query of the command line gives in every cycle
+  /// (1800-2017 21.6). The same query always has the same value.
+  exprt plusarg_choice(const exprt &query, const typet &);
+  std::map<std::pair<exprt, typet>, symbol_exprt> plusarg_choices;
 
   /// inline a function call in an rvalue
   exprt expand_function_call(const function_call_exprt &, statet &);
@@ -2997,6 +3005,9 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
     // may be folded here.
     auto base_name = to_verilog_identifier_expr(call.function()).base_name();
 
+    if(base_name == "$test$plusargs" || base_name == "$value$plusargs")
+      return plusargs(call, state);
+
     if(
       base_name == "$bits" || base_name == "$left" || base_name == "$right" ||
       base_name == "$low" || base_name == "$high" || base_name == "$size" ||
@@ -3302,6 +3313,77 @@ void verilog_rtl_buildert::restore_bindings(
   restore(state.blocking_values, saved.blocking_values);
 }
 
+exprt verilog_rtl_buildert::plusarg_choice(
+  const exprt &query,
+  const typet &type)
+{
+  if(has_subexpr(
+       query,
+       [](const exprt &e)
+       { return e.id() == ID_symbol || e.id() == ID_nondet_symbol; }))
+    return unknown_value(type);
+
+  const auto found = plusarg_choices.find({query, type});
+  if(found != plusarg_choices.end())
+    return found->second;
+
+  // An unassigned variable, which holds its value. Initial values that read
+  // it use the value that it starts with.
+  const auto name = "$plusarg" + std::to_string(plusarg_choices.size());
+  symbolt symbol{id2string(module) + "::" + name, type, ID_Verilog};
+  symbol.base_name = symbol.pretty_name = name;
+  symbol.module = module;
+  symbol.is_auxiliary = symbol.is_lvalue = symbol.is_state_var = true;
+  auxiliary_symbol_table.add(symbol);
+  rtl.auxiliary_symbols.push_back(symbol);
+  rtl.variables.insert(symbol.name);
+  rtl.initial_values[symbol.name].emplace(
+    whole_slice(symbol.symbol_expr()), symbol.symbol_expr());
+  if(has_four_state_bits(type))
+    released_variables.insert(symbol.name); // e.g., +V=z
+  return plusarg_choices
+    .emplace(std::make_pair(query, type), symbol.symbol_expr())
+    .first->second;
+}
+
+exprt verilog_rtl_buildert::plusargs(
+  const function_call_exprt &call,
+  statet &state)
+{
+  // The simulator may be given any plusargs (1800-2017 21.6).
+  const auto &name = to_verilog_identifier_expr(call.function()).base_name();
+  exprt query{name};
+  query.add_to_operands(substitute(call.arguments()[0], state));
+  const auto found = plusarg_choice(query, bool_typet{});
+  if(name == "$value$plusargs")
+  {
+    if(!state.scheduled)
+      throw errort().with_location(call.source_location())
+        << "$value$plusargs requires a procedural statement";
+    // The variable keeps its value if there is no match. The value depends on
+    // the format and the width, and may have x/z bits.
+    const auto &lhs = call.arguments()[1];
+    const auto width = verilog_bits_opt(lhs.type());
+    exprt value;
+    if(
+      !width.has_value() ||
+      (semantics.four_state && is_four_valued(lhs.type())))
+      value = unknown_value(lhs.type());
+    else
+    {
+      typet type = unsignedbv_typet{numeric_cast_v<std::size_t>(*width)};
+      type.set(ID_C_verilog_vector_type, ID_verilog_logic);
+      value = typecast_exprt{plusarg_choice(query, type), lhs.type()};
+    }
+    assign_to(
+      lhs,
+      if_exprt{found, std::move(value), substitute(lhs, state), lhs.type()},
+      state,
+      true);
+  }
+  return typecast_exprt{found, call.type()};
+}
+
 /*******************************************************************\
 
 Function: verilog_rtl_buildert::expand_function_call
@@ -3346,6 +3428,18 @@ exprt verilog_rtl_buildert::expand_function_call(
   {
     throw errort().with_location(call.source_location())
       << "wrong number of arguments";
+  }
+
+  // The writes would be lost elsewhere (1800-2017 13.4.3).
+  if(
+    !state.scheduled && std::any_of(
+                          parameters.begin(),
+                          parameters.end(),
+                          [](const code_typet::parametert &parameter)
+                          { return parameter.get_bool(ID_output); }))
+  {
+    throw errort().with_location(call.source_location())
+      << "call with output arguments requires a procedural statement";
   }
 
   // The return value is assigned to the symbol
@@ -5480,8 +5574,25 @@ void verilog_rtl_buildert::build_function_call(
 {
   if(call.is_system_function_call())
   {
-    // system tasks such as $display do not contribute
-    // to the RTL representation
+    // System tasks such as $display do not contribute to the RTL
+    // representation, but evaluating their arguments may. Others write a
+    // value that is not known.
+    if(
+      to_verilog_identifier_expr(call.function()).base_name() ==
+      "$value$plusargs")
+    {
+      plusargs(to_function_call_expr(static_cast<const exprt &>(call)), state);
+      return;
+    }
+    for(const auto &argument : call.arguments())
+      if(is_evaluated_argument(argument))
+        substitute(argument, state);
+    const auto [first, last] = call.written_arguments();
+    for(auto i = first; i < last; i++)
+    {
+      const auto &lhs = call.arguments()[i];
+      assign_to(lhs, unknown_value(lhs.type()), state, true);
+    }
     return;
   }
 

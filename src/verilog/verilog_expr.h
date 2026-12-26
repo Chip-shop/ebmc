@@ -1852,6 +1852,9 @@ public:
 
   bool is_system_function_call() const;
 
+  /// The range of the arguments that a system task writes.
+  std::pair<std::size_t, std::size_t> written_arguments() const;
+
   exprt::operandst &arguments()
   {
     return op1().operands();
@@ -1862,6 +1865,9 @@ public:
     return op1().operands();
   }
 };
+
+/// Can evaluating the expression, before type checking, write to a variable?
+bool may_have_side_effect(const exprt &);
 
 inline const verilog_function_callt &to_verilog_function_call(const exprt &expr)
 {

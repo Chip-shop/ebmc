@@ -1,9 +1,9 @@
 // $test$plusargs and $value$plusargs in conditions
-// (sv-tests 21.6--test, 21.6--value). EBMC assumes that no plusargs
-// are given.
+// (sv-tests 21.6--test, 21.6--value). Any plusargs may be given, and
+// the same query always has the same result.
 module main(input clk);
   bit a, b, c = 0;
-  int v, n, m, k;
+  int v, n, m;
 
   initial begin
     if($test$plusargs("TEST")) a = 1; else a = 0;
@@ -17,10 +17,6 @@ module main(input clk);
       if($test$plusargs("X")) break;
       n++;
     end
-
-    // in a loop guard
-    k = 0;
-    for(int i = 0; i < 4 && !$test$plusargs("SKIP"); i++) k++;
   end
 
   always @(posedge clk)
@@ -34,9 +30,15 @@ module main(input clk);
     end
   end
 
-  p0: assert property (@(posedge clk) a == 0 && b == 0);
-  p1: assert property (@(posedge clk) v == 7);
-  p2: assert property (@(posedge clk) c == 0);
-  p3: assert property (@(posedge clk) n == 4 && k == 4);
-  p4: assert property (@(posedge clk) ##1 m == 4);
+  p0: assert property (@(posedge clk) a == b);
+  p1: assert property (@(posedge clk) v == 7 || v == 1);
+  p2: assert property (@(posedge clk) c == 0 || a);
+  p3: assert property (@(posedge clk) n == 4 || n == 0);
+  p4: assert property (@(posedge clk) ##1 m == n);
+
+  r0: assert property (@(posedge clk) a == 0);
+  r1: assert property (@(posedge clk) v == 7);
+  r2: assert property (@(posedge clk) c == 0);
+  r3: assert property (@(posedge clk) n == 4);
+  r4: assert property (@(posedge clk) ##1 m == 4);
 endmodule

@@ -1,0 +1,14 @@
+CORE
+plusargs_repeated1.sv
+--bound 2
+^\[main\.p_test\] .*: PROVED up to bound 2$
+^\[main\.p_now\] .*: PROVED up to bound 2$
+^\[main\.p_value\] .*: PROVED up to bound 2$
+^\[main\.p_found\] .*: PROVED up to bound 2$
+^\[main\.r_test\] .*: REFUTED$
+^\[main\.r_value\] .*: REFUTED$
+^\[main\.i_unknown\] .*: INCONCLUSIVE$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring

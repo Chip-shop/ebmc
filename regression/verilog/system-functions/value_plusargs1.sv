@@ -4,7 +4,7 @@ module main;
 
   initial val = 100;
 
-  // $value$plusargs returns 0 (not found) in synthesis
+  // $value$plusargs depends on the arguments of the simulator
   always assert ($value$plusargs("SEED=%d", val) == 0);
 
 endmodule

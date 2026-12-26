@@ -11,6 +11,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/arith_tools.h>
 #include <util/bitvector_expr.h>
 #include <util/bitvector_types.h>
+#include <util/expr_util.h>
 #include <util/expr_iterator.h>
 #include <util/mathematical_types.h>
 #include <util/prefix.h>
@@ -70,6 +71,54 @@ bool function_call_exprt::is_system_function_call() const
 bool verilog_function_callt::is_system_function_call() const
 {
   return is_system_function_identifier(function());
+}
+
+std::pair<std::size_t, std::size_t>
+verilog_function_callt::written_arguments() const
+{
+  PRECONDITION(is_system_function_call());
+  const auto size = arguments().size();
+  const auto name =
+    id2string(to_verilog_identifier_expr(function()).base_name());
+  // 1800-2017 21.3.4.3
+  if(name == "$sscanf" || name == "$fscanf")
+    return {std::min<std::size_t>(2, size), size};
+  // 1800-2017 21.3.7, 21.4, 21.6
+  if(
+    size >= 2 && (name == "$value$plusargs" || name == "$readmemb" ||
+                  name == "$readmemh" || name == "$ferror"))
+    return {1, 2};
+  // 1800-2017 6.24.2, 20.15, 21.3.3, 21.3.4
+  if(
+    size >= 1 &&
+    (name == "$cast" || name == "$random" || has_prefix(name, "$dist_") ||
+     has_prefix(name, "$swrite") || name == "$sformat" || name == "$fgets" ||
+     name == "$fread" || name == "$sreadmemb" || name == "$sreadmemh" ||
+     name == "$deposit"))
+    return {0, 1};
+  return {0, 0};
+}
+
+bool may_have_side_effect(const exprt &expr)
+{
+  return has_subexpr(
+    expr,
+    [](const exprt &e)
+    {
+      const auto &id = e.id();
+      if(id == ID_function_call)
+      {
+        verilog_function_callt call;
+        call.operands() = e.operands();
+        if(!call.is_system_function_call())
+          return true;
+        const auto [first, last] = call.written_arguments();
+        return first != last;
+      }
+      return id == ID_preincrement || id == ID_predecrement ||
+             id == ID_postincrement || id == ID_postdecrement ||
+             id.starts_with("verilog_blocking_assign");
+    });
 }
 
 void verilog_module_sourcet::show(std::ostream &out) const

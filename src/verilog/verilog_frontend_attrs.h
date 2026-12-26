@@ -146,6 +146,18 @@ inline bool is_undecided_unknowns(const exprt &expr)
   return expr.get_bool("#undecided_unknowns");
 }
 
+// An argument of an otherwise ignored system task that has side effects
+
+inline void set_evaluated_argument(exprt &expr)
+{
+  expr.set("#evaluated_argument", true);
+}
+
+inline bool is_evaluated_argument(const exprt &expr)
+{
+  return expr.get_bool("#evaluated_argument");
+}
+
 // The conversion of an operand to the type of its context. If that context
 // turns out to be an operand of a larger one, the operand itself is
 // converted again (1800-2017 11.8.2).
