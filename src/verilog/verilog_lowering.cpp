@@ -788,14 +788,6 @@ exprt verilog_lowering_system_function(const function_call_exprt &call)
         arguments[0], two_valued_vector_type(call.type())});
     }
   }
-  else if(base_name == "$value$plusargs" || base_name == "$test$plusargs")
-  {
-    // IEEE 1800-2017 21.6. EBMC has no command-line plusargs; the
-    // functions hence return 0, indicating that the plusarg is not found,
-    // and $value$plusargs leaves its variable unchanged.
-    return from_integer(0, verilog_lowering(call.type()))
-      .with_source_location(call);
-  }
   else if(base_name == "$rtoi")
   {
     DATA_INVARIANT(
@@ -1963,6 +1955,11 @@ static exprt lower_node_rec(const exprt &verilog_expr, exprt expr, bool four_sta
     auto lowered_type = lower_type(node.type());
     if(&lowered_type.read() != &node.type().read())
       expr.type() = std::move(lowered_type);
+    return expr;
+  }
+  else if(expr.id() == ID_nondet_symbol && is_verilog_real(node.type()))
+  {
+    expr.type() = verilog_lowering(node.type());
     return expr;
   }
   else if(

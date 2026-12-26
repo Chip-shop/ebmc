@@ -1,0 +1,11 @@
+CORE
+system_task_outputs1.sv
+--bound 2
+^\[main\.r_sscanf\] .*: REFUTED$
+^\[main\.r_plusargs\] .*: REFUTED$
+^\[main\.r_readmem\] .*: REFUTED$
+^\[main\.p_untouched\] .*: PROVED up to bound 2$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring

@@ -1911,7 +1911,8 @@ bool verilog_typecheck_exprt::may_be_unknown(const exprt &expr)
     const auto name = to_verilog_identifier_expr(call.function()).base_name();
     if(
       name == "$countones" || name == "$countbits" || name == "$onehot" ||
-      name == "$onehot0" || name == "$isunknown" || name == "$bits")
+      name == "$onehot0" || name == "$isunknown" || name == "$bits" ||
+      name == "$test$plusargs" || name == "$value$plusargs")
       return false;
     return std::any_of(
       call.arguments().begin(),
@@ -2634,7 +2635,7 @@ exprt verilog_typecheck_exprt::convert_system_function(function_call_exprt expr)
     }
 
     // Returns integer: 1 if plusarg found, 0 otherwise.
-    expr.type() = verilog_integer_typet{};
+    expr.type() = verilog_lowering(verilog_integer_typet{});
 
     return std::move(expr);
   }
@@ -2648,7 +2649,7 @@ exprt verilog_typecheck_exprt::convert_system_function(function_call_exprt expr)
     }
 
     // Returns integer: 1 if plusarg found, 0 otherwise.
-    expr.type() = verilog_integer_typet{};
+    expr.type() = verilog_lowering(verilog_integer_typet{});
 
     return std::move(expr);
   }

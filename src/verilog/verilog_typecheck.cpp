@@ -24,6 +24,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "verilog_bind.h"
 #include "verilog_bits.h"
 #include "verilog_expr.h"
+#include "verilog_frontend_attrs.h"
 #include "verilog_tristate.h"
 #include "verilog_types.h"
 #include "vtype.h"
@@ -1184,7 +1185,26 @@ void verilog_typecheckt::convert_function_call_or_task_enable(
 {
   if(statement.is_system_function_call())
   {
-    // we ignore all of these
+    // We ignore all of these, but for the variables that they write and the
+    // side effects of evaluating their arguments.
+    const auto [first, last] = statement.written_arguments();
+    if(
+      to_verilog_identifier_expr(statement.function()).base_name() ==
+      "$value$plusargs")
+      convert_expr(statement.arguments().front());
+    for(std::size_t i = 0; i < statement.arguments().size(); i++)
+    {
+      auto &argument = statement.arguments()[i];
+      const bool written = first <= i && i < last;
+      if(!written && !may_have_side_effect(argument))
+        continue;
+      if(!written && !has_subexpr(argument, ID_function_call))
+        throw errort().with_location(argument.source_location())
+          << "unsupported assignment in an argument of a system task";
+      convert_expr(argument, written);
+      if(!written)
+        set_evaluated_argument(argument);
+    }
   }
   else
   {
