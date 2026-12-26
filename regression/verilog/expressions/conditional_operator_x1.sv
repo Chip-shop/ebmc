@@ -1,6 +1,7 @@
 // 1800-2017 11.4.11: if the condition is x or z, the branches are combined
 // bit by bit. Bits that are the same in both are retained, others are x.
-module main(input clk, input p, q, input [1:0] a, input signed [1:0] s);
+module main(input clk, input bit p, q, input bit [1:0] a,
+            input bit signed [1:0] s);
 
   typedef enum logic { OFF, ON } switcht;
   switcht x;

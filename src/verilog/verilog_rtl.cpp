@@ -18,6 +18,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/replace_expr.h>
 #include <util/simplify_expr.h>
 #include <util/std_expr.h>
+#include <util/string2int.h>
 #include <util/symbol_table.h>
 #include <util/symbol_table_base.h>
 #include <util/union_find.h>
@@ -42,6 +43,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "verilog_types.h"
 
 #include <algorithm>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <ostream>
@@ -493,7 +495,8 @@ protected:
   exprt case_comparison(
     const irep_idt &case_type,
     const exprt &case_operand,
-    const exprt &pattern);
+    const exprt &pattern,
+    bool lost_unknowns);
 
   /// the condition under which the case operand matches one of the
   /// patterns of a case item
@@ -678,6 +681,52 @@ protected:
   /// Gives the x/z bits of a value that a sampled value function or a bit
   /// select reads fresh unconstrained values, as if the value had been stored.
   exprt sample_read_unknowns(exprt);
+
+  /// a fresh unconstrained value
+  exprt unknown_value(const typet &type)
+  {
+    return nondet_symbol_exprt{
+      id2string(module) + "::read_x" + std::to_string(read_unknowns++), type};
+  }
+
+  /// The four-state value of an operand that is tested for x/z. Any bit that
+  /// comes from two-valued storage may have been x or z, by free choice.
+  exprt restore_unknowns(exprt);
+  bool reads_lost_unknown(const exprt &) const;
+  void keep_exact_nets();
+
+  /// Substitute an operator that tests its operands for x/z.
+  exprt substitute_unknown_test(exprt, statet &);
+
+  /// The comparisons of casez and casex, and the values compared. A stored
+  /// x/z in either is a wildcard, but storage has lost it.
+  struct stored_wildcardt
+  {
+    irep_idt case_type;
+    exprt operand, pattern;
+  };
+  std::vector<stored_wildcardt> stored_wildcards;
+  std::unordered_map<exprt, exprt, irep_hash> wildcard_choices;
+  std::unordered_map<exprt, exprt, irep_hash> restored_unknowns;
+  /// the free choices of restore_unknowns, and the value each is for
+  std::map<irep_idt, exprt> unknown_choices;
+  /// the variables that are assigned z
+  std::set<irep_idt> released_variables;
+
+  /// \p match, or a match once the stored wildcards are ignored
+  exprt match_stored_wildcards(
+    const irep_idt &case_type,
+    const exprt &case_operand,
+    const exprt &pattern,
+    exprt match);
+  enum class unknown_sourcest
+  {
+    RELEASED, // z only
+    INTERNAL, // x/z, with the primary inputs driven
+    ALL
+  };
+  std::set<irep_idt> may_hold_unknown(unknown_sourcest);
+  void drop_unneeded_choices();
 
   /// inline a function call in an rvalue
   exprt expand_function_call(const function_call_exprt &, statet &);
@@ -2627,6 +2676,158 @@ exprt verilog_rtl_buildert::sample_read_unknowns(exprt value)
            : verilog_sample_drive(value, fresh, ns);
 }
 
+static bool
+drive_sources(const exprt &, std::set<irep_idt> &, bool release_only = false);
+static std::vector<verilog_rtl_slicet>
+  merged_ranges(std::vector<verilog_rtl_slicet>);
+
+/// Does the value depend on a stored bit that may have been x/z? The x/z of
+/// literals and of blocking assignments is exact.
+bool verilog_rtl_buildert::reads_lost_unknown(const exprt &value) const
+{
+  return has_subexpr(
+    value,
+    [this](const exprt &e)
+    {
+      return e.id() == ID_nondet_symbol ||
+             (e.id() == ID_symbol &&
+              (has_four_state_bits(e.type()) ||
+               rtl.auxiliary_wires.count(e.get(ID_identifier)) != 0));
+    });
+}
+
+exprt verilog_rtl_buildert::restore_unknowns(exprt value)
+{
+  if(!reads_lost_unknown(value) || !verilog_bits_opt(value.type()).has_value())
+    return value;
+
+  // Restore the operands of an operator, unless that is too large.
+  const auto &id = value.id();
+  const bool is_select =
+    id == ID_member || id == ID_index || id == ID_extractbit ||
+    id == ID_extractbits || id == ID_verilog_bit_select ||
+    id == ID_verilog_non_indexed_part_select ||
+    id == ID_verilog_indexed_part_select_plus ||
+    id == ID_verilog_indexed_part_select_minus;
+  if(id == ID_typecast && is_aval_bval(to_typecast_expr(value).op()))
+    return value;
+  if(
+    (id == ID_typecast || id == ID_concatenation || id == ID_replication ||
+     id == ID_if || is_select ||
+     (is_verilog_drive_operator(id) && id != ID_div && id != ID_mod &&
+      id != ID_power)) &&
+    std::all_of(
+      value.operands().begin(),
+      value.operands().end(),
+      [](const exprt &op)
+      {
+        return op.is_constant() ||
+               verilog_bits_opt(op.type()).value_or(auxiliary_wire_threshold) <
+                 auxiliary_wire_threshold;
+      }) &&
+    !tree_size_exceeds(value, auxiliary_wire_threshold))
+  {
+    for(auto &op : value.operands())
+      op = restore_unknowns(std::move(op));
+    return value;
+  }
+
+  // The same value has the same x/z wherever it is read.
+  auto &restored = restored_unknowns[value];
+  if(!restored.id().empty())
+    return restored;
+  const auto raw = verilog_four_state_value(value, ns, {});
+  const bv_typet word{aval_bval_width(raw.type())};
+  auto choice = [&]
+  {
+    auto bits = unknown_value(unsignedbv_typet{word.get_width()});
+    set_undecided_unknowns(bits);
+    unknown_choices.emplace(bits.get(ID_identifier), value);
+    return typecast_exprt{std::move(bits), word};
+  };
+  const auto unknown = choice();
+  const auto known = bitand_exprt{aval(raw), bitnot_exprt{unknown}};
+  concatenation_exprt encoded{
+    {bitor_exprt{bval(raw), unknown},
+     bitor_exprt{known, bitand_exprt{choice(), unknown}}},
+    raw.type()};
+  encoded.set("#unknown_bits", true);
+  restored = typecast_exprt{std::move(encoded), value.type()};
+  return restored;
+}
+
+/// the operands of ===, ==?, inside and $countbits that are compared
+static std::vector<exprt *> tested_operands(exprt &expr)
+{
+  std::vector<exprt *> result;
+  const auto &id = expr.id();
+  if(id == ID_function_call)
+  {
+    auto &call = to_function_call_expr(expr);
+    if(
+      call.is_system_function_call() &&
+      to_verilog_identifier_expr(call.function()).base_name() == "$countbits")
+      for(auto &argument : call.arguments())
+        result.push_back(&argument);
+  }
+  else if(
+    id == ID_verilog_case_equality || id == ID_verilog_case_inequality ||
+    id == ID_verilog_wildcard_equality || id == ID_verilog_wildcard_inequality)
+    result = {&expr.operands()[0], &expr.operands()[1]};
+  else if(id == ID_verilog_inside)
+  {
+    result.push_back(&expr.operands()[0]);
+    for(auto &item : expr.operands()[1].operands())
+      if(item.id() == ID_verilog_value_range)
+        for(auto &bound : item.operands())
+          result.push_back(&bound);
+      else
+        result.push_back(&item);
+  }
+  return result;
+}
+
+exprt verilog_rtl_buildert::substitute_unknown_test(exprt expr, statet &state)
+{
+  const auto operands = tested_operands(expr);
+  std::vector<bool> lost;
+  for(const auto *op : operands)
+    lost.push_back(has_lost_unknowns(*op));
+  for(auto *op : operands)
+    *op = substitute(std::move(*op), state);
+
+  if(
+    (expr.id() == ID_verilog_case_equality ||
+     expr.id() == ID_verilog_case_inequality) &&
+    *operands[0] == *operands[1])
+    return make_boolean_expr(expr.id() == ID_verilog_case_equality);
+
+  // Compare the lost x/z as four-state vectors.
+  for(std::size_t i = 0; i < operands.size(); ++i)
+    lost[i] = lost[i] && reads_lost_unknown(*operands[i]);
+  if(std::find(lost.begin(), lost.end(), true) == lost.end())
+    return expr;
+  for(std::size_t i = 0; i < operands.size(); ++i)
+  {
+    auto &op = *operands[i];
+    if(lost[i])
+    {
+      exprt encoded = verilog_four_state_value(restore_unknowns(op), ns, {});
+      encoded.set("#unknown_bits", true);
+      encoded.add("#lost_value") = op;
+      const verilog_unsignedbv_typet type{aval_bval_width(encoded.type())};
+      op = typecast_exprt{std::move(encoded), type};
+    }
+    else if(const auto bits = verilog_bits_opt(op.type());
+            bits && !::is_four_valued(op))
+    {
+      const auto width = numeric_cast_v<std::size_t>(*bits);
+      op = typecast_exprt{std::move(op), verilog_unsignedbv_typet{width}};
+    }
+  }
+  return expr;
+}
+
 exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
 {
   if(expr.id() == ID_symbol)
@@ -2888,6 +3089,9 @@ exprt verilog_rtl_buildert::substitute(exprt expr, statet &state)
     return if_exprt{std::move(cond), std::move(yes), std::move(no), expr.type()}
       .with_source_location(expr);
   }
+
+  if(!semantics.four_state && !tested_operands(expr).empty())
+    return substitute_unknown_test(std::move(expr), state);
 
   for(auto &op : expr.operands())
     op = substitute(op, state);
@@ -4435,7 +4639,8 @@ Function: verilog_rtl_buildert::case_comparison
 exprt verilog_rtl_buildert::case_comparison(
   const irep_idt &case_type,
   const exprt &case_operand,
-  const exprt &pattern)
+  const exprt &pattern,
+  bool lost_unknowns)
 {
   PRECONDITION(
     case_type == ID_verilog_case || case_type == ID_verilog_casex ||
@@ -4449,32 +4654,42 @@ exprt verilog_rtl_buildert::case_comparison(
   // depend on the kind of the case statement.
   auto bits_opt = pattern_bits(pattern);
 
-  if(!semantics.four_state && has_unknown_literal(case_operand))
+  const auto is_unknown = [&](char bit)
+  { return bit != '0' && bit != '1' && !is_wildcard_bit(case_type, bit); };
+  if(
+    !semantics.four_state && lost_unknowns && bits_opt.has_value() &&
+    std::any_of(bits_opt->begin(), bits_opt->end(), is_unknown))
+    return case_comparison(
+      case_type, restore_unknowns(case_operand), pattern, false);
+
+  if(
+    !semantics.four_state &&
+    (has_unknown_literal(case_operand) || has_unknown_literal(pattern)) &&
+    (has_unknown_literal(case_operand) || !bits_opt.has_value()))
   {
-    // The operand holds an explicit x or z, which matches as is.
+    // The operand or the item holds an explicit x or z, which matches as is,
+    // or is a wildcard on either side (1800-2017 12.5.1).
     const auto type = make_four_valued(pattern_type);
     const auto lhs = typecast_exprt::conditional_cast(case_operand, type);
     const auto rhs = typecast_exprt::conditional_cast(pattern, type);
 
-    if(case_type == ID_verilog_casex)
-    {
-      // no known bit differs
-      const verilog_unsignedbv_typet bit{1};
-      return verilog_case_inequality_exprt{
-        unary_exprt{ID_reduction_or, bitxor_exprt{lhs, rhs}, bit},
-        verilog_from_integer(1, bit)};
-    }
-    else if(case_type == ID_verilog_casez && bits_opt.has_value())
-    {
-      std::string mask;
-      for(const char bit : *bits_opt)
-        mask += is_wildcard_bit(case_type, bit) ? '0' : '1';
-      const constant_exprt compared{mask, type};
-      return verilog_case_equality_exprt{
-        bitand_exprt{lhs, compared}, bitand_exprt{rhs, compared}};
-    }
+    if(case_type == ID_verilog_case)
+      return verilog_case_equality_exprt{lhs, rhs};
 
-    return verilog_case_equality_exprt{lhs, rhs};
+    const auto l = verilog_four_state_value(lhs, ns, {});
+    const auto r = verilog_four_state_value(rhs, ns, {});
+    const auto wildcards = [&](const exprt &e) -> exprt
+    {
+      if(case_type == ID_verilog_casex)
+        return bval(e);
+      return bitand_exprt{aval(e), bval(e)};
+    };
+    const auto differ = bitor_exprt{
+      bitxor_exprt{aval(l), aval(r)}, bitxor_exprt{bval(l), bval(r)}};
+    return equal_exprt{
+      bitand_exprt{
+        differ, bitnot_exprt{bitor_exprt{wildcards(l), wildcards(r)}}},
+      from_integer(0, differ.type())};
   }
 
   if(bits_opt.has_value())
@@ -4614,10 +4829,329 @@ exprt verilog_rtl_buildert::case_values(
   // parameters, which are substituted so that the wildcard bits
   // of the pattern are known.
   for(auto &pattern : values.operands())
-    disjuncts.push_back(
-      case_comparison(case_type, case_operand, substitute(pattern, state)));
+  {
+    const auto item = substitute(pattern, state);
+    disjuncts.push_back(match_stored_wildcards(
+      case_type,
+      case_operand,
+      item,
+      case_comparison(
+        case_type, case_operand, item, has_lost_unknowns(case_operand))));
+  }
 
   return disjunction(disjuncts);
+}
+
+exprt verilog_rtl_buildert::match_stored_wildcards(
+  const irep_idt &case_type,
+  const exprt &case_operand,
+  const exprt &pattern,
+  exprt match)
+{
+  if(
+    case_type == ID_verilog_case || semantics.four_state ||
+    (!reads_lost_unknown(case_operand) && !reads_lost_unknown(pattern)))
+    return match;
+
+  const unsignedbv_typet word{
+    numeric_cast_v<std::size_t>(verilog_bits(pattern.type()))};
+  // The same value has the same wildcards in each comparison.
+  const auto stored = [&](const exprt &value) -> exprt
+  {
+    if(!reads_lost_unknown(value))
+      return from_integer(0, word);
+    auto &choice = wildcard_choices[typecast_exprt{value, word}];
+    if(choice.id().empty())
+    {
+      choice = unknown_value(word);
+      set_undecided_unknowns(choice);
+    }
+    return choice;
+  };
+
+  exprt ignore = bitor_exprt{stored(case_operand), stored(pattern)};
+  const auto known = [&](const exprt &value)
+  { return typecast_exprt::conditional_cast(known_value(value, ns), word); };
+  exprt differ = bitxor_exprt{known(case_operand), known(pattern)};
+  if(auto bits = pattern_bits(pattern))
+  {
+    // An x/z of the item that is not a wildcard only matches a wildcard.
+    mp_integer wildcards = 0, value = 0, unknown = 0;
+    for(const char bit : *bits)
+    {
+      wildcards = wildcards * 2 + (is_wildcard_bit(case_type, bit) ? 1 : 0);
+      value = value * 2 + (bit == '1' ? 1 : 0);
+      unknown =
+        unknown * 2 +
+        (bit != '0' && bit != '1' && !is_wildcard_bit(case_type, bit) ? 1 : 0);
+    }
+    differ = bitor_exprt{
+      bitxor_exprt{known(case_operand), from_integer(value, word)},
+      from_integer(unknown, word)};
+    ignore = bitor_exprt{ignore, from_integer(wildcards, word)};
+  }
+  or_exprt result{
+    std::move(match),
+    equal_exprt{
+      bitand_exprt{differ, bitnot_exprt{ignore}}, from_integer(0, word)}};
+  result.set("#stored_wildcard", stored_wildcards.size());
+  stored_wildcards.push_back({case_type, case_operand, pattern});
+  return std::move(result);
+}
+
+/// The identifiers that may hold x/z, although two-valued storage has lost it
+std::set<irep_idt>
+verilog_rtl_buildert::may_hold_unknown(unknown_sourcest from)
+{
+  const bool release_only = from == unknown_sourcest::RELEASED;
+  auto result = released_variables;
+  result.insert(rtl.may_release.begin(), rtl.may_release.end());
+  if(from == unknown_sourcest::ALL)
+    for(const auto &port : to_module_type(ns.lookup(module).type).ports())
+      if(port.input() && has_four_state_bits(port.type()))
+        result.insert(port.identifier());
+  if(!release_only)
+  {
+    for(const auto *nets :
+        {&rtl.literal_nets,
+         &rtl.merging_nets,
+         &rtl.binary_conflicts,
+         &rtl.ambiguous_drives})
+      result.insert(nets->begin(), nets->end());
+    for(const auto &id : rtl.variables)
+    {
+      const auto &symbol = ns.lookup(id);
+      if(!has_four_state_bits(symbol.type) || rtl.forced.count(id))
+        continue;
+      const auto definitions = rtl.identifier_map.find(id);
+      if(
+        definitions != rtl.identifier_map.end() &&
+        std::all_of(
+          definitions->second.begin(),
+          definitions->second.end(),
+          [](const auto &d) { return d.second.is_wire(); }))
+        continue;
+      std::vector<verilog_rtl_slicet> initialized;
+      const auto values = rtl.initial_values.find(id);
+      if(values != rtl.initial_values.end())
+        for(const auto &entry : values->second)
+          initialized.push_back(entry.first);
+      initialized = merged_ranges(std::move(initialized));
+      if(
+        initialized.size() != 1 ||
+        !(initialized.front() == whole_slice(symbol.symbol_expr())))
+        result.insert(id);
+    }
+  }
+
+  std::map<irep_idt, std::set<irep_idt>> readers;
+  const auto assign = [&](const irep_idt &id, const exprt &value)
+  {
+    if(
+      !rtl.auxiliary_wires.count(id) &&
+      !has_four_state_bits(ns.lookup(id).type))
+      return;
+    std::set<irep_idt> sources;
+    if(release_only)
+      drive_sources(value, sources, true);
+    else
+      value.visit_pre(
+        [&](const exprt &e)
+        {
+          if(e.id() == ID_symbol)
+            sources.insert(e.get(ID_identifier));
+          else if(e.id() == ID_nondet_symbol)
+            result.insert(id);
+        });
+    for(const auto &source : sources)
+      readers[source].insert(id);
+  };
+  for(const auto &[id, slices] : rtl.identifier_map)
+    for(const auto &entry : slices)
+      assign(id, entry.second.value);
+  for(const auto &[id, slices] : rtl.initial_values)
+    for(const auto &entry : slices)
+      assign(id, entry.second);
+  for(const auto &[id, drivers] : rtl.resolved_nets)
+    for(const auto &driver : drivers)
+      assign(id, driver.value);
+  // A connection can drive either side.
+  for(const auto &constraint : rtl.constraints)
+    for(const auto &side : constraint.operands())
+      side.visit_pre(
+        [&](const exprt &e)
+        {
+          if(e.id() == ID_symbol)
+            for(const auto &other : constraint.operands())
+              assign(e.get(ID_identifier), other);
+        });
+
+  std::vector<irep_idt> work(result.begin(), result.end());
+  while(!work.empty())
+  {
+    const auto source = work.back();
+    work.pop_back();
+    for(const auto &id : readers[source])
+      if(result.insert(id).second)
+        work.push_back(id);
+  }
+  return result;
+}
+
+namespace
+{
+/// Replaces nodes top down, and visits each shared node once.
+class dag_rewritert
+{
+public:
+  explicit dag_rewritert(std::function<exprt(const exprt &)> _replace)
+    : replace(std::move(_replace))
+  {
+  }
+
+  exprt operator()(const exprt &expr)
+  {
+    if(!expr.has_operands())
+      return replace(expr);
+    const auto found = done.find(&expr.read());
+    if(found != done.end())
+      return found->second.second;
+    exprt result = replace(expr);
+    if(&result.read() != &expr.read())
+      result = (*this)(result);
+    else
+      for(std::size_t i = 0; i < expr.operands().size(); ++i)
+      {
+        auto op = (*this)(expr.operands()[i]);
+        if(&op.read() != &expr.operands()[i].read())
+          result.operands()[i] = std::move(op);
+      }
+    done.emplace(&expr.read(), std::make_pair(expr, result));
+    return result;
+  }
+
+protected:
+  std::function<exprt(const exprt &)> replace;
+  // the original keeps the key of the node alive
+  std::unordered_map<const void *, std::pair<exprt, exprt>> done;
+};
+} // namespace
+
+/// The resolution of net drivers keeps the x/z of nets that are only driven
+/// by literals and by other such nets. A driver that tests them is exact.
+void verilog_rtl_buildert::keep_exact_nets()
+{
+  if(restored_unknowns.empty())
+    return;
+  std::map<irep_idt, bool> exact;
+  std::function<bool(const exprt &)> is_exact = [&](const exprt &value)
+  {
+    return !has_subexpr(
+      value,
+      [&](const exprt &e)
+      {
+        if(e.id() != ID_symbol)
+          return e.id() == ID_nondet_symbol;
+        const auto &id = e.get(ID_identifier);
+        const auto entry = exact.emplace(id, false);
+        const auto drivers = net_drivers.find(id);
+        if(
+          entry.second && drivers != net_drivers.end() &&
+          declared_nets.count(id) != 0 && !rtl.identifier_map.count(id))
+        {
+          std::vector<verilog_rtl_slicet> slices;
+          bool all = true;
+          for(const auto &d : drivers->second)
+          {
+            slices.push_back(d.drive.slice);
+            all = all && is_exact(d.drive.value);
+          }
+          slices = merged_ranges(std::move(slices));
+          exact[id] =
+            all && slices.size() == 1 && slices.front() == whole_slice(e);
+        }
+        return !exact[id];
+      });
+  };
+  dag_rewritert rewrite{
+    [&](const exprt &expr) -> exprt
+    {
+      if(expr.id() != ID_typecast)
+        return expr;
+      const auto &lost = to_typecast_expr(expr).op().find("#lost_value");
+      if(lost.is_nil())
+        return expr;
+      const auto &value = static_cast<const exprt &>(lost);
+      return is_exact(value) ? value : expr;
+    }};
+  for(auto &entry : net_drivers)
+    for(auto &d : entry.second)
+      d.drive.value = rewrite(d.drive.value);
+}
+
+/// Without a source of x/z, a value has none, and a casez or casex compares
+/// as usual. The environment is assumed to drive the inputs of a casez or
+/// casex; otherwise, any decoder would have a stored wildcard.
+void verilog_rtl_buildert::drop_unneeded_choices()
+{
+  if(stored_wildcards.empty() && unknown_choices.empty())
+    return;
+
+  using sourcest = unknown_sourcest;
+  std::map<sourcest, std::set<irep_idt>> unknown;
+  const auto may_be_unknown = [&](const exprt &value, sourcest from)
+  {
+    auto ids = unknown.find(from);
+    if(ids == unknown.end())
+      ids = unknown.emplace(from, may_hold_unknown(from)).first;
+    return has_subexpr(
+      value,
+      [&](const exprt &e)
+      {
+        return e.id() == ID_nondet_symbol || e.id() == ID_function_call ||
+               (e.id() == ID_symbol && reads_lost_unknown(e) &&
+                ids->second.count(e.get(ID_identifier)) != 0);
+      });
+  };
+  std::vector<bool> keep;
+  for(const auto &wildcard : stored_wildcards)
+  {
+    const auto from = wildcard.case_type == ID_verilog_casez
+                        ? sourcest::RELEASED
+                        : sourcest::INTERNAL;
+    keep.push_back(
+      may_be_unknown(wildcard.operand, from) ||
+      may_be_unknown(wildcard.pattern, from));
+  }
+  std::set<irep_idt> known;
+  for(const auto &[choice, value] : unknown_choices)
+    if(!may_be_unknown(value, sourcest::ALL))
+      known.insert(choice);
+
+  dag_rewritert rewrite{
+    [&](const exprt &expr) -> exprt
+    {
+      if(expr.id() == ID_nondet_symbol && known.count(expr.get(ID_identifier)))
+        return from_integer(0, expr.type());
+      const auto &index = expr.get("#stored_wildcard");
+      return expr.id() == ID_or && !index.empty() &&
+                 !keep[safe_string2size_t(id2string(index))]
+               ? expr.operands()[0]
+               : expr;
+    }};
+  for(auto &entry : rtl.identifier_map)
+    for(auto &definition : entry.second)
+      definition.second.value = rewrite(definition.second.value);
+  for(auto &entry : rtl.initial_values)
+    for(auto &value : entry.second)
+      value.second = rewrite(value.second);
+  for(auto &entry : rtl.resolved_nets)
+    for(auto &driver : entry.second)
+      driver.value = rewrite(driver.value);
+  for(auto &constraint : rtl.constraints)
+    constraint = rewrite(constraint);
+  for(auto &property : rtl.properties)
+    property.condition = rewrite(property.condition);
 }
 
 /*******************************************************************\
@@ -4644,6 +5178,8 @@ void verilog_rtl_buildert::build_case(
   }
 
   auto case_operand = substitute(statement.case_operand(), state);
+  if(has_lost_unknowns(statement.case_operand()))
+    set_lost_unknowns(case_operand);
 
   // We convert the case statement into an if-then-else chain,
   // and any 'default' becomes the final 'else'.
@@ -5718,6 +6254,10 @@ exprt verilog_rtl_buildert::sample_committed_unknowns(
 {
   if(!has_unknown_literal(value))
     return value;
+
+  std::set<irep_idt> sources;
+  if(drive_sources(value, sources, true))
+    released_variables.insert(identifier);
 
   // The variable is stored with two-valued bits. An explicit x or z
   // committed to a four-state bit is modelled like an x/z net drive: it
@@ -7093,7 +7633,7 @@ void verilog_rtl_buildert::net_assignment(
 static bool drive_sources(
   const exprt &value,
   std::set<irep_idt> &sources,
-  bool release_only = false)
+  bool release_only)
 {
   if(is_tristate_switch(value.id()))
   {
@@ -9258,9 +9798,11 @@ verilog_rtlt verilog_rtl_buildert::build(
       rtl.undriven = std::move(ranges);
   }
 
+  keep_exact_nets();
   finish_net_drivers();
   // now that all drivers are known
   force_interface_port_connections();
+  drop_unneeded_choices();
   mark_self_dependent_wires();
   if(rtl.events || semantics.four_state)
     check_feedback_and_lower_events();

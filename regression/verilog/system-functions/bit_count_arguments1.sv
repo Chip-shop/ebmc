@@ -1,4 +1,4 @@
-module main(input [3:0] a, input b);
+module main(input bit [3:0] a, input bit b);
 
   struct packed { logic [1:0] x, y; } s;
   logic [1:0][1:0] p;

@@ -351,6 +351,7 @@ protected:
   constant_exprt countbits(const constant_exprt &, const exprt::operandst &);
   constant_exprt isunknown(const constant_exprt &);
   bool may_be_unknown(const exprt &);
+  static void mark_lost_unknowns(exprt &, bool lost);
   constant_exprt left(const exprt &);
   constant_exprt right(const exprt &);
   constant_exprt low(const exprt &);

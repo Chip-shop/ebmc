@@ -1,4 +1,4 @@
-module main(input clk, input e, input [1:0] a);
+module main(input clk, input bit e, input bit [1:0] a);
 
   typedef struct packed { logic h; logic l; } st;
   typedef union packed { logic [1:0] v; st s; } un;

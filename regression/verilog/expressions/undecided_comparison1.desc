@@ -1,0 +1,23 @@
+CORE
+undecided_comparison1.sv
+--bound 2
+^\[main\.i_eq\] .*: INCONCLUSIVE$
+^\[main\.i_ne\] .*: INCONCLUSIVE$
+^\[main\.i_wild\] .*: INCONCLUSIVE$
+^\[main\.i_bits\] .*: INCONCLUSIVE$
+^\[main\.i_binary\] .*: INCONCLUSIVE$
+^\[main\.i_both\] .*: INCONCLUSIVE$
+^\[main\.i_inside\] .*: INCONCLUSIVE$
+^\[main\.i_count\] .*: INCONCLUSIVE$
+^\[main\.r_wire\] .*: REFUTED$
+^\[main\.p_known\] .*: PROVED up to bound 2$
+^\[main\.p_pattern\] .*: PROVED up to bound 2$
+^\[main\.p_literal\] .*: PROVED up to bound 2$
+^\[main\.p_count\] .*: PROVED up to bound 2$
+^\[main\.p_same\] .*: PROVED up to bound 2$
+^\[main\.p_bits\] .*: PROVED up to bound 2$
+^\[main\.p_register\] .*: PROVED up to bound 2$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring

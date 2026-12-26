@@ -1927,6 +1927,12 @@ bool verilog_typecheck_exprt::may_be_unknown(const exprt &expr)
     [this](const exprt &e) { return may_be_unknown(e); });
 }
 
+void verilog_typecheck_exprt::mark_lost_unknowns(exprt &expr, bool lost)
+{
+  if(lost)
+    set_lost_unknowns(expr);
+}
+
 /*******************************************************************\
 
 Function: verilog_typecheck_exprt::bits
@@ -2421,6 +2427,9 @@ exprt verilog_typecheck_exprt::convert_system_function(function_call_exprt expr)
 
     // The return type is 'int'
     expr.type() = verilog_int_typet{}.lower();
+
+    for(auto &argument : arguments)
+      mark_lost_unknowns(argument, may_be_unknown(argument));
 
     return std::move(expr);
   }
@@ -5338,10 +5347,17 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
     // 1800-2017 Table 11-1 says that any integral operands are allowed;
     // however, it is unclear how these would apply to types that do not have
     // a bit-encoding.
-    convert_relation(expr);
+    convert_expr(expr.lhs());
+    convert_expr(expr.rhs());
+
+    // x/z in the right-hand side are wildcards
+    const bool lost = may_be_unknown(expr.rhs());
+
+    tc_binary_expr(expr);
 
     require_vector(expr.lhs());
     require_vector(expr.rhs());
+    mark_lost_unknowns(expr.rhs(), lost);
 
     expr.type() = verilog_unsignedbv_typet{1};
 
@@ -5356,7 +5372,15 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
     // a proper equality is performed.
     expr.type() = bool_typet{};
 
-    convert_relation(expr);
+    convert_expr(expr.lhs());
+    convert_expr(expr.rhs());
+
+    const bool lhs_lost = may_be_unknown(expr.lhs());
+    const bool rhs_lost = may_be_unknown(expr.rhs());
+
+    tc_binary_expr(expr);
+    mark_lost_unknowns(expr.lhs(), lhs_lost);
+    mark_lost_unknowns(expr.rhs(), rhs_lost);
 
     if(
       expr.lhs().type().id() == ID_verilog_real ||
@@ -5563,7 +5587,12 @@ exprt verilog_typecheck_exprt::convert_binary_expr(
 
     downwards_type_propagation(expr.op0(), new_type);
     for(auto value_ptr : values)
+    {
+      // x/z in the list are wildcards
+      const bool lost = may_be_unknown(*value_ptr);
       downwards_type_propagation(*value_ptr, new_type);
+      mark_lost_unknowns(*value_ptr, lost);
+    }
 
     expr.type() = bool_typet{};
     return std::move(expr);

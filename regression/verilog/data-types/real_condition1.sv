@@ -1,4 +1,4 @@
-module main(input clk, input [1:0] in);
+module main(input clk, input bit [1:0] in);
   // A real is true if it is not 0.0 (1800-2017 11.4.7, 12.4).
   real r;
   always_comb r = in[0] ? 0.25 : -0.0;
