@@ -188,7 +188,8 @@ literalt convert_trans_to_netlistt::new_input()
   if(symbol_table.symbols.find(id)==symbol_table.symbols.end())
   {
     symbolt symbol{id, bool_typet(), mode};
-    symbol.is_input=true;
+    symbol.is_input = true;
+    symbol.is_auxiliary = true;
     symbol.base_name="input";
     symbol_table.add(symbol);
   }

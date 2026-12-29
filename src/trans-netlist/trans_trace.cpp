@@ -664,38 +664,41 @@ Function: vcd_identifier
 
 \*******************************************************************/
 
-std::string vcd_identifier(const std::string &id)
+static std::string
+vcd_identifier(std::string result, std::set<std::string> &used)
 {
-  std::string result=id;
-
-  if((has_prefix(result, "verilog::")) || (has_prefix(result, "Verilog::")))
+  if(has_prefix(result, "verilog::") || has_prefix(result, "Verilog::"))
     result.erase(0, 9);
   else if(has_prefix(result, "smv::"))
     result.erase(0, 5);
 
+  // Keep readable codes where possible. Reserve ! for unique replacements.
+  if(
+    result.empty() || result.front() == '!' ||
+    std::any_of(result.begin(), result.end(), [](unsigned char c) {
+      return c < '!' || c > '~';
+    }) ||
+    !used.insert(result).second)
+  {
+    result = "!" + std::to_string(used.size());
+    used.insert(result);
+  }
   return result;
 }
 
-/*******************************************************************\
-
-Function: vcd_reference
-
-  Inputs:
-
- Outputs:
-
- Purpose:
-
-\*******************************************************************/
-
-std::string vcd_reference(const symbolt &symbol, const std::string &prefix)
+struct vcd_signalt
 {
-  std::string result = id2string(symbol.name);
+  const symbolt &symbol;
+  std::string code;
+};
 
-  if(!prefix.empty() && has_prefix(result, prefix))
-    result.erase(0, prefix.size());
+using vcd_signalst = std::map<irep_idt, vcd_signalt>;
 
-  return result;
+static std::string vcd_name(std::string name)
+{
+  // The space terminating a Verilog escaped identifier is not part of it.
+  name.erase(name.find_last_not_of(" \t\r\n") + 1);
+  return name;
 }
 
 /*******************************************************************\
@@ -711,10 +714,11 @@ Function: show_trans_state_vcd
 
 \*******************************************************************/
 
-void show_trans_state_vcd(
+static void show_trans_state_vcd(
   std::size_t timeframe,
   const trans_tracet::statet &previous_state,
   const trans_tracet::statet &current_state,
+  const vcd_signalst &signals,
   const namespacet &ns,
   std::ostream &out)
 {
@@ -731,20 +735,13 @@ void show_trans_state_vcd(
   {
     assert(a.lhs.id()==ID_symbol);
 
-    const symbolt &symbol=
-      ns.lookup(to_symbol_expr(a.lhs));
-
-    if(symbol.is_auxiliary)
+    const auto it = signals.find(to_symbol_expr(a.lhs).identifier());
+    if(it == signals.end() || it->second.code.empty() || a.rhs.is_nil())
       continue;
 
-    if(timeframe!=0)
-      if(previous_values[symbol.name]==a.rhs)
-        continue; // value didn't change!
-
-    if(a.rhs.is_nil()) // no value
+    const auto &[symbol, code] = it->second;
+    if(timeframe != 0 && previous_values[symbol.name] == a.rhs)
       continue;
-
-    std::string display_name=id2string(symbol.display_name());
 
     if(symbol.type.find("#verilog_source_type").is_not_nil())
     {
@@ -755,23 +752,23 @@ void show_trans_state_vcd(
         out << digits;
       else
         out << 'b' << digits << ' ';
-      out << vcd_identifier(display_name) << '\n';
+      out << code << '\n';
     }
     else if(a.lhs.type().id() == ID_bool)
     {
       // booleans are special -- no space!
 
       if(a.rhs == true)
-        out << '1' << vcd_identifier(display_name) << '\n';
+        out << '1' << code << '\n';
       else if(a.rhs == false)
-        out << '0' << vcd_identifier(display_name) << '\n';
+        out << '0' << code << '\n';
       else
-        out << 'x' << vcd_identifier(display_name) << '\n';
+        out << 'x' << code << '\n';
     }
     else
     {
       out << 'b' << as_vcd_binary(a.rhs, ns) << ' '
-          << vcd_identifier(display_name) << '\n';
+          << code << '\n';
     }
   }
 }
@@ -861,39 +858,39 @@ Function: vcd_hierarchy_rec
 
 \*******************************************************************/
 
-void vcd_hierarchy_rec(
+static void vcd_hierarchy_rec(
   const namespacet &ns,
-  const std::set<irep_idt> &ids,
+  vcd_signalst &ids,
+  std::set<std::string> &used,
   const std::string &prefix,
   std::ostream &out,
-  std::size_t depth)
+  std::size_t depth,
+  bool top = true)
 {
   std::set<std::string> sub_modules;
-  std::set<irep_idt> signals;
 
-  for(const auto & it : ids)
+  for(auto &[id, signal] : ids)
   {
-    if(has_prefix(id2string(it), prefix))
+    // Declare names outside the module under their full name once.
+    const bool local = has_prefix(id2string(id), prefix);
+    if(!local && !top)
+      continue;
+    std::string reference = id2string(id);
+    if(local)
     {
-      std::string rest=
-        std::string(id2string(it), prefix.size(), std::string::npos);
-      std::size_t dot_pos=rest.find('.');
-      if(dot_pos==std::string::npos)
-        signals.insert(it);
-      else
-        sub_modules.insert(std::string(rest, 0, dot_pos));
+      reference.erase(0, prefix.size());
+      // Dots inside an escaped identifier are literal.
+      const auto start =
+        has_prefix(reference, "\\") ? reference.find_first_of(" \t\r\n") : 0;
+      const auto dot = reference.find('.', start);
+      if(dot != std::string::npos)
+      {
+        sub_modules.insert(reference.substr(0, dot));
+        continue;
+      }
     }
-  }
 
-  // do signals first
-  for(const auto & it : signals)
-  {
-    const symbolt &symbol=ns.lookup(it);
-
-    if(symbol.is_auxiliary) continue;
-
-    std::string display_name = id2string(symbol.display_name());
-
+    auto &[symbol, code] = signal;
     std::string signal_class;
 
     if(symbol.type.id()==ID_integer)
@@ -907,21 +904,25 @@ void vcd_hierarchy_rec(
 
     std::string suffix = vcd_suffix(source_type(symbol.type), ns);
 
-    if(width>=1)
+    if(width >= 1)
+    {
+      code = vcd_identifier(id2string(symbol.display_name()), used);
       out << std::string(depth * 2, ' ') << "$var " << signal_class << " "
-          << width << " " << vcd_identifier(display_name) << " "
-          << vcd_reference(symbol, prefix) << (suffix == "" ? "" : " ")
+          << width << " " << code << " "
+          << vcd_name(reference) << (suffix.empty() ? "" : " ")
           << suffix << " $end" << '\n';
+    }
   }
 
   // now do sub modules
   for(const auto & identifier : sub_modules)
   {
     out << std::string(depth*2, ' ')
-        << "$scope module " << identifier << " $end\n";
+        << "$scope module " << vcd_name(identifier) << " $end\n";
 
     // recursive call
-    vcd_hierarchy_rec(ns, ids, prefix+identifier+".", out, depth+1);
+    vcd_hierarchy_rec(
+      ns, ids, used, prefix + identifier + ".", out, depth + 1, false);
 
     out << std::string(depth*2, ' ')
         << "$upscope $end\n";
@@ -982,40 +983,40 @@ void show_trans_trace_vcd(
       out << '#' << t << '\n';
     return;
   }
-  assert(!state.assignments.empty());
+  // Resolve each signal once, including signals first assigned after #0.
+  vcd_signalst ids;
+  const symbolt *module = nullptr;
+  std::set<irep_idt> seen;
+  for(const auto &frame : states)
+    for(const auto &a : frame.assignments)
+    {
+      const auto &id = to_symbol_expr(a.lhs).identifier();
+      if(!seen.insert(id).second)
+        continue;
+      const symbolt *symbol;
+      if(ns.lookup(id, symbol))
+        message.warning() << "Unknown VCD signal " << id << messaget::eom;
+      else if(!symbol->is_auxiliary)
+      {
+        ids.emplace(id, vcd_signalt{*symbol, {}});
+        if(!module && ns.lookup(symbol->module, module))
+          message.warning() << "Unknown VCD module for " << id << messaget::eom;
+      }
+    }
 
-  // get identifiers
-  std::set<irep_idt> ids;
+  std::set<std::string> used;
+  const bool scoped = module && module->base_name != "$root";
+  if(scoped)
+    out << "$scope module " << vcd_name(id2string(module->display_name()))
+        << " $end\n";
 
-  for(const auto & a : state.assignments)
-  {
-    assert(a.lhs.id()==ID_symbol);
-    ids.insert(to_symbol_expr(a.lhs).identifier());
-  }
-
-  // determine module
-
-  const symbolt &symbol1 =
-    ns.lookup(state.assignments.front().lhs.get(ID_identifier));
-
-  auto &module_symbol = ns.lookup(symbol1.module);
-
-  // print those in the top module -- skip $root scope in VCD output
-  if(module_symbol.base_name == "$root")
-  {
-    vcd_hierarchy_rec(ns, ids, id2string(module_symbol.name) + ".", out, 0);
-  }
-  else
-  {
-    out << "$scope module " << module_symbol.display_name() << " $end\n";
-    // SMV's flattened symbols use "module::var::name". Use that namespace
-    // for certified traces so each value change has a declaration.
-    const bool smv_witness =
-      module_symbol.mode == "SMV" && (trace.loop_start || trace.total_extension);
-    const auto prefix = id2string(module_symbol.name) + (smv_witness ? "::var::" : ".");
-    vcd_hierarchy_rec(ns, ids, prefix, out, 1);
+  // SMV's flattened symbols use "module::var::name".
+  std::string prefix;
+  if(module)
+    prefix = id2string(module->name) + (module->mode == "SMV" ? "::var::" : ".");
+  vcd_hierarchy_rec(ns, ids, used, prefix, out, scoped ? 1 : 0);
+  if(scoped)
     out << "$upscope $end\n";
-  }
 
   out << "$enddefinitions $end\n";
 
@@ -1023,7 +1024,7 @@ void show_trans_trace_vcd(
 
   for(std::size_t t = 0; t <= l; t++)
   {
-    show_trans_state_vcd(t, states[t ? t - 1 : 0], states[t], ns, out);
+    show_trans_state_vcd(t, states[t ? t - 1 : 0], states[t], ids, ns, out);
     if(!trace.slots.empty())
       for(const auto &event : trace.slot_edges[t])
         out << "$comment " << event << " $end\n";
