@@ -1275,6 +1275,8 @@ two_valued_constant(const constant_exprt &aval_bval_constant, const typet &type)
   return from_integer(aval, two_valued_vector_type(type));
 }
 
+static exprt numeric_index(exprt);
+
 /// Map the lowered Verilog index of a packed array element select to the
 /// internal, zero-based element index, i.e., the declared index minus the
 /// lowest declared index. The lower bound is subtracted in a signed type that
@@ -1287,9 +1289,9 @@ static exprt packed_array_internal_index(
   const exprt &verilog_index)
 {
   // For a four-valued index, the aval part carries the numeric value
-  // (as for unpacked arrays).
-  const exprt index_value =
-    is_aval_bval(verilog_index.type()) ? aval(verilog_index) : verilog_index;
+  // (as for unpacked arrays). It is a plain bit vector, which cannot be
+  // extended; the index is widened below in its signed or unsigned type.
+  const exprt index_value = numeric_index(verilog_index);
 
   const auto size = array_type.size_int();
   const auto offset = array_type.offset();
@@ -1417,8 +1419,6 @@ exprt verilog_lowering_node(exprt expr)
   const exprt verilog_expr = expr;
   return lower_node(verilog_expr, std::move(expr), true);
 }
-
-static exprt numeric_index(exprt);
 
 /// Reads and read-modify-writes use the same declared coordinates. Keep
 /// the original index (including its unknown mask) until after substitution.
@@ -2737,7 +2737,8 @@ static exprt lower_node_rec(const exprt &verilog_expr, exprt expr, bool four_sta
 
       // A constant index is converted here; it may have a type that is
       // not lowered otherwise, e.g., integer, when generated internally.
-      exprt index = typecast_exprt{bit_select.index(), index_type};
+      exprt index =
+        typecast_exprt{numeric_index(bit_select.index()), index_type};
       if(bit_select.index().is_constant())
       {
         auto index_int =
@@ -2783,11 +2784,8 @@ static exprt lower_node_rec(const exprt &verilog_expr, exprt expr, bool four_sta
         //
         // The index operand has already been lowered; for a four-valued
         // index this is an aval/bval encoding, from which the aval part
-        // carries the numeric value.
-        auto lowered_index = bit_select.index();
-        exprt index_value = is_aval_bval(lowered_index.type())
-                              ? aval(lowered_index)
-                              : lowered_index;
+        // carries the numeric value, in the type of the index.
+        exprt index_value = numeric_index(bit_select.index());
 
         auto &element_type = array_type.element_type();
 

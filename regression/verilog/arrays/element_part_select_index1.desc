@@ -1,0 +1,17 @@
+CORE
+element_part_select_index1.sv
+--bound 0
+^\[main\.p_packed\] .*: PROVED up to bound 0$
+^\[main\.p_signed\] .*: PROVED up to bound 0$
+^\[main\.p_unpacked\] .*: PROVED up to bound 0$
+^\[main\.bad_packed\] .*: REFUTED$
+^\[main\.bad_signed\] .*: REFUTED$
+^\[main\.bad_unpacked\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+The index of an array element is a part-select at a constant position. Its
+lowering has value and unknown bits. The value is a plain bit vector, and is
+widened to the internal index in the signed or unsigned type of the index.

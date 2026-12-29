@@ -8,6 +8,7 @@ Author: Daniel Kroening, Amazon, dkr@amazon.com
 
 #include <util/arith_tools.h>
 #include <util/bitvector_expr.h>
+#include <util/expr_util.h>
 #include <util/floatbv_expr.h>
 #include <util/ieee_float.h>
 #include <util/mathematical_types.h>
@@ -340,4 +341,37 @@ SCENARIO("verilog_lower_bit_select_lvalue maps an assigned vector bit")
       v,
       minus_exprt{
         typecast_exprt{i, position_type}, from_integer(-8, position_type)}});
+}
+
+SCENARIO("verilog_lowering widens an encoded array index in its own type")
+{
+  // a[i[2 +: 1]]: the lowered part-select has value and unknown bits. The
+  // value bits are a plain bit vector, which a typecast cannot extend.
+  verilog_unsignedbv_typet vector{4};
+  vector.set(ID_C_offset, 0);
+  const verilog_indexed_part_select_plus_or_minus_exprt index{
+    ID_verilog_indexed_part_select_plus,
+    symbol_exprt{"i", vector},
+    from_integer(2, integer_typet{}),
+    from_integer(1, integer_typet{}),
+    verilog_unsignedbv_typet{1}};
+  const verilog_unsignedbv_typet element{4};
+  const auto extends_plain_bits = [](const exprt &expr)
+  {
+    if(expr.id() != ID_typecast || !can_cast_type<bitvector_typet>(expr.type()))
+      return false;
+    const auto &from = to_typecast_expr(expr).op().type();
+    return from.id() == ID_bv &&
+           to_bv_type(from).get_width() <
+             to_bitvector_type(expr.type()).get_width();
+  };
+
+  for(const auto &kind : {ID_verilog_packed_array, ID_verilog_unpacked_array})
+  {
+    const verilog_array_typet array{kind, element, 8, 0, false};
+    const auto lowered = verilog_lowering(
+      verilog_bit_select_exprt{symbol_exprt{"a", array}, index, element});
+    REQUIRE(has_subexpr(lowered, ID_typecast));
+    REQUIRE(!has_subexpr(lowered, extends_plain_bits));
+  }
 }
