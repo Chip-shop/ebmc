@@ -201,6 +201,9 @@ trans_tracet compute_trans_trace(
         continue;
         
       const symbolt &symbol=ns.lookup(it->first);
+      // Netlist-private inputs do not exist in the caller's namespace.
+      if(symbol.is_auxiliary)
+        continue;
 
       std::string value;
       value.reserve(var.bits.size());
