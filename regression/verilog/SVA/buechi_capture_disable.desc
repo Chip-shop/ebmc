@@ -1,0 +1,13 @@
+CORE buechi
+buechi_capture_disable.sv
+--ic3 --buechi --numbered-trace
+^\[main\.p\].*: PROVED$
+^\[main\.w\].*: REFUTED$
+^Counterexample with 2 states:$
+^main\.rst@0 = 0$
+^main\.v_in@0 = 1$
+^main\.rst@1 = 0$
+^\[main\.d\].*: PROVED$
+^\[main\.s\].*: PROVED$
+^EXIT=10$
+^SIGNAL=0$

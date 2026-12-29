@@ -48,7 +48,7 @@ void find_capture(exprt &seq, exprt *&capture)
   else if(seq.id() == ID_sva_cycle_delay)
   {
     auto &delay = to_sva_cycle_delay_expr(seq);
-    if(delay.lhs().is_nil() || delay.is_range() || !delay.from().is_one())
+    if(delay.lhs().is_nil() || delay.is_unbounded() || delay.from().is_zero())
       throw ltl_to_buechi_unsupportedt{seq};
     find_capture(delay.lhs(), capture);
     find_capture(delay.rhs(), capture);
@@ -66,16 +66,24 @@ lower_assertion_capture(exprt &formula, const symbolt &property)
 {
   if(formula.id() != ID_sva_always && formula.id() != ID_G)
     throw ltl_to_buechi_unsupportedt{formula};
-  auto &implication = to_unary_expr(formula).op();
+  exprt *body = &to_unary_expr(formula).op();
+  // Keep aborts around the entire attempt. They must be independent of K.
+  while(body->id() == ID_sva_accept_on)
+  {
+    auto &abort = to_sva_abort_expr(*body);
+    if(has_local(abort.condition()))
+      throw ltl_to_buechi_unsupportedt{*body};
+    body = &abort.property();
+  }
   if(
-    implication.id() != ID_sva_overlapped_implication &&
-    implication.id() != ID_sva_non_overlapped_implication)
-    throw ltl_to_buechi_unsupportedt{implication};
-  auto &rule = to_binary_expr(implication);
+    body->id() != ID_sva_overlapped_implication &&
+    body->id() != ID_sva_non_overlapped_implication)
+    throw ltl_to_buechi_unsupportedt{*body};
+  auto &rule = to_binary_expr(*body);
   exprt *capture = nullptr;
   find_capture(rule.lhs(), capture);
   if(!capture || has_temporal_operator(rule.rhs()))
-    throw ltl_to_buechi_unsupportedt{implication};
+    throw ltl_to_buechi_unsupportedt{*body};
 
   const auto &match = to_binary_expr(*capture);
   if(

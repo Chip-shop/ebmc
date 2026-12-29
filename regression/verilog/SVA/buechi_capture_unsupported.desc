@@ -1,6 +1,7 @@
 CORE buechi
 buechi_capture_unsupported.sv
 --ic3 --buechi
+^\[main\.l\].*: UNSUPPORTED: sva_accept_on not convertible to Buechi$
 ^\[main\.r\].*: UNSUPPORTED: sva_sequence_repetition_star not convertible to Buechi$
 ^\[main\.w\].*: UNSUPPORTED: sva_sequence_match_items not convertible to Buechi$
 ^\[main\.s\].*: UNSUPPORTED: verilog_blocking_assign not convertible to Buechi$
