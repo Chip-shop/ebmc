@@ -503,6 +503,10 @@ static mp_integer vcd_width(
   const typet &type,
   const namespacet &ns)
 {
+  if(type.id() == ID_struct_tag)
+    return vcd_width(ns.follow_tag(to_struct_tag_type(type)), ns);
+  if(type.id() == ID_union_tag)
+    return vcd_width(ns.follow_tag(to_union_tag_type(type)), ns);
   if(is_aval_bval(type))
     return aval_bval_width(type);
   if(is_four_valued(type))

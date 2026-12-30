@@ -1,0 +1,11 @@
+CORE
+struct_trace2.sv
+--ic3 --vcd struct_trace2 --finite-prefix
+^Computing counterexample with 4 state\(s\)$
+^\[main\.p0\] .*: REFUTED$
+^Writing VCD file to struct_trace2\.main\.p0_counterexample\.vcd$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+^IC3 cannot show
