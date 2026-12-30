@@ -1,0 +1,17 @@
+CORE
+struct_trace2.sv
+--ic3 --trace --finite-prefix
+^Computing counterexample with 4 state\(s\)$
+^\[main\.p0\] .*: REFUTED$
+^Transition system state 3$
+^  main\.s = '\{ a: 2'b11, b: 1 \}$
+^  main\.o = '\{ i: '\{ a: 2'b10, b: 0 \}, c: 3'b011 \}$
+^  main\.u = '\{ w: 3'b101 \}$
+^  main\.arr = \{ '\{ a: 2'b10, b: 0 \}, '\{ a: 2'b01, b: 1 \} \}$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+^IC3 cannot show
+--
+With --finite-prefix, this is the trace of the IC3 engine itself.

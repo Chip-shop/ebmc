@@ -44,6 +44,7 @@ regression/ebmc/resident-worker/stall-count
 regression/ebmc/resident-worker/cert-*
 regression/ebmc/resident-worker/demo.*
 regression/ebmc/resident-worker/sub/
+regression/verilog/structs/*.vcd
 regression/vhdl/**/modules.xml
 
 # Lean proof build outputs

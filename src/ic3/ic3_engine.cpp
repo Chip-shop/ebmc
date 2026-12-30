@@ -15,6 +15,7 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include "ic3_engine.h"
 
+#include <util/c_types.h>
 #include <util/ui_message.h>
 
 #include <ebmc/ebmc_error.h>
@@ -161,9 +162,20 @@ static std::optional<trans_tracet> compute_counterexample(
 }
 
 /// Can the netlist trace code show a value of type \p type?
-static bool netlist_trace_type_supported(const typet &type)
+static bool
+netlist_trace_type_supported(const typet &type, const namespacet &ns)
 {
-  if(
+  if(type.id() == ID_struct_tag)
+  {
+    return netlist_trace_type_supported(
+      ns.follow_tag(to_struct_tag_type(type)), ns);
+  }
+  else if(type.id() == ID_union_tag)
+  {
+    return netlist_trace_type_supported(
+      ns.follow_tag(to_union_tag_type(type)), ns);
+  }
+  else if(
     type.id() == ID_unsignedbv || type.id() == ID_signedbv ||
     type.id() == ID_bv || type.id() == ID_floatbv || type.id() == ID_fixedbv ||
     type.id() == ID_range || type.id() == ID_enumeration ||
@@ -175,21 +187,48 @@ static bool netlist_trace_type_supported(const typet &type)
   {
     const auto &array_type = to_array_type(type);
     return array_type.size().is_constant() &&
-           netlist_trace_type_supported(array_type.element_type());
+           netlist_trace_type_supported(array_type.element_type(), ns);
+  }
+  else if(type.id() == ID_struct)
+  {
+    for(const auto &component : to_struct_type(type).components())
+      if(!netlist_trace_type_supported(component.type(), ns))
+        return false;
+    return true;
+  }
+  else if(type.id() == ID_union)
+  {
+    // the trace shows the first member
+    const auto &components = to_union_type(type).components();
+    return components.empty() ||
+           netlist_trace_type_supported(components.front().type(), ns);
   }
   else
     return false;
 }
 
 /// Can the netlist trace code show all variables of the netlist?
-static bool netlist_trace_supported(const netlistt &netlist)
+/// Warns about a variable that it cannot show.
+static bool netlist_trace_supported(
+  const netlistt &netlist,
+  const namespacet &ns,
+  messaget &message)
 {
   for(const auto &[id, var] : netlist.var_map.map)
   {
     if(!var.is_latch() && !var.is_input() && !var.is_wire() && !var.is_output())
       continue;
-    if(!netlist_trace_type_supported(var.type))
+    const symbolt &symbol = ns.lookup(id);
+    // not shown in a trace
+    if(symbol.is_auxiliary)
+      continue;
+    if(!netlist_trace_type_supported(var.type, ns))
+    {
+      message.warning() << "IC3 cannot show the value of "
+                        << symbol.display_name()
+                        << " in a trace; no trace is produced" << messaget::eom;
       return false;
+    }
   }
   return true;
 }
@@ -341,15 +380,9 @@ property_checker_resultt ic3_engine(
   // has states, so it is only computed when it is going to be shown.
   bool with_trace = trace_requested(cmdline, message_handler);
 
-  if(with_trace && !netlist_trace_supported(netlist))
-  {
-    // The netlist trace code cannot show, e.g., structs and unions.
-    // Keep the verdicts.
-    message.warning() << "IC3 cannot show a trace for a design with variables "
-                         "of this type; no trace is produced"
-                      << messaget::eom;
+  // Keep the verdicts if the netlist trace code cannot show a variable.
+  if(with_trace && !netlist_trace_supported(netlist, ns, message))
     with_trace = false;
-  }
 
   for(auto &property : properties.properties)
   {
