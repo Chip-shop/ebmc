@@ -2,6 +2,7 @@
 #include <util/ui_message.h>
 
 #include <ebmc/format_hooks.h>
+#include <ebmc/k_induction.h>
 #include <ebmc/property_checker.h>
 #include <ebmc/transition_system.h>
 #include <langapi/mode.h>
@@ -135,6 +136,45 @@ TEST_CASE(
           p.status == status::PROVED_WITH_BOUND)
           CHECK(p.bound == 2);
       }
+    }
+  }
+}
+
+TEST_CASE("k-induction does not encode an unsupported property", "[ebmc]")
+{
+  register_language(new_verilog_language);
+  format_hooks();
+  transition_systemt system;
+  symbolt module{"main", module_typet{}, ID_Verilog};
+  REQUIRE_FALSE(system.symbol_table.add(module));
+  system.main_symbol = &system.symbol_table.lookup_ref("main");
+  symbolt safe{"main.safe", bool_typet{}, ID_Verilog};
+  symbolt sample{"main.sample", bool_typet{}, ID_Verilog};
+  safe.module = sample.module = "main";
+  safe.is_property = sample.is_property = true;
+  safe.value = sva_always_exprt{true_exprt{}};
+  // the front end gives no value
+  sample.type.set("#slang_unsupported", "non-two-state sample");
+  REQUIRE_FALSE(system.symbol_table.add(safe));
+  REQUIRE_FALSE(system.symbol_table.add(sample));
+
+  const char *argv[] = {"ebmc", "--k-induction", "--bound", "2"};
+  cmdlinet cmdline;
+  REQUIRE_FALSE(cmdline.parse(4, argv, "(k-induction)(bound):"));
+  null_message_handlert messages;
+  auto properties = ebmc_propertiest::from_transition_system(system, messages);
+  // a caller of the engine does not have the filter of property_checker
+  const auto result = k_induction(cmdline, system, properties, messages);
+  REQUIRE(result.properties.size() == 2);
+  for(const auto &p : result.properties)
+  {
+    CAPTURE(p.identifier);
+    if(p.identifier == "main.safe")
+      CHECK(p.is_proved());
+    else
+    {
+      CHECK(p.is_unsupported());
+      CHECK(p.failure_reason == "non-two-state sample");
     }
   }
 }

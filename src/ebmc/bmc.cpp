@@ -300,8 +300,13 @@ static bool have_supported_property(ebmc_propertiest &properties)
 
   for(auto &property : properties.properties)
   {
-    if(property.is_disabled() || property.is_failure())
+    // An unsupported property is not solved, and may have no expression.
+    if(
+      property.is_disabled() || property.is_failure() ||
+      property.is_unsupported())
+    {
       continue;
+    }
 
     // Is it supported by the BMC engine?
     if(!bmc_supports_property(property.normalized_expr))
@@ -337,8 +342,12 @@ static bool convert_properties(
     }
     position++;
 
-    if(property.is_disabled() || property.is_failure())
+    if(
+      property.is_disabled() || property.is_failure() ||
+      property.is_unsupported())
+    {
       continue;
+    }
 
     // Is it supported by the BMC engine?
     if(!bmc_supports_property(property.normalized_expr))
