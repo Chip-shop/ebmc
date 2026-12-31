@@ -79,6 +79,7 @@ protected:
   /// the signals that other constraints relate to a signal
   std::map<irep_idt, std::set<irep_idt>> constrained;
   std::map<irep_idt, exprt> settled;
+  mutable std::map<exprt, conet> cone_cache;
 
   void collect(const exprt &);
 
@@ -150,6 +151,10 @@ void disable_conditionst::collect(const exprt &expr)
 
 disable_conditionst::conet disable_conditionst::cone(const exprt &expr) const
 {
+  auto [it, fresh] = cone_cache.try_emplace(expr);
+  if(!fresh)
+    return it->second;
+
   conet result;
   std::set<irep_idt> seen;
   std::vector<irep_idt> pending;
@@ -200,6 +205,7 @@ disable_conditionst::conet disable_conditionst::cone(const exprt &expr) const
     }
   }
 
+  it->second = result;
   return result;
 }
 
