@@ -8,10 +8,13 @@ Author: EBMC contributors
 
 #include "verilog_inject.h"
 
+#include <util/expr_iterator.h>
 #include <util/namespace.h>
 #include <util/symbol_table.h>
 
 #include <ebmc/ebmc_error.h>
+#include <ebmc/transition_system.h>
+#include <trans-word-level/next_symbol.h>
 
 #include "verilog_ebmc_language.h"
 #include "verilog_expr.h"
@@ -20,7 +23,9 @@ Author: EBMC contributors
 #include "verilog_transition_relation.h"
 #include "verilog_typecheck.h"
 
+#include <algorithm>
 #include <functional>
+#include <set>
 #include <sstream>
 
 verilog_instance_ordert::verilog_instance_ordert(
@@ -266,4 +271,117 @@ verilog_injectiont verilog_inject_properties(
     result.properties.push_back(symbol_table.lookup_ref(property.identifier));
 
   return result;
+}
+
+void verilog_inject_monitor(
+  const verilog_injectiont::monitort &monitor,
+  transition_systemt &system)
+{
+  const auto refuse = [](const std::string &reason)
+  { throw verilog_injection_unsupportedt{"monitor " + reason}; };
+
+  // the new symbols, and whether each is a register
+  std::map<irep_idt, bool> fresh;
+  for(auto &symbol : monitor.symbols)
+  {
+    if(symbol.is_input || symbol.is_property || system.symbol_table.add(symbol))
+      refuse("redeclares " + id2string(symbol.base_name));
+    fresh.emplace(symbol.name, symbol.is_state_var);
+  }
+
+  // A value reads the current state of declared signals. Returns the new
+  // wires among them.
+  const auto reads = [&](const exprt &value, bool constant)
+  {
+    std::set<irep_idt> wires;
+    for(auto it = value.depth_begin(); it != value.depth_end(); ++it)
+    {
+      if(it->id() == ID_next_symbol || it->id() == ID_nondet_symbol)
+        refuse("reads a next state or a choice");
+      if(it->id() != ID_symbol)
+        continue;
+      const auto &id = to_symbol_expr(*it).get_identifier();
+      const auto *symbol = system.symbol_table.lookup(id);
+      if(constant || symbol == nullptr || symbol->type != it->type())
+        refuse("reads " + id2string(id));
+      if(auto found = fresh.find(id); found != fresh.end() && !found->second)
+        wires.insert(id);
+    }
+    return wires;
+  };
+
+  // Each conjunct is the only definition of a new symbol of its kind.
+  std::set<std::pair<irep_idt, irep_idt>> defined;
+  const auto define =
+    [&](const exprt &conjunct, const irep_idt &lhs, bool is_register)
+    -> const irep_idt &
+  {
+    if(conjunct.id() != ID_equal || to_equal_expr(conjunct).lhs().id() != lhs)
+      refuse("constraint is not a definition");
+    const auto &id = to_equal_expr(conjunct).lhs().get(ID_identifier);
+    const auto found = fresh.find(id);
+    if(found == fresh.end() || found->second != is_register)
+      refuse("drives " + id2string(id));
+    const auto &type = system.symbol_table.lookup_ref(id).type;
+    if(to_equal_expr(conjunct).lhs().type() != type ||
+       to_equal_expr(conjunct).rhs().type() != type)
+      refuse("type mismatch for " + id2string(id));
+    if(!defined.emplace(lhs, id).second)
+      refuse("defines " + id2string(id) + " twice");
+    return id;
+  };
+
+  std::map<irep_idt, std::set<irep_idt>> wires;
+  for(auto &conjunct : monitor.invar)
+  {
+    const auto &wire = define(conjunct, ID_symbol, false);
+    wires[wire] = reads(to_equal_expr(conjunct).rhs(), false);
+  }
+  for(auto &conjunct : monitor.init)
+  {
+    define(conjunct, ID_symbol, true);
+    reads(to_equal_expr(conjunct).rhs(), true);
+  }
+  for(auto &conjunct : monitor.trans)
+  {
+    define(conjunct, ID_next_symbol, true);
+    reads(to_equal_expr(conjunct).rhs(), false);
+  }
+
+  for(const auto &[id, reg] : fresh)
+    if(!defined.count({reg ? ID_next_symbol : ID_symbol, id}))
+      refuse("has no single driver: " + id2string(id));
+
+  // The wires have an evaluation order: remove those that read no other
+  // remaining wire until none is left.
+  for(bool removed = true; removed;)
+  {
+    removed = false;
+    for(auto it = wires.begin(); it != wires.end();)
+      if(std::none_of(
+           it->second.begin(),
+           it->second.end(),
+           [&](const irep_idt &id) { return wires.count(id) != 0; }))
+      {
+        it = wires.erase(it);
+        removed = true;
+      }
+      else
+        ++it;
+  }
+  if(!wires.empty())
+    refuse(
+      "has a combinational cycle through " + id2string(wires.begin()->first));
+
+  const auto add = [](exprt &part, const exprt::operandst &conjuncts)
+  {
+    if(conjuncts.empty())
+      return;
+    exprt::operandst all{part};
+    all.insert(all.end(), conjuncts.begin(), conjuncts.end());
+    part = conjunction(all);
+  };
+  add(system.trans_expr.invar(), monitor.invar);
+  add(system.trans_expr.init(), monitor.init);
+  add(system.trans_expr.trans(), monitor.trans);
 }

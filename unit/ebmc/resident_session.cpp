@@ -6,6 +6,8 @@ Author: EBMC contributors
 
 \*******************************************************************/
 
+#include <util/arith_tools.h>
+#include <util/bitvector_types.h>
 #include <util/message.h>
 #include <util/std_expr.h>
 #include <util/tempdir.h>
@@ -14,11 +16,15 @@ Author: EBMC contributors
 #include <ebmc/format_hooks.h>
 #include <ebmc/resident_session.h>
 #include <langapi/mode.h>
+#include <trans-word-level/next_symbol.h>
+#include <verilog/sva_expr.h>
+#include <verilog/typed_frontend.h>
 #include <verilog/verilog_language.h>
 #include <testing-utils/use_catch.h>
 
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <new>
 
@@ -326,4 +332,182 @@ TEST_CASE("resident session client hooks", "[core][ebmc][resident]")
   REQUIRE(
     std::get<resident_errort>(failed).kind ==
     resident_errort::kindt::EBMC_ERROR);
+}
+
+namespace
+{
+/// Leaves the design to the native front end and injects what a test gives.
+class monitor_frontendt : public typed_frontendt
+{
+public:
+  verilog_injectiont injection;
+
+  std::string name() const override
+  {
+    return "monitor";
+  }
+  std::string options() const override
+  {
+    return "(slang-multi-clock)(four-state)";
+  }
+  std::string help() const override
+  {
+    return {};
+  }
+  std::optional<verilog_elaborationt> elaborate(
+    const cmdlinet &,
+    message_handlert &,
+    std::unique_ptr<typed_frontend_sessiont> *) override
+  {
+    return {};
+  }
+  verilog_injectiont inject(
+    const verilog_elaborationt &,
+    const verilog_instance_ordert &,
+    const std::vector<verilog_injected_itemt> &,
+    const typed_frontend_sessiont *,
+    message_handlert &) override
+  {
+    return injection;
+  }
+};
+} // namespace
+
+TEST_CASE("resident session monitor injection", "[core][ebmc][resident]")
+{
+  temp_dirt dir("resident_session_XXXXXX");
+  const std::string file = dir("main.sv");
+  std::ofstream(file) << "module main(input clk, input i);\n"
+                         "  reg [1:0] x = 0;\n"
+                         "  always @(posedge clk) if(i) x <= x + 1;\n"
+                         "  p: assert property (@(posedge clk) x != 2'd2);\n"
+                         "endmodule\n";
+  register_language(new_verilog_language);
+  format_hooks();
+  null_message_handlert message_handler;
+  static monitor_frontendt frontend;
+  register_typed_frontend(frontend);
+  using statust = resident_propertyt::statust;
+
+  resident_open_optionst options;
+  options.files = {file};
+  auto opened = resident_sessiont::open(options, message_handler, "monitor");
+  REQUIRE(std::holds_alternative<std::unique_ptr<resident_sessiont>>(opened));
+  auto &session = std::get<std::unique_ptr<resident_sessiont>>(opened);
+
+  resident_check_requestt request;
+  request.bound = 3;
+  REQUIRE(
+    std::get<resident_check_resultt>(session->check(request, message_handler))
+      .properties.front()
+      .status == statust::REFUTED);
+
+  const std::string main = "Verilog::$root.main.";
+  const auto design =
+    std::get<resident_modelt>(session->model(request, message_handler));
+  const auto x = design.model.symbol_table.lookup_ref(main + "x").symbol_expr();
+  const auto i = design.model.symbol_table.lookup_ref(main + "i").symbol_expr();
+  const auto declare = [&](const char *name, bool state)
+  {
+    symbolt symbol{main + name, bool_typet{}, ID_Verilog};
+    symbol.module = "Verilog::$root";
+    symbol.base_name = name;
+    symbol.pretty_name = std::string("main.") + name;
+    symbol.is_state_var = state;
+    return symbol;
+  };
+  const auto seen = declare("seen", true).symbol_expr();
+  const auto ok = declare("ok", false).symbol_expr();
+  const notequal_exprt high{i, from_integer(0, i.type())};
+  // i is high at most once: seen holds whether it was high before
+  verilog_injectiont good;
+  good.monitor.symbols = {declare("seen", true), declare("ok", false)};
+  good.monitor.init = {equal_exprt{seen, false_exprt{}}};
+  good.monitor.trans = {
+    equal_exprt{next_symbol_exprt{seen}, or_exprt{seen, high}}};
+  good.monitor.invar = {equal_exprt{ok, not_exprt{and_exprt{seen, high}}}};
+  good.properties = {declare("a", false)};
+  good.properties.front().is_property = true;
+  good.properties.front().value = sva_assume_exprt{sva_always_exprt{ok}};
+  good.owners = {0};
+
+  request.inject = {{"main", "given by the test"}};
+  frontend.injection = good;
+  auto checked = session->check(request, message_handler);
+  REQUIRE(std::holds_alternative<resident_check_resultt>(checked));
+  auto &result = std::get<resident_check_resultt>(checked);
+  REQUIRE(result.properties.size() == 2);
+  REQUIRE(result.properties[0].status == statust::PROVED_WITH_BOUND);
+  REQUIRE(result.properties[1].name == "main.a");
+  REQUIRE(result.properties[1].status == statust::ASSUMED);
+  const auto model =
+    std::get<resident_modelt>(session->model(request, message_handler));
+  REQUIRE(model.model.state_variables().size() == 2);
+
+  // A monitor only defines its own signals, from the current state.
+  const auto refused = [&](
+                         const char *reason,
+                         std::function<void(verilog_injectiont::monitort &)> f)
+  {
+    CAPTURE(reason);
+    frontend.injection = good;
+    f(frontend.injection.monitor);
+    const auto error =
+      std::get<resident_errort>(session->check(request, message_handler));
+    REQUIRE(error.kind == resident_errort::kindt::BAD_REQUEST);
+    REQUIRE(error.message.find(reason) != std::string::npos);
+    REQUIRE(std::holds_alternative<resident_errort>(
+      session->model(request, message_handler)));
+  };
+  refused(
+    "drives Verilog::$root.main.x",
+    [&](auto &m)
+    {
+      m.trans.push_back(
+        equal_exprt{next_symbol_exprt{x}, from_integer(0, x.type())});
+    });
+  refused(
+    "drives Verilog::$root.main.i",
+    [&](auto &m)
+    { m.invar.push_back(equal_exprt{i, from_integer(0, i.type())}); });
+  refused(
+    "drives Verilog::$root.main.seen",
+    [&](auto &m) { m.invar.push_back(equal_exprt{seen, false_exprt{}}); });
+  refused(
+    "not a definition", [&](auto &m) { m.invar.push_back(not_exprt{high}); });
+  refused(
+    "redeclares x",
+    [&](auto &m)
+    {
+      m.symbols.push_back(declare("x", true));
+      m.symbols.back().type = x.type();
+    });
+  refused(
+    "defines Verilog::$root.main.ok twice",
+    [&](auto &m) { m.invar.push_back(m.invar.front()); });
+  refused("no single driver", [](auto &m) { m.trans.clear(); });
+  refused(
+    "combinational cycle",
+    [&](auto &m) { m.invar = {equal_exprt{ok, not_exprt{ok}}}; });
+  refused(
+    "reads Verilog::$root.main.i",
+    [&](auto &m) { m.init = {equal_exprt{seen, high}}; });
+  refused(
+    "reads a next state",
+    [&](auto &m) { m.invar = {equal_exprt{ok, next_symbol_exprt{seen}}}; });
+  refused(
+    "reads Verilog::$root.main.none",
+    [&](auto &m)
+    { m.invar = {equal_exprt{ok, symbol_exprt{main + "none", bool_typet{}}}}; });
+  refused(
+    "reads Verilog::$root.main.x",
+    [&](auto &m)
+    { m.invar = {equal_exprt{ok, symbol_exprt{x.identifier(), bool_typet{}}}}; });
+
+  // a refused monitor leaves the design as it was
+  request.inject.clear();
+  REQUIRE(
+    std::get<resident_check_resultt>(session->check(request, message_handler))
+      .properties.front()
+      .status == statust::REFUTED);
 }

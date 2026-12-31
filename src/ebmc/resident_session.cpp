@@ -614,6 +614,7 @@ resident_sessiont::run_check(
       else
         injection = verilog_inject_properties(
           *design->elaboration, *design->order, items, message_handler);
+      verilog_inject_monitor(injection->monitor, transition_system);
       for(auto &symbol : injection->properties)
         if(transition_system.symbol_table.add(symbol))
           throw ebmc_errort{}.with_exit_code(2)
