@@ -19,6 +19,7 @@ Author: EBMC contributors
 
 #include "sva_expr.h"
 #include "verilog_frontend_attrs.h"
+#include "verilog_tristate.h"
 
 #include <algorithm>
 #include <map>
@@ -76,6 +77,8 @@ protected:
   std::map<irep_idt, exprt> registers;
   /// the equalities that drive a wire or parts of it
   std::map<irep_idt, std::vector<equal_exprt>> drivers;
+  /// Single drivers that leave the unknown bits free
+  std::map<irep_idt, exprt> masked_samples;
   /// the signals that other constraints relate to a signal
   std::map<irep_idt, std::set<irep_idt>> constrained;
   std::map<irep_idt, exprt> settled;
@@ -98,6 +101,14 @@ disable_conditionst::disable_conditionst(const transition_systemt &system)
 
 void disable_conditionst::collect(const exprt &expr)
 {
+  const auto &target = expr.get(verilog_masked_sample);
+  if(!target.empty() && !is_free_input(target))
+  {
+    if(!masked_samples.emplace(target, expr).second)
+      constrained[target].insert(target);
+    return;
+  }
+
   if(expr.id() == ID_and)
   {
     for(auto &op : expr.operands())
@@ -184,6 +195,15 @@ disable_conditionst::conet disable_conditionst::cone(const exprt &expr) const
     const auto id = pending.back();
     pending.pop_back();
 
+    const auto sample = masked_samples.find(id);
+    if(sample != masked_samples.end())
+    {
+      result.inputs = true; // even a register-only mask can leave bits free
+      read(sample->second);
+      if(drivers.count(id) || registers.count(id))
+        result.constrained = true;
+    }
+
     if(registers.count(id) != 0)
     {
       result.registers = true;
@@ -221,6 +241,8 @@ bool disable_conditionst::separable(
   if(expr.id() == ID_symbol)
   {
     auto &id = to_symbol_expr(expr).get_identifier();
+    if(masked_samples.count(id))
+      return false; // the free choice and the registers are coupled
     auto &wire = drivers.at(id);
     return wire.size() == 1 && wire.front().lhs() == expr &&
            wires.insert(id).second &&
@@ -256,7 +278,12 @@ exprt disable_conditionst::settle(exprt expr, transition_systemt &system)
 
   const auto next = registers.find(id);
   const auto wire = drivers.find(id);
-  if(next == registers.end() && wire == drivers.end())
+  const auto sample = masked_samples.find(id);
+  if(sample != masked_samples.end() && !cone(expr).registers)
+    return expr; // input-only choices hold over the edge, too
+  if(
+    next == registers.end() && wire == drivers.end() &&
+    sample == masked_samples.end())
     return expr; // holds its value over the edge
 
   const symbolt &original = ns.lookup(id);
@@ -276,6 +303,14 @@ exprt disable_conditionst::settle(exprt expr, transition_systemt &system)
 
   if(next != registers.end())
     definitions.push_back(equal_exprt{result, next->second});
+  else if(sample != masked_samples.end())
+  {
+    // Reuse the entire relation with the post-edge data, mask and target.
+    // The new target supplies one shared choice on its unknown bits.
+    auto constraint = settle(sample->second, system);
+    constraint.set(verilog_masked_sample, symbol.name);
+    definitions.push_back(std::move(constraint));
+  }
   else
     for(auto &driver : wire->second)
     {

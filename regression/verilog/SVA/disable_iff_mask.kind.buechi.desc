@@ -1,0 +1,9 @@
+CORE buechi
+disable_iff_mask.sv
+--top main --k-induction --bound 4 --buechi
+^\[main\.a\] .*: REFUTED$
+^\[main\.b\] .*: PROVED$
+^\[main\.start\] .*: PROVED$
+^\[main\.pending\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
