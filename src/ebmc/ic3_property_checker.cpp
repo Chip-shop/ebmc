@@ -57,7 +57,8 @@ static bool ic3_supports_property(const exprt &expr)
 /// --cutpoint keep their existing treatment.
 static bool is_bound_child_input(
   const transition_systemt &transition_system,
-  const symbolt &symbol)
+  const symbolt &symbol,
+  const std::unordered_set<irep_idt> &top_ports)
 {
   if(
     !symbol.is_input || symbol.is_output || symbol.mode != ID_Verilog ||
@@ -67,15 +68,7 @@ static bool is_bound_child_input(
   }
 
   // never a top-level port of the design
-  const auto &root = *transition_system.main_symbol;
-  if(root.type.id() == ID_module)
-  {
-    for(auto &port : to_module_type(root.type).ports())
-      if(port.identifier() == symbol.name)
-        return false;
-  }
-
-  return true;
+  return top_ports.count(symbol.name) == 0;
 }
 
 static transition_systemt copy(const transition_systemt &src)
@@ -83,6 +76,51 @@ static transition_systemt copy(const transition_systemt &src)
   transition_systemt result = src;
   result.main_symbol = &result.symbol_table.lookup_ref(src.main_symbol->name);
   return result;
+}
+
+/// Rebuild the symbol table without discarded main-module symbols.
+/// Erasing individually scans symbol_module_map linearly per removal, which is
+/// quadratic on large flattened modules.
+static void prune_symbol_table(
+  transition_systemt &system,
+  const std::unordered_set<irep_idt> &retained)
+{
+  const irep_idt main_name = system.main_symbol->name;
+  const auto keep = [&](const irep_idt &identifier, const symbolt &symbol)
+  {
+    return symbol.module != main_name || symbol.is_type || symbol.is_macro ||
+           symbol.is_property || identifier == main_name ||
+           retained.count(identifier) != 0;
+  };
+
+  bool any_removed = false;
+  for(const auto &[identifier, symbol] : system.symbol_table.symbols)
+    if(!keep(identifier, symbol))
+    {
+      any_removed = true;
+      break;
+    }
+  if(!any_removed)
+    return;
+
+  symbol_tablet reduced_symbols;
+  std::unordered_set<irep_idt> inserted;
+  // Preserve relative symbol_module_map order for module-scoped symbols.
+  for(const auto &[module, identifier] : system.symbol_table.symbol_module_map)
+  {
+    const auto &symbol = system.symbol_table.lookup_ref(identifier);
+    if(keep(identifier, symbol) && inserted.insert(identifier).second)
+      reduced_symbols.insert(symbol);
+  }
+  // Preserve remaining symbols that have an empty module.
+  for(const auto &[identifier, symbol] : system.symbol_table.symbols)
+  {
+    if(keep(identifier, symbol) && inserted.insert(identifier).second)
+      reduced_symbols.insert(symbol);
+  }
+
+  system.symbol_table.swap(reduced_symbols);
+  system.main_symbol = &system.symbol_table.lookup_ref(main_name);
 }
 
 /// Reduces the transition relation to the cone of influence of the given
@@ -100,8 +138,16 @@ static std::unordered_set<irep_idt> reduce_to_cone(
 
   const auto &symbols = transition_system.symbol_table;
   const auto &module = transition_system.main_symbol->name;
+  std::unordered_set<irep_idt> top_ports;
+  if(transition_system.main_symbol->type.id() == ID_module)
+  {
+    for(const auto &port :
+        to_module_type(transition_system.main_symbol->type).ports())
+      top_ports.insert(port.identifier());
+  }
   auto removable_driver =
-    [&symbols, &module, &transition_system](const equal_exprt &equality)
+    [&symbols, &module, &transition_system, &top_ports](
+      const equal_exprt &equality)
   {
     const auto &lhs = equality.lhs();
     const auto *symbol = symbols.lookup(lhs.get(ID_identifier));
@@ -110,8 +156,9 @@ static std::unordered_set<irep_idt> reduce_to_cone(
     // A bound child input port is defined by its port connection.
     // Other inputs are free or constrained.
     if(
-      symbol->is_input && (lhs.id() != ID_symbol ||
-                           !is_bound_child_input(transition_system, *symbol)))
+      symbol->is_input &&
+      (lhs.id() != ID_symbol ||
+       !is_bound_child_input(transition_system, *symbol, top_ports)))
     {
       return false;
     }
@@ -301,18 +348,7 @@ static property_checker_resultt ic3_on(
                        << messaget::eom;
     }
 
-    std::vector<irep_idt> removed;
-    for(const auto &[identifier, symbol] : system.symbol_table.symbols)
-      if(
-        symbol.module == system.main_symbol->name && !symbol.is_type &&
-        !symbol.is_macro && !symbol.is_property &&
-        identifier != system.main_symbol->name &&
-        retained.count(identifier) == 0)
-      {
-        removed.push_back(identifier);
-      }
-    for(const auto &identifier : removed)
-      system.symbol_table.remove(identifier);
+    prune_symbol_table(system, retained);
   }
 
   const auto reduced_result =

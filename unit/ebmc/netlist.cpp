@@ -6,6 +6,7 @@
 #include <ebmc/netlist.h>
 #include <testing-utils/use_catch.h>
 #include <trans-netlist/netlist.h>
+#include <trans-word-level/next_symbol.h>
 #include <verilog/sva_expr.h>
 #include <verilog/verilog_expr.h>
 
@@ -148,4 +149,86 @@ SCENARIO("IC3 shows variables of struct and union tag type")
   REQUIRE(vcd.find("$var wire 3 main.u u [2:0] $end\n") != std::string::npos);
   REQUIRE(vcd.find("\nb101 main.s\n") != std::string::npos);
   REQUIRE(vcd.find("\nb101 main.u\n") != std::string::npos);
+}
+
+SCENARIO("IC3 COI prunes large flattened modules without quadratic erasure")
+{
+  transition_systemt system;
+  module_typet module_type;
+  module_type.ports().emplace_back("main.d", "d", bool_typet{}, ID_input);
+  symbolt module{"main", module_type, ID_Verilog};
+  module.module = module.name;
+  REQUIRE_FALSE(system.symbol_table.add(module));
+  system.main_symbol = &system.symbol_table.lookup_ref("main");
+
+  symbolt d{"main.d", bool_typet{}, ID_Verilog};
+  d.base_name = "d";
+  d.is_input = true;
+  d.module = module.name;
+  REQUIRE_FALSE(system.symbol_table.add(d));
+
+  // A bound child input port outside the cone should be removable, while a
+  // top-level port with an equality constraint is not treated as a child port.
+  symbolt child_in{"main.u_sub.in", bool_typet{}, ID_Verilog};
+  child_in.base_name = "in";
+  child_in.is_input = true;
+  child_in.module = module.name;
+  REQUIRE_FALSE(system.symbol_table.add(child_in));
+  system.verilog_bound_input_ports.insert(child_in.name);
+  system.verilog_bound_input_ports.insert(d.name);
+
+  symbolt q{"main.q", bool_typet{}, ID_Verilog};
+  q.base_name = "q";
+  q.is_state_var = true;
+  q.module = module.name;
+  REQUIRE_FALSE(system.symbol_table.add(q));
+
+  // Unrelated type, macro, property and foreign-module symbols stay intact.
+  symbolt type_sym{"main.t", bool_typet{}, ID_Verilog};
+  type_sym.base_name = "t";
+  type_sym.is_type = true;
+  type_sym.module = module.name;
+  REQUIRE_FALSE(system.symbol_table.add(type_sym));
+
+  symbolt other{"other.w", bool_typet{}, ID_Verilog};
+  other.base_name = "w";
+  other.module = "other";
+  REQUIRE_FALSE(system.symbol_table.add(other));
+
+  exprt::operandst invars;
+  constexpr std::size_t unused_count = 10000;
+  invars.reserve(unused_count + 1);
+  invars.push_back(equal_exprt{child_in.symbol_expr(), d.symbol_expr()});
+  for(std::size_t i = 0; i < unused_count; ++i)
+  {
+    symbolt w{"main.unused_" + std::to_string(i), bool_typet{}, ID_Verilog};
+    w.base_name = "unused_" + std::to_string(i);
+    w.module = module.name;
+    REQUIRE_FALSE(system.symbol_table.add(w));
+    invars.push_back(equal_exprt{w.symbol_expr(), d.symbol_expr()});
+  }
+
+  system.trans_expr = transt{
+    ID_trans,
+    conjunction(invars),
+    equal_exprt{q.symbol_expr(), false_exprt{}},
+    equal_exprt{next_symbol_exprt{q.name, q.type}, q.symbol_expr()},
+    typet{}};
+
+  ebmc_propertiest properties;
+  auto &p = properties.properties.emplace_back();
+  p.identifier = p.name = "main.p";
+  p.original_expr = p.normalized_expr =
+    sva_always_exprt{equal_exprt{q.symbol_expr(), false_exprt{}}};
+
+  cmdlinet options;
+  const char *args[] = {"ebmc", "--ic3", "--coi"};
+  REQUIRE_FALSE(options.parse(3, args, EBMC_OPTIONS));
+  null_message_handlert messages;
+  auto result = ic3_property_checker(options, system, properties, messages);
+  REQUIRE(result.properties.front().is_proved());
+  // The original system passed by caller remains untouched for witness checks.
+  REQUIRE(system.symbol_table.has_symbol("main.unused_0"));
+  REQUIRE(system.symbol_table.has_symbol("main.t"));
+  REQUIRE(system.symbol_table.has_symbol("other.w"));
 }
