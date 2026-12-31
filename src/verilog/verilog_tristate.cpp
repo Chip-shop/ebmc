@@ -1307,11 +1307,19 @@ void verilog_resolve_nets(
     auto observed =
       typecast_exprt::conditional_cast(to_bitvector(visible), word);
     auto different = bitxor_exprt{std::move(observed), known_ones};
-    trans.invar().add_to_operands(simplify_expr(
+    auto constraint = simplify_expr(
       equal_exprt{
         bitand_exprt{std::move(different), bitnot_exprt{unknown}},
         word.all_zeros_expr()},
-      ns));
+      ns);
+    // Exclude resolution, partial drives and nets already bound to a
+    // feedback wire while evaluating their own driver.
+    const auto &sources = rtl.resolved_nets.at(net.name);
+    if(
+      rtl.ambiguous_drives.count(net.name) && !logic_nets.count(net.name) &&
+      sources.size() == 1 && sources.front().slice.width() == word.get_width())
+      constraint.set(verilog_masked_sample, net.name);
+    trans.invar().add_to_operands(std::move(constraint));
   };
   lookup = [&](const irep_idt &id, bool physical) -> exprt
   {

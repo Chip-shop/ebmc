@@ -16,6 +16,10 @@ class symbol_table_baset;
 class transt;
 class verilog_rtlt;
 
+/// The sole, whole-net driver constrains only the known bits of this symbol.
+/// Record the target independently of the simplified constraint's shape.
+inline constexpr char verilog_masked_sample[] = "#verilog_masked_sample";
+
 bool is_tristate_switch(const irep_idt &);
 bool is_verilog_drive_operator(const irep_idt &);
 bool is_verilog_unknown_literal(const exprt &, bool release_only = false);
