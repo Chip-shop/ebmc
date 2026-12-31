@@ -8076,6 +8076,13 @@ static bool drive_sources(
       drive_sources(op, sources, release_only);
     return true;
   }
+  if(value.id() == ID_function_call)
+  {
+    const auto &call = to_function_call_expr(value);
+    const auto name = to_verilog_identifier_expr(call.function()).base_name();
+    if(name == "$signed" || name == "$unsigned")
+      return drive_sources(call.arguments().front(), sources, release_only);
+  }
   if(is_verilog_unknown_literal(value, release_only))
     return true;
   if(value.id() == ID_symbol)
@@ -8758,6 +8765,7 @@ void verilog_rtl_buildert::finish_net_drivers()
 
   collapse_inout_drivers();
   std::set<irep_idt> resolved, may_release, overlaps, full, inouts;
+  std::set<irep_idt> drive_roots;
   std::map<irep_idt, std::set<irep_idt>> dependencies;
   for(const auto &group : rtl.inout_groups)
     for(const auto &bit : group.second)
@@ -8802,7 +8810,7 @@ void verilog_rtl_buildert::finish_net_drivers()
     for(const auto &d : entry.second)
     {
       if(drive_sources(d.drive.value, sources))
-        resolved.insert(entry.first);
+        drive_roots.insert(entry.first);
       if(has_subexpr(
            d.drive.value,
            [](const exprt &op) { return is_verilog_unknown_literal(op); }))
@@ -8869,7 +8877,102 @@ void verilog_rtl_buildert::finish_net_drivers()
         }
     }
   };
-  propagate(resolved, dependents, false);
+
+  // Ordinary binary wires do not enter resolved_nets. Fold their bounds
+  // checks before sampling a mux arm could introduce a fresh input.
+  auto comparison = [&](const exprt &value) -> std::optional<bool>
+  {
+    const auto &e = skip_typecast(value);
+    const auto &id = e.id();
+    if(id != ID_lt && id != ID_le && id != ID_gt && id != ID_ge)
+      return {};
+
+    // verilog_four_state_value assumes binary leaves. Leave potentially
+    // resolved operands to the evaluator with the actual net masks.
+    // Avoid expanding nested muxes into large planes just to try a fold.
+    const auto &type = e.operands().front().type();
+    if(
+      (!is_signed_or_unsigned_bitvector(type) && !is_four_valued(type)) ||
+      tree_size_exceeds(e, auxiliary_plane_threshold) ||
+      has_unknown_literal(e) ||
+      has_subexpr(
+        e,
+        [&](const exprt &v)
+        {
+          return v.id() == ID_if ||
+                 (v.id() == ID_symbol && resolved.count(v.get(ID_identifier)));
+        }))
+      return {};
+    const auto result = verilog_four_state_value(e, ns, {});
+    const bv_typet bit{1};
+    if(bval(result) == bit.all_zeros_expr() && aval(result).is_constant())
+      return aval(result) == bit.all_ones_expr();
+    return {};
+  };
+
+  std::map<irep_idt, bool> guards;
+  // Removing the last X/Z from a driver may make another guard binary.
+  // Keep physical resolution and conflicting drivers independent of literals.
+  const auto physical = std::move(resolved);
+  for(;;)
+  {
+    resolved = physical;
+    resolved.insert(drive_roots.begin(), drive_roots.end());
+    propagate(resolved, dependents, false);
+    for(auto &[id, drivers] : net_drivers)
+    {
+      if(drivers.size() != 1 || resolved.count(id))
+        continue;
+      auto &drive = drivers.front().drive;
+      const auto result = comparison(drive.value);
+      if(
+        result && drive.slice.width() == 1 &&
+        verilog_bits_opt(ns.lookup(id).type) == 1)
+      {
+        drive.value = verilog_from_integer(*result, drive.value.type());
+        guards.emplace(id, *result);
+      }
+    }
+
+    bool changed = false;
+    for(auto it = rtl.literal_nets.begin(); it != rtl.literal_nets.end();)
+    {
+      bool literal = false, driven = false;
+      for(auto &d : net_drivers.at(*it))
+      {
+        dag_rewritert fold{
+          [&](const exprt &e) -> exprt
+          {
+            if(e.id() != ID_if)
+              return e;
+            const auto &mux = to_if_expr(e);
+            const auto &test = skip_typecast(mux.cond());
+            const auto guard = guards.find(test.get(ID_identifier));
+            auto result = comparison(test);
+            if(test.id() == ID_symbol && guard != guards.end())
+              result = guard->second;
+            if(!result)
+              return e;
+            return typecast_exprt::conditional_cast(
+              *result ? mux.true_case() : mux.false_case(), e.type());
+          }};
+        d.drive.value = fold(d.drive.value);
+        literal |= has_unknown_literal(d.drive.value);
+        driven |= drive_sources(d.drive.value, dependencies.at(*it));
+      }
+      if(literal)
+        ++it;
+      else
+      {
+        if(!driven)
+          changed |= drive_roots.erase(*it) != 0;
+        it = rtl.literal_nets.erase(it);
+      }
+    }
+    if(!changed)
+      break;
+  }
+
   propagate(rtl.literal_nets, dependents, false);
   propagate(may_release, release_dependents, true);
   for(const auto &entry : net_drivers)

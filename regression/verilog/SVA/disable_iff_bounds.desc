@@ -1,0 +1,12 @@
+CORE
+disable_iff_bounds.sv
+--bound 3
+^\[main\.same\] .*: PROVED up to bound 3$
+^\[main\.later\] .*: PROVED up to bound 3$
+^\[main\.fail_later\] .*: REFUTED$
+^\[main\.boundary\] .*: REFUTED$
+^\[main\.known\] .*: PROVED up to bound 3$
+^\[main\.unknown_x\] .*: REFUTED$
+^\[main\.unknown_z\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
