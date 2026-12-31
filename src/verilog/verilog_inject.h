@@ -15,6 +15,7 @@ Author: EBMC contributors
 #ifndef CPROVER_VERILOG_VERILOG_INJECT_H
 #define CPROVER_VERILOG_VERILOG_INJECT_H
 
+#include <util/expr.h>
 #include <util/symbol.h>
 
 #include <map>
@@ -23,6 +24,7 @@ Author: EBMC contributors
 
 struct verilog_elaborationt;
 class message_handlert;
+class transition_systemt;
 
 /// One item: its text and the base name of the module that gets it.
 struct verilog_injected_itemt
@@ -64,7 +66,25 @@ struct verilog_injectiont
   std::vector<symbolt> properties;
   /// the post-order index of the instance of each property
   std::vector<std::size_t> owners;
+
+  /// State that the properties read: new wires and registers. Each
+  /// conjunct defines one of them, as `symbol == value` in the state
+  /// invariant and in the initial states, and as `next(symbol) == value`
+  /// in the transition relation.
+  struct monitort
+  {
+    std::vector<symbolt> symbols;
+    exprt::operandst invar, init, trans;
+  } monitor;
 };
+
+/// Adds the monitor to a model of the elaboration. Every run of the model
+/// keeps its values: a constraint may only define a new symbol, from the
+/// current state, without a combinational cycle, and an initial value is
+/// constant. Throws verilog_injection_unsupportedt otherwise.
+void verilog_inject_monitor(
+  const verilog_injectiont::monitort &,
+  transition_systemt &);
 
 /// Type checks the items in every instance of their module, builds
 /// their RTL form and converts them. The given elaboration is not
