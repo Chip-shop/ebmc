@@ -844,3 +844,35 @@ SCENARIO("RTL construction with blocking assignments")
     }
   }
 }
+
+TEST_CASE("Binary wire comparison bounds", "[verilog]")
+{
+  const auto rtl = rtl_of(R"(
+    module main(input [127:0] x);
+      wire lower = $signed(x[2:0]) >= -5'sd4;
+      wire upper = $signed(x[2:0]) > 5'sd3;
+      wire negative = $signed({1'b1, x[2:0]}) <= -5'sd1;
+      wire one = $signed(x[0]) < 2'sd1;
+      wire masked = (x[7:0] & 8'h07) <= 8'd7;
+      wire wide = x[63:0] < 65'h1_00000000_00000000;
+      wire [2:0] selected = wide ? x[2:0] : 3'bxxx;
+      wire chained = selected <= 3'd7;
+      wire huge = {1'b0, x} >= 129'h1_00000000_00000000_00000000_00000000;
+      wire sign_bit = $signed(x[2:0]) >= 5'sd0;
+      wire edge_bit = $signed(x[0]) < 2'sd0;
+      wire limit = x[127:0] < 128'hffffffff_ffffffff_ffffffff_ffffffff;
+    endmodule
+  )");
+  auto value = [&](const std::string &name)
+  {
+    return rtl.identifier_map.at("Verilog::$root.main." + name)
+      .begin()
+      ->second.value;
+  };
+  for(auto name : {"lower", "negative", "one", "masked", "wide", "chained"})
+    CHECK(value(name) == verilog_from_integer(1, value(name).type()));
+  for(auto name : {"upper", "huge"})
+    CHECK(value(name) == verilog_from_integer(0, value(name).type()));
+  for(auto name : {"sign_bit", "edge_bit", "limit"})
+    CHECK_FALSE(peel_typecasts(value(name)).is_constant());
+}

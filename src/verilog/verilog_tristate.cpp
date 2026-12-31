@@ -225,6 +225,81 @@ constexpr std::size_t public_projection_nodes = 64;
 constexpr std::size_t flattened_memory_bits = 256;
 using share_planet = std::function<exprt(exprt)>;
 
+/// Bounds on a binary data plane, interpreted with the comparison's sign.
+/// Extracts and other opaque values have the full range of their width.
+struct boundst
+{
+  mp_integer min, max;
+};
+
+boundst bounds(const exprt &bits, bool sign)
+{
+  const auto width = width_of(bits);
+  if(width == 0)
+    return {0, 0};
+  if(bits.is_constant() && bits.type().id() != ID_bool)
+  {
+    auto n = bvrep2integer(to_constant_expr(bits).get_value(), width, sign);
+    return {n, n};
+  }
+  if(bits.id() == ID_typecast || bits.id() == ID_zero_extend)
+  {
+    const auto &src = bits.operands().front();
+    if(src.type().id() == ID_bv || is_signed_or_unsigned_bitvector(src.type()))
+    {
+      const auto from = width_of(src);
+      if(from == width)
+        return bounds(src, sign);
+      if(from < width)
+      {
+        // Widen according to the source. An unsigned view of a sign
+        // extension can wrap across zero, so fall back to the full range.
+        if(bits.id() == ID_zero_extend || src.type().id() != ID_signedbv)
+          return bounds(src, false);
+        if(sign)
+          return bounds(src, true);
+      }
+    }
+  }
+  if(bits.id() == ID_concatenation)
+  {
+    boundst result{0, 0};
+    for(const auto &part : bits.operands())
+    {
+      const auto size = width_of(part);
+      if(size == 0)
+        continue;
+      const auto field = bounds(part, sign);
+      sign = false; // only the most significant field carries the sign
+      result.min = (result.min << size) + field.min;
+      result.max = (result.max << size) + field.max;
+    }
+    return result;
+  }
+  const auto ones = power(2, width) - 1;
+  auto mask = ones;
+  // Four-state AND lowers to ~(~a | ~b) when both masks vanish.
+  const bool inverted =
+    bits.id() == ID_bitnot && bits.operands().front().id() == ID_bitor;
+  if(bits.id() == ID_bitand || inverted)
+  {
+    const auto &op = inverted ? bits.operands().front() : bits;
+    for(const auto &arg : op.operands())
+      if(arg.is_constant())
+      {
+        auto n = bvrep2integer(to_constant_expr(arg).get_value(), width, false);
+        mask = std::min(mask, inverted ? ones - n : n);
+      }
+  }
+  if(sign)
+  {
+    const auto high = power(2, width - 1);
+    if(mask >= high)
+      return {-high, mask - high};
+  }
+  return {0, mask};
+}
+
 class driver_valuet
 {
 public:
@@ -252,6 +327,9 @@ private:
   {
     auto data = share(aval(result));
     auto mask = share(bval(result));
+    // A bit select can simplify to a cast of Boolean false.
+    if(skip_typecast(mask).is_false())
+      mask = to_bv_type(mask.type()).all_zeros_expr();
     return concatenation_exprt{
       {std::move(mask), std::move(data)}, result.type()};
   }
@@ -350,6 +428,32 @@ private:
         v.type() =
           lower_to_aval_bval(verilog_signedbv_typet{aval_bval_width(v.type())});
       op.operands()[i] = std::move(v);
+    }
+    if(id == ID_lt || id == ID_le || id == ID_gt || id == ID_ge)
+    {
+      // IEEE 1800 11.4.4: even a single X/Z makes the relation unknown.
+      const auto &lhs = op.operands()[0], &rhs = op.operands()[1];
+      const auto zeros = bv_typet{aval_bval_width(lhs.type())}.all_zeros_expr();
+      if(
+        lhs.type().full_eq(rhs.type()) && bval(lhs) == zeros &&
+        bval(rhs) == zeros)
+      {
+        const bool sign = aval_bval_underlying(lhs.type()).id() == ID_signedbv;
+        auto l = bounds(aval(lhs), sign), r = bounds(aval(rhs), sign);
+        // Normalize to < or <=.
+        if(id == ID_gt || id == ID_ge)
+          std::swap(l, r);
+        const bool strict = id == ID_lt || id == ID_gt;
+        const bool yes = strict ? l.max < r.min : l.max <= r.min;
+        const bool no = strict ? l.min >= r.max : l.min > r.max;
+        if(yes || no)
+        {
+          const bv_typet bit{1};
+          return pack(
+            yes ? bit.all_ones_expr() : bit.all_zeros_expr(),
+            bit.all_zeros_expr());
+        }
+      }
     }
     if(id == ID_not)
     {
@@ -465,14 +569,17 @@ private:
     }
     else if(id == ID_if)
       return conditional(to_if_expr(e), width);
-    else if(id == ID_function_call && has_unknown_literal(e))
+    else if(id == ID_function_call)
     {
       // System functions only: calls of others have been inlined.
       auto call = to_function_call_expr(e);
-      auto &argument = call.arguments().front();
       const auto name = to_verilog_identifier_expr(call.function()).base_name();
       if(name == "$signed" || name == "$unsigned")
-        return value(typecast_exprt{argument, e.type()});
+        return value(typecast_exprt{call.arguments().front(), e.type()});
+      if(!has_unknown_literal(e))
+        return aval_bval_conversion(
+          to_bitvector(lower(e)), encoded_type(width));
+      auto &argument = call.arguments().front();
       if(has_width(argument))
         argument = value(argument);
       return aval_bval_conversion(lower(call), encoded_type(width));
@@ -1414,8 +1521,12 @@ void verilog_resolve_nets(
       released =
         share_mask(simplify_expr(bitand_exprt{data, unknown}, ns), "released");
     unknown = share_mask(std::move(unknown), "unknown");
+    // Keep proved constants in both the public equation and the cached
+    // drive. Re-projecting the original expression can revive dead inputs.
+    const bool constant =
+      unknown == word.all_zeros_expr() && data.is_constant();
     if(
-      !physical && rtl.ambiguous_drives.count(id) &&
+      !constant && !physical && rtl.ambiguous_drives.count(id) &&
       source->second.size() == 1 &&
       source->second.front().slice.width() == width &&
       fits_tree(source->second.front().value, public_projection_nodes) &&
@@ -1449,7 +1560,7 @@ void verilog_resolve_nets(
         std::move(released),
         bitand_exprt{std::move(visible), bitnot_exprt{unknown}}},
       ns);
-    value = pack(public_data, unknown);
+    value = pack(constant ? data : public_data, unknown);
     active.erase({id, physical});
     auto inserted = cache.emplace(id, value);
     if(!inserted.second)
