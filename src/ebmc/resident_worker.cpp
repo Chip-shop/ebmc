@@ -176,6 +176,7 @@ const std::set<std::string> open_options = {
   "libdir",
   "libext",
   "systemverilog",
+  "lazy-elaboration",
   "top",
   "module",
   "reset",
@@ -196,6 +197,7 @@ const std::set<std::string> check_options = {
   "old-ic3",
   "aig",
   "property",
+  "cutpoint",
   "p",
   "bitwuzla",
   "boolector",
@@ -243,6 +245,7 @@ resident_open_optionst open_options_of(const cmdlinet &cmdline)
 {
   resident_open_optionst options;
   options.files = cmdline.args;
+  options.lazy_elaboration = cmdline.isset("lazy-elaboration");
   for(auto option : {"I", "incdir"})
     for(auto &v : values(cmdline, option))
       options.include_paths.push_back(v);
@@ -308,6 +311,7 @@ resident_check_requestt check_request_of(const cmdlinet &cmdline)
   if(cmdline.isset("bound"))
     request.bound = number(cmdline.get_value("bound"), "BMC bound");
   request.properties = values(cmdline, "property");
+  request.cutpoints = values(cmdline, "cutpoint");
   if(cmdline.isset('p'))
     request.expression = cmdline.get_value('p');
   for(auto solver :

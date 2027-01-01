@@ -90,6 +90,9 @@ property_checker_resultt property_checker(
 /// Is the IC3 engine selected? --new-ic3 is a synonym of --ic3.
 bool ic3_requested(const cmdlinet &);
 
+/// An inspection or output mode that takes precedence over checking.
+const char *inspection_mode(const cmdlinet &);
+
 /// Rejects --coi-cert-dir unless IC3 uses a cone of influence, and
 /// --coi-seed unless the options select IC3 or k-induction in
 /// the dispatch order of property_checker, with strict certification and no

@@ -9,12 +9,28 @@ Author: EBMC contributors
 #include "typed_frontend.h"
 
 #include <ebmc/ebmc_error.h>
+#include <ebmc/transition_system.h>
 
 #include "verilog_frontend_attrs.h"
 #include "verilog_typecheck_base.h"
 
 #include <algorithm>
 #include <set>
+
+void typed_frontend_queryt::refine(
+  const expand_conet &request,
+  message_handlert &handler)
+{
+  if(full)
+    throw ebmc_errort{} << "exact lowering returned an abstract model";
+  const auto previous = required.size();
+  required.insert(request.symbols.begin(), request.symbols.end());
+  full = !defer_assumptions && required.size() == previous;
+  defer_assumptions = false;
+  messaget{handler}.statistics()
+    << "Lazy elaboration: " << (full ? "exact replay" : "refining") << ", "
+    << required.size() - previous << " new driver roots" << messaget::eom;
+}
 
 // Constructed on first use, so that static objects may register.
 static std::vector<typed_frontendt *> &registry()

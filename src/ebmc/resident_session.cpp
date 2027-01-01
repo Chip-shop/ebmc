@@ -37,6 +37,7 @@ struct resident_sessiont::designt
   std::optional<verilog_instance_ordert> order;
   /// the typed front end and its session, or null for the native one
   typed_frontendt *frontend = nullptr;
+  std::unique_ptr<typed_frontend_designt> lazy;
   std::unique_ptr<typed_frontend_sessiont> session;
   // declared last: refers to nothing above
   transition_systemt transition_system;
@@ -239,6 +240,7 @@ std::vector<std::string> arguments(const resident_check_requestt &request)
   if(request.bound.has_value())
     add(result, "--bound", std::to_string(*request.bound));
   add(result, "--property", request.properties);
+  add(result, "--cutpoint", request.cutpoints);
   if(request.solver.has_value())
   {
     if(solvers.count(*request.solver) == 0)
@@ -369,7 +371,8 @@ bool resident_sessiont::poisoned() const
 
 irep_idt resident_sessiont::top() const
 {
-  return design->transition_system.main_symbol->name;
+  return design->lazy ? design->lazy->top()
+                      : design->transition_system.main_symbol->name;
 }
 
 std::variant<std::unique_ptr<resident_sessiont>, resident_errort>
@@ -438,6 +441,23 @@ try
         << "--undriven expects const or seq";
     }
 
+    if(options.lazy_elaboration)
+    {
+      if(!all_verilog || !new_design->frontend)
+        return bad_request("lazy elaboration needs a typed Verilog frontend");
+      if(options.prepare || options.undriven_reporter ||
+         !options.undriven_overrides.empty() || options.slang_multi_clock ||
+         options.slang_clock_mode == resident_open_optionst::clock_modet::multi)
+        return bad_request("lazy elaboration needs an unprepared cycle model");
+      new_design->lazy =
+        new_design->frontend->open_lazy(cmdline, message_handler);
+      if(!new_design->lazy)
+        return bad_request("frontend does not support lazy elaboration");
+      // Each request has a different relation, so solver frames cannot persist.
+      new_design->live = false;
+      return std::unique_ptr<resident_sessiont>(
+        new resident_sessiont(std::move(new_design)));
+    }
     std::optional<transition_systemt> transition_system;
     if(all_verilog)
     {
@@ -533,7 +553,43 @@ try
   error_recordert recorder{caller_message_handler};
   // EBMC may cast its message handler to ui_message_handlert
   ui_message_handlert message_handler{recorder};
-  auto result = run_check(request, message_handler, model);
+  typed_frontend_queryt query;
+  if(design->lazy)
+  {
+    if(model && request.lowering)
+      query = *request.lowering;
+    else
+    {
+      using engine = resident_check_requestt::enginet;
+      query.full = model || request.expression || request.properties.empty() ||
+                   (!request.coi && !request.coi_seed) ||
+                   (request.engine != engine::IC3 &&
+                    request.engine != engine::NEW_IC3 &&
+                    request.engine != engine::K_INDUCTION);
+      query.properties = request.properties;
+      query.cuts = request.cutpoints;
+      query.cli_cuts = !request.cutpoints.empty();
+      query.defer_assumptions = request.lazy_assumptions;
+    }
+    for(const auto &item : request.inject)
+      query.inject.push_back({item.module, item.item});
+  }
+  auto result = [&]() -> std::variant<resident_check_resultt, resident_errort>
+  {
+    for(;;)
+    {
+      try
+      {
+        return run_check(request, message_handler, model, query);
+      }
+      catch(const expand_conet &more)
+      {
+        if(!design->lazy || query.full)
+          return bad_request("unexpected request to expand an exact model");
+        query.refine(more, message_handler);
+      }
+    }
+  }();
   const auto state = is_poisoned ? resident_worker_statet::POISONED
                                  : resident_worker_statet::CLEAN;
   if(auto error = std::get_if<resident_errort>(&result))
@@ -556,7 +612,8 @@ std::variant<resident_check_resultt, resident_errort>
 resident_sessiont::run_check(
   const resident_check_requestt &request,
   message_handlert &message_handler,
-  std::optional<resident_modelt> *model)
+  std::optional<resident_modelt> *model,
+  typed_frontend_queryt &query)
 {
   if(is_poisoned)
     return errort{kindt::POISONED, "an earlier check failed; reopen", {}};
@@ -596,7 +653,38 @@ resident_sessiont::run_check(
 
     if(cmdline.isset("slang-multi-clock"))
       check_verilog_semantics_options(cmdline, model != nullptr);
-    auto transition_system = copy_model(design->transition_system);
+    if(!request.cutpoints.empty() && !design->lazy)
+      return bad_request("per-request cutpoints need lazy elaboration");
+    auto transition_system = [&]
+    {
+      if(!design->lazy)
+        return copy_model(design->transition_system);
+
+      verilog_ebmc_languaget language{cmdline, message_handler};
+      const bool inject = !request.inject.empty();
+      design->order.reset();
+      design->elaboration.reset();
+      design->session.reset();
+      if(inject)
+        language.elaboration = &design->elaboration;
+      language.typed_frontend = [&](const cmdlinet &, message_handlert &handler)
+      {
+        return design->lazy->lower(
+          query, handler, inject ? &design->session : nullptr);
+      };
+      auto system = language.transition_system();
+      if(!system)
+        throw bad_request("the options produce no model");
+      if(system->slot_trace)
+      {
+        cmdline.set("slang-multi-clock");
+        check_verilog_semantics_options(cmdline, model != nullptr);
+      }
+      if(design->elaboration)
+        design->order.emplace(*design->elaboration);
+      query.defer_assumptions = system->deferred_assumptions;
+      return std::move(*system);
+    }();
 
     std::optional<verilog_injectiont> injection;
     if(!request.inject.empty())

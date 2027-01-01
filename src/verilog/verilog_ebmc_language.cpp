@@ -1028,6 +1028,7 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
   }
 
   const auto semantics = typed ? typed->semantics : verilog_semanticst{};
+  auto boundary = typed ? std::move(typed->abstract_symbols) : std::set<irep_idt>{};
   if(elaboration != nullptr && top_level_modules.size() == 1)
   {
     auto result = typed ? std::move(*typed) : verilog_elaborationt{};
@@ -1058,8 +1059,15 @@ std::optional<transition_systemt> verilog_ebmc_languaget::transition_system(
     overrides,
     semantics);
 
-  if(typed && typed->clock_gate)
-    typed->clock_gate->apply(transition_system);
+  if(typed)
+  {
+    transition_system.abstract_symbols = std::move(boundary);
+    transition_system.deferred_assumptions = typed->deferred_assumptions;
+    transition_system.abstract_model = typed->abstract_model ||
+      typed->deferred_assumptions || !transition_system.abstract_symbols.empty();
+    if(typed->clock_gate)
+      typed->clock_gate->apply(transition_system);
+  }
 
   // --cutpoint given? Cut before the reset logic.
   if(cmdline.isset("cutpoint"))

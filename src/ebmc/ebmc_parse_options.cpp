@@ -376,6 +376,59 @@ int ebmc_parse_optionst::doit()
       // return do_two_phase_induction();
     }
 
+    if(cmdline.isset("lazy-elaboration") && !inspection_mode(cmdline) &&
+       !cmdline.isset("coi-cert-dir") && !cmdline.isset("liveness-to-safety") &&
+       !cmdline.isset("aig") && !cmdline.isset("bdd") &&
+       !cmdline.isset("dimacs") && !cmdline.isset("joint-induction") &&
+       (ic3_requested(cmdline) || cmdline.isset("k-induction")) &&
+       cmdline.isset("property") && !cmdline.isset('p'))
+    {
+      auto *frontend = find_typed_frontend(cmdline.get_value("frontend"));
+      if(!frontend)
+        throw ebmc_errort{} << "--lazy-elaboration needs a typed frontend";
+      frontend->check_options(cmdline);
+      auto design = frontend->open_lazy(cmdline, ui_message_handler);
+      if(!design)
+        throw ebmc_errort{} << "frontend does not support lazy elaboration";
+      typed_frontend_queryt query;
+      const auto &names = cmdline.get_values("property");
+      query.properties.assign(names.begin(), names.end());
+      const auto &cuts = cmdline.get_values("cutpoint");
+      query.cuts.assign(cuts.begin(), cuts.end());
+      query.cli_cuts = !query.cuts.empty();
+      query.defer_assumptions = cmdline.isset("coi-lazy-assumptions");
+      verilog_ebmc_languaget language{cmdline, ui_message_handler};
+      language.typed_frontend = [&](const cmdlinet &, message_handlert &handler)
+      {
+        auto typed = design->lower(query, handler, nullptr);
+        if(typed.semantics.multi_clock)
+          throw ebmc_errort{} << "event slots require word-level BMC";
+        return typed;
+      };
+
+      for(;;)
+      {
+        auto system = language.transition_system();
+        if(!system)
+          return 0;
+        query.defer_assumptions = system->deferred_assumptions;
+        auto properties = ebmc_propertiest::from_command_line(
+          cmdline, *system, ui_message_handler);
+        if(cmdline.isset("buechi"))
+          instrument_buechi(
+            *system, properties, ic3_requested(cmdline), ui_message_handler);
+        try
+        {
+          return property_checker(
+            cmdline, *system, properties, ui_message_handler).exit_code();
+        }
+        catch(const expand_conet &more)
+        {
+          query.refine(more, ui_message_handler);
+        }
+      }
+    }
+
     // get the transition system
     ebmc_languagest ebmc_languages{cmdline, ui_message_handler};
 
@@ -673,6 +726,7 @@ void ebmc_parse_optionst::help()
     " {y--coi-seed}                  \t keep only the general constraints connected to the properties (k-induction and IC3); refutations are certified on the full model\n"
     " {y--coi-lazy-assumptions}      \t refine assumption cones on demand with --coi or --coi-seed (IC3 and k-induction)\n"
     " {y--coi-lazy-assumptions-seed} {umode} \t initial assumptions: contained (default) or empty\n"
+    " {y--lazy-elaboration}          \t lower the selected property cone with a typed Verilog frontend\n"
     " {y--coi-cert-dir} {udir}       \t write the full netlist, the reduced one that the engine works on, and the map between them (full.aig, red.aig, coi.map) (IC3 with {y--coi} or {y--coi-seed})\n"
     "\n"
     "Methods:\n"

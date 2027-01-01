@@ -994,6 +994,30 @@ bool ic3_requested(const cmdlinet &cmdline)
   return cmdline.isset("ic3") || cmdline.isset("new-ic3");
 }
 
+const char *inspection_mode(const cmdlinet &cmdline)
+{
+  // the modes that return before checking: the front ends' output modes
+  // (no model), those of ebmc_parse_optionst::doit, and formula output
+  for(const char *mode :
+      {"preprocess",          "show-parse",       "show-modules",
+       "show-module-hierarchy", "show-rtl",       "show-symbol-table",
+       "modules-xml",         "json-modules",     "undriven-report",
+       "diatest",             "coverage",         "interpolation-word",
+       "interpolation-vmcai", "interpolation",    "compute-interpolant",
+       "2pi",                 "random-traces",    "random-trace",
+       "random-waveform",     "neural-liveness",  "ranking-function",
+       "show-properties",     "json-properties",  "btor2",
+       "smv-word-level",      "show-trans",       "verilog-rtl",
+       "verilog-netlist",     "show-varmap",      "show-ldg",
+       "show-netlist",        "dot-netlist",      "smv-netlist",
+       "aiger",               "cegar",            "compute-ct",
+       // formula output instead of a solver
+       "show-formula",        "smt2",             "outfile"})
+    if(cmdline.isset(mode))
+      return mode;
+  return nullptr;
+}
+
 void check_coi_seed_options(
   const cmdlinet &cmdline,
   const transition_systemt *transition_system)
@@ -1034,27 +1058,8 @@ void check_coi_seed_options(
     throw ebmc_errort() << "--coi-seed requires strict witness certification "
                            "(no --finite-prefix)";
 
-  // the modes that return before checking: the front ends' output modes
-  // (no model), those of ebmc_parse_optionst::doit, and formula output
-  for(const char *mode :
-      {"preprocess",          "show-parse",       "show-modules",
-       "show-module-hierarchy", "show-rtl",       "show-symbol-table",
-       "modules-xml",         "json-modules",     "undriven-report",
-       "diatest",             "coverage",         "interpolation-word",
-       "interpolation-vmcai", "interpolation",    "compute-interpolant",
-       "2pi",                 "random-traces",    "random-trace",
-       "random-waveform",     "neural-liveness",  "ranking-function",
-       "show-properties",     "json-properties",  "btor2",
-       "smv-word-level",      "show-trans",       "verilog-rtl",
-       "verilog-netlist",     "show-varmap",      "show-ldg",
-       "show-netlist",        "dot-netlist",      "smv-netlist",
-       "aiger",               "cegar",            "compute-ct",
-       // formula output instead of a solver
-       "show-formula",        "smt2",             "outfile"})
-  {
-    if(cmdline.isset(mode))
-      throw ebmc_errort() << "--coi-seed is not supported with --" << mode;
-  }
+  if(const auto *mode = inspection_mode(cmdline))
+    throw ebmc_errort() << "--coi-seed is not supported with --" << mode;
 
   if(!ic3 && !k_induction)
     throw ebmc_errort()
@@ -1271,6 +1276,15 @@ property_checker_resultt property_checker(
         p.witness_depth_hint.reset();
         p.witness_certificate = propertyt::witness_certificatet::NONE;
       }
+    // Even an unconnected omitted instance may contain a non-total
+    // constraint. Never publish a trace or certify a lasso on a slice.
+    if(transition_system.abstract_model)
+      for(const auto &p : result.properties)
+        if(!p.is_disabled() && !p.is_assumed() &&
+           (p.has_cti_trace() || p.has_witness_trace() ||
+            (p.is_exists_path() ? p.is_proved() || p.is_proved_with_bound()
+                                : p.is_refuted() || p.is_refuted_with_bound())))
+          throw expand_conet{};
     ebmc_propertiest::apply_requirements(result.properties);
     const namespacet ns{transition_system.symbol_table};
     certify_property_witnesses(
