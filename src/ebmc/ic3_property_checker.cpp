@@ -332,7 +332,6 @@ static property_checker_resultt ic3_on(
       selected,
       index,
       cmdline.isset("finite-prefix"),
-      seed,
       message_handler,
       [&](transition_systemt &model, ebmc_propertiest &attempt) {
         return run_ic3(options, model, attempt, message_handler);

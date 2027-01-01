@@ -466,7 +466,6 @@ property_checker_resultt lazy_assumption_check(
   ebmc_propertiest &properties,
   const cone_of_influence_indext &index,
   bool finite_prefix,
-  bool seed_connected,
   message_handlert &messages,
   const std::function<property_checker_resultt(
     transition_systemt &, ebmc_propertiest &)> &solve)
@@ -519,7 +518,6 @@ property_checker_resultt lazy_assumption_check(
     // initial values and any shared history. Never repeat the base traversal.
     cone.extend(contained);
 
-    bool exact = false;
     for(std::size_t iteration = 0;; ++iteration)
     {
       ebmc_propertiest attempt;
@@ -527,27 +525,18 @@ property_checker_resultt lazy_assumption_check(
         attempt.properties.push_back(a->property);
       attempt.properties.push_back(target);
       transition_systemt reduced;
-      if(exact)
-      {
-        reduced = system;
-        reduced.main_symbol =
-          &reduced.symbol_table.lookup_ref(system.main_symbol->name);
-      }
-      else
-      {
-        auto relation = cone.result();
-        relation.report(log);
-        reduced.symbol_table = context;
-        for(const auto &id : cone.retained())
-          if(const auto *symbol = system.symbol_table.lookup(id))
-            reduced.symbol_table.insert(*symbol);
-        reduced.main_symbol = &reduced.symbol_table.lookup_ref(main);
-        reduced.trans_expr = std::move(relation.trans);
-      }
+      auto relation = cone.result();
+      relation.report(log);
+      reduced.symbol_table = context;
+      for(const auto &id : cone.retained())
+        if(const auto *symbol = system.symbol_table.lookup(id))
+          reduced.symbol_table.insert(*symbol);
+      reduced.main_symbol = &reduced.symbol_table.lookup_ref(main);
+      reduced.trans_expr = std::move(relation.trans);
       log.statistics() << "Lazy COI [" << target.name << "] iter " << iteration
                        << ": used " << active.size() << '/' << assumptions.size()
                        << " assumptions" << messaget::eom;
-      const auto result = solve(reduced, attempt);
+      auto result = solve(reduced, attempt);
       if(result.status != property_checker_resultt::statust::VERIFICATION_RESULT)
         return result;
       const auto &checked = result.properties.back();
@@ -556,7 +545,7 @@ property_checker_resultt lazy_assumption_check(
       const bool witness =
         checked.is_exists_path() ? checked.is_proved() : checked.is_refuted();
       const bool step = checked.has_cti_trace();
-      if((!witness && !step) || exact)
+      if(!witness && !step)
       {
         target.copy_results_from(checked);
         break;
@@ -573,22 +562,28 @@ property_checker_resultt lazy_assumption_check(
       }
       if(blockers.empty())
       {
-        // Strict witnesses are certified by property_checker on the complete
-        // model. For a finite trace or a CTI, obtain a concrete assignment
-        // from the original engine, including disconnected constraints.
         require_drivers(system, cone.retained());
         if(system.abstract_model)
-          throw expand_conet{};
-        if(seed_connected && (finite_prefix || step))
         {
-          exact = true;
-          active.insert(active.end(), dropped.begin(), dropped.end());
-          dropped.clear();
-          continue;
+          guard_abstract_results(system, result);
+          target.copy_results_from(checked);
+          break;
         }
-        // Even an independently satisfiable predicate can connect a seed
-        // to inconsistent RTL. Restore those roots before lasso certification.
-        if(!dropped.empty() && (seed_connected || finite_prefix || step))
+
+        // A finite trace or CTI must include the joint assignment. Restore
+        // omitted constraints and their drivers but keep unrelated definitions
+        // projected away. Strict witnesses get a fresh certified assignment.
+        const bool trace_required = finite_prefix || step;
+        const bool omitted = cone.has_dropped_general_constraints();
+        if(trace_required && omitted)
+        {
+          cone.extend({}, true);
+          if(dropped.empty())
+            continue;
+        }
+        // A discharged predicate can still connect a strict seed to an
+        // inconsistent general constraint. Only then restore its roots.
+        if(!dropped.empty() && (trace_required || omitted))
           blockers = dropped;
         else
         {

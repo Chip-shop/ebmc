@@ -30,7 +30,6 @@ property_checker_resultt lazy_assumption_check(
   ebmc_propertiest &,
   const cone_of_influence_indext &,
   bool finite_prefix,
-  bool seed_connected,
   message_handlert &,
   const std::function<property_checker_resultt(
     transition_systemt &, ebmc_propertiest &)> &);

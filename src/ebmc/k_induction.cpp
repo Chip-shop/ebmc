@@ -24,7 +24,7 @@ Author: Daniel Kroening, daniel.kroening@inf.ethz.ch
 #include "resident_encoding.h"
 #include "solver_child_limit.h"
 
-#include <fstream>
+#include <algorithm>
 
 /*******************************************************************\
 
@@ -161,7 +161,6 @@ property_checker_resultt k_induction(
       properties_copy,
       index,
       finite_prefix,
-      coi_seed,
       message_handler,
       [&](transition_systemt &model, ebmc_propertiest &attempt) {
         k_inductiont(
@@ -281,10 +280,14 @@ void k_inductiont::operator()(bool try_invariant)
   // On a sliced query a cut often leaves a combinational identity. A
   // one-frame proof for every current state needs neither a base case nor
   // unrolling. SAT here says nothing about reachability or induction at k.
-  if(try_invariant && k > 0 && !properties.properties.back().is_exists_path())
+  if(try_invariant && k > 0)
   {
     induction_step(true);
-    if(properties.properties.back().is_proved())
+    if(std::all_of(
+         properties.properties.begin(), properties.properties.end(),
+         [](const auto &p) {
+           return p.is_assumed() || p.is_disabled() || p.is_proved();
+         }))
       return;
   }
 
@@ -372,7 +375,8 @@ void k_inductiont::induction_step(bool invariant_only)
   {
     if(
       p_it.is_disabled() || p_it.is_failure() || p_it.is_assumed() ||
-      p_it.is_unsupported() || p_it.is_proved())
+      p_it.is_unsupported() || p_it.is_proved() ||
+      (invariant_only && p_it.is_exists_path()))
     {
       continue;
     }

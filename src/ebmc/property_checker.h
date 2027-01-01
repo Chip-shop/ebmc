@@ -87,6 +87,12 @@ property_checker_resultt property_checker(
   ebmc_propertiest &,
   message_handlert &);
 
+/// Before publishing results from any engine, request concrete replay of
+/// reachability claims and suppress induction traces from abstract models.
+void guard_abstract_results(
+  const transition_systemt &,
+  property_checker_resultt &);
+
 /// Is the IC3 engine selected? --new-ic3 is a synonym of --ic3.
 bool ic3_requested(const cmdlinet &);
 

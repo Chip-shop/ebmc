@@ -143,10 +143,12 @@ SCENARIO("Lazy COI jointly synthesizes inputs without the dropped RTL")
   f.update(q, u);
   f.assume(u);
   f.assume(implies_exprt{valid, q});
+  f.options.set("coi-seed");
   REQUIRE(f.check(x).is_refuted());
   REQUIRE(f.saw("stage2_zero_rtl_cegis"));
   REQUIRE_FALSE(f.saw("rounds=1"));
   REQUIRE_FALSE(f.saw("stage3_targeted_full"));
+  REQUIRE_FALSE(f.saw("iter 1"));
 }
 
 SCENARIO("Lazy COI extracts an RTL conflict or a joint contradiction")
@@ -232,6 +234,73 @@ SCENARIO("A discharged assumption can connect a strict seed to inconsistent RTL"
   f.options.set("coi-seed");
   f.assume(or_exprt{y, u});
   REQUIRE(f.check(x).is_proved());
+}
+
+SCENARIO("A failed induction step refines only what can block the step")
+{
+  fixturet f;
+  const auto pending = f.signal("pending", false_exprt{});
+  const auto bad = f.signal("bad", false_exprt{});
+  const auto data = f.signal("data"), other = f.signal("other");
+  f.update(pending, false_exprt{});
+  f.update(bad, and_exprt{pending, data});
+  f.options.set("coi-seed");
+  f.system.abstract_model = true;
+  f.system.abstract_symbols = {other.identifier()};
+
+  SECTION("A discharged assumption needs neither a driver nor a concrete trace")
+  {
+    f.assume(implies_exprt{f.signal("valid"), other});
+    const auto result = f.check(not_exprt{bad}, true);
+    REQUIRE(result.is_inconclusive());
+    REQUIRE_FALSE(result.has_cti_trace());
+    REQUIRE_FALSE(result.has_witness_trace());
+    REQUIRE(f.saw("stage2_zero_rtl_cegis"));
+    REQUIRE_FALSE(f.saw("iter 1"));
+  }
+  SECTION("Deferred assumptions are requested before giving up")
+  {
+    f.system.deferred_assumptions = true;
+    REQUIRE_THROWS_AS(f.check(not_exprt{bad}, true), expand_conet);
+  }
+  SECTION("Only the missing input to the step is requested")
+  {
+    f.system.abstract_symbols.insert(data.identifier());
+    try
+    {
+      f.check(not_exprt{bad}, true);
+      FAIL("missing driver request");
+    }
+    catch(const expand_conet &request)
+    {
+      REQUIRE(request.symbols == std::set<irep_idt>{data.identifier()});
+    }
+  }
+  SECTION("A disconnected contradiction blocks an exact-model CTI")
+  {
+    f.system.abstract_model = false;
+    f.system.abstract_symbols.clear();
+    f.system.trans_expr.invar() = and_exprt{other, not_exprt{other}};
+    REQUIRE(f.check(not_exprt{bad}, true).is_proved());
+    REQUIRE(f.saw("iter 1"));
+  }
+}
+
+SCENARIO("Abstract reachability claims need replay even without traces")
+{
+  fixturet f;
+  f.system.abstract_model = true;
+  property_checker_resultt result{f.properties};
+  auto &goal = result.properties.emplace_back();
+  goal.original_expr = sva_cover_exprt{true_exprt{}};
+  goal.proved();
+  REQUIRE_THROWS_AS(guard_abstract_results(f.system, result), expand_conet);
+  goal.proved_with_bound(1);
+  REQUIRE_THROWS_AS(guard_abstract_results(f.system, result), expand_conet);
+  goal.refuted_with_bound(1);
+  REQUIRE_NOTHROW(guard_abstract_results(f.system, result));
+  goal.original_expr = sva_always_exprt{false_exprt{}};
+  REQUIRE_THROWS_AS(guard_abstract_results(f.system, result), expand_conet);
 }
 
 SCENARIO("Lazy COI includes discharged assumptions in a finite witness")

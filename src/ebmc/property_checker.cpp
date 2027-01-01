@@ -1069,6 +1069,32 @@ void check_coi_seed_options(
     throw ebmc_errort() << "--coi-seed requires native Verilog input";
 }
 
+void guard_abstract_results(
+  const transition_systemt &system,
+  property_checker_resultt &result)
+{
+  if(!system.abstract_model)
+    return;
+  for(auto &p : result.properties)
+  {
+    if(p.is_disabled() || p.is_assumed())
+      continue;
+    // An unconnected omitted instance may contain a non-total constraint.
+    // Reachability needs replay even when the engine did not export a trace.
+    if(
+      p.has_witness_trace() || p.engine_cube_trace ||
+      (p.is_exists_path() ? p.is_proved() || p.is_proved_with_bound()
+                          : p.is_refuted() || p.is_refuted_with_bound()))
+      throw expand_conet{};
+
+    // A failed step makes no reachability claim. Give deferred predicates
+    // a chance to block it, then keep just the inconclusive verdict.
+    if(p.has_cti_trace() && system.deferred_assumptions)
+      throw expand_conet{};
+    p.cti_trace.reset();
+  }
+}
+
 property_checker_resultt property_checker(
   const cmdlinet &cmdline,
   transition_systemt &transition_system,
@@ -1276,15 +1302,7 @@ property_checker_resultt property_checker(
         p.witness_depth_hint.reset();
         p.witness_certificate = propertyt::witness_certificatet::NONE;
       }
-    // Even an unconnected omitted instance may contain a non-total
-    // constraint. Never publish a trace or certify a lasso on a slice.
-    if(transition_system.abstract_model)
-      for(const auto &p : result.properties)
-        if(!p.is_disabled() && !p.is_assumed() &&
-           (p.has_cti_trace() || p.has_witness_trace() ||
-            (p.is_exists_path() ? p.is_proved() || p.is_proved_with_bound()
-                                : p.is_refuted() || p.is_refuted_with_bound())))
-          throw expand_conet{};
+    guard_abstract_results(transition_system, result);
     ebmc_propertiest::apply_requirements(result.properties);
     const namespacet ns{transition_system.symbol_table};
     certify_property_witnesses(
