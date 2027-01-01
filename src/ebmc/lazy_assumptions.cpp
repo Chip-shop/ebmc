@@ -467,16 +467,10 @@ void select_symbols(
 {
   const auto &main = source.main_symbol->name;
   const auto &table = source.symbol_table;
-  for(const auto &[module, id] : table.symbol_module_map)
-  {
-    const auto &symbol = table.lookup_ref(id);
-    if(
-      module != main || id == main || retained.count(id) || symbol.is_type ||
-      symbol.is_macro || symbol.is_property)
-      result.symbol_table.insert(symbol);
-  }
   for(const auto &[id, symbol] : table.symbols)
-    if(symbol.module.empty())
+    if(
+      symbol.module != main || id == main || retained.count(id) ||
+      symbol.is_type || symbol.is_macro || symbol.is_property)
       result.symbol_table.insert(symbol);
   result.main_symbol = &result.symbol_table.lookup_ref(main);
 }

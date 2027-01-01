@@ -143,6 +143,7 @@ property_checker_resultt k_induction(
   if(
     cone_of_influence && mode != lazy_assumption_modet::OFF &&
     (transition_system.abstract_model ||
+     coi_seed ||
      std::any_of(
        properties.properties.begin(), properties.properties.end(),
        [](const auto &p) { return p.is_assumed(); })) &&

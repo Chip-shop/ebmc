@@ -318,6 +318,7 @@ static property_checker_resultt ic3_on(
     coi && mode != lazy_assumption_modet::OFF &&
     !cmdline.isset("coi-cert-dir") &&
     (transition_system.abstract_model ||
+     (cmdline.isset("coi-seed") && cmdline.isset("finite-prefix")) ||
      std::any_of(
        selected.properties.begin(), selected.properties.end(),
        [](const auto &p) { return p.is_assumed(); })))

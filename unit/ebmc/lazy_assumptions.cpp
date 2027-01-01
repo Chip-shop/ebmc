@@ -209,6 +209,21 @@ SCENARIO("Lazy COI handles a step-only CTI and an existential goal")
   }
 }
 
+SCENARIO("A seeded finite witness needs disconnected constraints without assumptions")
+{
+  fixturet f;
+  const auto a = f.signal("a"), u = f.signal("u");
+  f.system.trans_expr.invar() = and_exprt{u, not_exprt{u}};
+  const char *args[] = {
+    "ebmc", "--coi-seed", "--coi-lazy-assumptions", "--finite-prefix"};
+  REQUIRE_FALSE(f.options.parse(4, args, EBMC_OPTIONS));
+  for(bool induction : {false, true})
+  {
+    f.properties.properties.clear();
+    REQUIRE(f.check(a, induction).is_proved());
+  }
+}
+
 SCENARIO("Lazy COI includes discharged assumptions in a finite witness")
 {
   fixturet f;
