@@ -128,14 +128,29 @@ void cone_of_influencet::collect_symbols(
   symbol_sett &current,
   symbol_sett &next)
 {
-  expr.visit_pre(
-    [&current, &next](const exprt &node)
-    {
-      if(node.id() == ID_symbol)
-        current.insert(to_symbol_expr(node).identifier());
-      else if(node.id() == ID_next_symbol)
-        next.insert(to_next_symbol_expr(node).identifier());
-    });
+  const auto collect = [&](const exprt &node)
+  {
+    if(node.id() == ID_symbol)
+      current.insert(to_symbol_expr(node).identifier());
+    else if(node.id() == ID_next_symbol)
+      next.insert(to_next_symbol_expr(node).identifier());
+  };
+  if(expr.type().id() != ID_range)
+    return expr.visit_pre(collect);
+
+  // The monitor decision DAG can have exponentially many paths.
+  std::unordered_set<const irept::dt *> seen;
+  std::vector<const exprt *> pending{&expr};
+  while(!pending.empty())
+  {
+    const auto &node = *pending.back();
+    pending.pop_back();
+    if(!seen.insert(&node.read()).second)
+      continue;
+    collect(node);
+    for(const auto &op : node.operands())
+      pending.push_back(&op);
+  }
 }
 
 /*******************************************************************\
@@ -221,11 +236,14 @@ static bool in_range(const equal_exprt &equality)
   if(type.id() != ID_range)
     return false;
 
+  std::unordered_set<const irept::dt *> seen;
   std::vector<const exprt *> pending{&equality.rhs()};
   while(!pending.empty())
   {
     const auto &value = *pending.back();
     pending.pop_back();
+    if(!seen.insert(&value.read()).second)
+      continue;
     if(value.type() != type)
       return false;
     if(value.id() == ID_if)

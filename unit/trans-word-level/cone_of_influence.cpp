@@ -33,6 +33,15 @@ SCENARIO("A total range monitor does not connect unrelated reset users")
     REQUIRE(cone_of_influence(tr, {reset}, {}, {}, true).trans == tr);
   }
 
+  SECTION("Shared monitor branches are visited once per node")
+  {
+    exprt branch = zero;
+    for(unsigned i = 0; i < 40; ++i)
+      branch = if_exprt{data, branch, branch};
+    tr.trans() = equal_exprt{next_symbol_exprt{state}, branch};
+    REQUIRE(cone_of_influence(tr, {data}).statistics.constraints_kept() == 0);
+  }
+
   SECTION("Two total writers can still conflict")
   {
     tr.trans() = and_exprt{update, equal_exprt{next_symbol_exprt{state}, zero}};
