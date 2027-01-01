@@ -458,22 +458,6 @@ assumptionst refine(
   return {};
 }
 
-/// Build only the selected symbol table. Preserve the original module order
-/// used by the netlist converter. Certification still sees the original.
-void select_symbols(
-  const transition_systemt &source,
-  transition_systemt &result,
-  const symbol_sett &retained)
-{
-  const auto &main = source.main_symbol->name;
-  const auto &table = source.symbol_table;
-  for(const auto &[id, symbol] : table.symbols)
-    if(
-      symbol.module != main || id == main || retained.count(id) ||
-      symbol.is_type || symbol.is_macro || symbol.is_property)
-      result.symbol_table.insert(symbol);
-  result.main_symbol = &result.symbol_table.lookup_ref(main);
-}
 } // namespace
 
 property_checker_resultt lazy_assumption_check(
@@ -492,6 +476,16 @@ property_checker_resultt lazy_assumption_check(
   for(const auto &p : properties.properties)
     if(p.is_assumed())
       assumptions.emplace_back(p, system, index);
+
+  // Index the non-signal context once. Subsequent attempts visit just
+  // the retained identifiers, even for a small goal on a flat design.
+  const auto &main = system.main_symbol->name;
+  symbol_tablet context;
+  for(const auto &[id, symbol] : system.symbol_table.symbols)
+    if(
+      symbol.module != main || id == main || symbol.is_type || symbol.is_macro ||
+      symbol.is_property)
+      context.insert(symbol);
 
   for(auto &target : properties.properties)
   {
@@ -543,7 +537,11 @@ property_checker_resultt lazy_assumption_check(
       {
         auto relation = cone.result();
         relation.report(log);
-        select_symbols(system, reduced, cone.retained());
+        reduced.symbol_table = context;
+        for(const auto &id : cone.retained())
+          if(const auto *symbol = system.symbol_table.lookup(id))
+            reduced.symbol_table.insert(*symbol);
+        reduced.main_symbol = &reduced.symbol_table.lookup_ref(main);
         reduced.trans_expr = std::move(relation.trans);
       }
       log.statistics() << "Lazy COI [" << target.name << "] iter " << iteration
