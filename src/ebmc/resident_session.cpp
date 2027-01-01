@@ -48,6 +48,7 @@ struct resident_sessiont::designt
     typed_frontend_queryt roots;
     resident_check_requestt::enginet engine;
     transition_systemt model;
+    ebmc_propertiest predicates;
   };
   std::list<projectiont> projections;
   // declared last: refers to nothing above
@@ -666,6 +667,7 @@ resident_sessiont::run_check(
       check_verilog_semantics_options(cmdline, model != nullptr);
     if(!request.cutpoints.empty() && !design->lazy)
       return bad_request("per-request cutpoints need lazy elaboration");
+    const ebmc_propertiest *cached = nullptr;
     auto transition_system = [&]
     {
       if(!design->lazy)
@@ -682,7 +684,7 @@ resident_sessiont::run_check(
       auto roots = query;
       auto &cache = design->projections;
       bool reusable = false;
-      if(!inject && query.inject.empty() && !query.full &&
+      if(!inject && !request.expression && query.inject.empty() && !query.full &&
          !query.predicate_only &&
          (query.cli_cuts ? request.cutpoints == query.cuts
                          : request.cutpoints.empty()) &&
@@ -704,6 +706,7 @@ resident_sessiont::run_check(
               cache.splice(cache.begin(), cache, it);
               log.status() << "Reusing resident cone" << messaget::eom;
               query.defer_assumptions = it->model.deferred_assumptions;
+              cached = &it->predicates;
               return copy_model(it->model);
             }
           }
@@ -711,8 +714,21 @@ resident_sessiont::run_check(
       }
       language.typed_frontend = [&](const cmdlinet &, message_handlert &handler)
       {
+        if(roots.properties != query.properties)
+        {
+          try
+          {
+            return design->lazy->lower(roots, handler, nullptr);
+          }
+          catch(const ebmc_errort &)
+          {
+            // A sibling outside the supported fragment must never prevent
+            // lowering the requested assertion on its own.
+            reusable = false;
+          }
+        }
         return design->lazy->lower(
-          roots, handler, inject ? &design->session : nullptr);
+          query, handler, inject ? &design->session : nullptr);
       };
       auto system = language.transition_system();
       if(!system)
@@ -731,7 +747,12 @@ resident_sessiont::run_check(
       {
         if(cache.size() == 2)
           cache.pop_back();
-        cache.push_front({std::move(roots), request.engine, copy_model(*system)});
+        cache.push_front(
+          {std::move(roots),
+           request.engine,
+           copy_model(*system),
+           ebmc_propertiest::from_transition_system(*system, message_handler)});
+        cached = &cache.front().predicates;
       }
       query.defer_assumptions = system->deferred_assumptions;
       return std::move(*system);
@@ -769,12 +790,26 @@ resident_sessiont::run_check(
             "the disable condition reads a register"};
     }
 
-    auto selected = properties(
-      cmdline,
-      transition_system,
-      injection,
-      design->order.has_value() ? &*design->order : nullptr,
-      message_handler);
+    ebmc_propertiest selected;
+    if(cached)
+    {
+      // A disabled sibling can still introduce history during instrument_past.
+      // Copy just this assertion and the full set of lowered assumptions.
+      for(const auto &p : cached->properties)
+        if(p.is_assumption() || p.name == query.properties.front())
+        {
+          selected.properties.push_back(p);
+          selected.properties.back().number = selected.properties.size() - 1;
+        }
+      selected.select_property(cmdline, message_handler);
+    }
+    else
+      selected = properties(
+        cmdline,
+        transition_system,
+        injection,
+        design->order.has_value() ? &*design->order : nullptr,
+        message_handler);
 
     if(model != nullptr)
     {
