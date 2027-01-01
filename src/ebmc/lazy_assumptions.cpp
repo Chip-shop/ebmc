@@ -579,17 +579,17 @@ property_checker_resultt lazy_assumption_check(
         require_drivers(system, cone.retained());
         if(system.abstract_model)
           throw expand_conet{};
-        if((finite_prefix || step) && (seed_connected || !dropped.empty()))
+        if(seed_connected && (finite_prefix || step))
         {
-          exact = seed_connected;
-          blockers = dropped;
-          if(exact)
-          {
-            active.insert(active.end(), dropped.begin(), dropped.end());
-            dropped.clear();
-            continue;
-          }
+          exact = true;
+          active.insert(active.end(), dropped.begin(), dropped.end());
+          dropped.clear();
+          continue;
         }
+        // Even an independently satisfiable predicate can connect a seed
+        // to inconsistent RTL. Restore those roots before lasso certification.
+        if(!dropped.empty() && (seed_connected || finite_prefix || step))
+          blockers = dropped;
         else
         {
           target.copy_results_from(checked);

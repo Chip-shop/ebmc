@@ -224,6 +224,16 @@ SCENARIO("A seeded finite witness needs disconnected constraints without assumpt
   }
 }
 
+SCENARIO("A discharged assumption can connect a strict seed to inconsistent RTL")
+{
+  fixturet f;
+  const auto x = f.signal("x"), y = f.signal("y"), u = f.signal("u");
+  f.system.trans_expr.invar() = and_exprt{y, not_exprt{y}};
+  f.options.set("coi-seed");
+  f.assume(or_exprt{y, u});
+  REQUIRE(f.check(x).is_proved());
+}
+
 SCENARIO("Lazy COI includes discharged assumptions in a finite witness")
 {
   fixturet f;
