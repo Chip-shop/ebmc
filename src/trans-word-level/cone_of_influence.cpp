@@ -43,7 +43,7 @@ public:
   std::function<bool(const exprt &)> total_rhs;
   std::function<bool(const equal_exprt &)> removable_driver;
   std::unordered_map<irep_idt, std::vector<std::size_t>> general_by_symbol;
-  std::vector<std::size_t> unconditional;
+  std::vector<std::size_t> unconditional, conditional;
   cone_of_influence_resultt::statisticst statistics;
 
   typedef std::unordered_set<irep_idt> symbol_sett;
@@ -607,6 +607,8 @@ cone_of_influencet::cone_of_influencet(
       continue;
     if(!seed_connected || (c.current_symbols.empty() && c.next_symbols.empty()))
       unconditional.push_back(i);
+    else
+      conditional.push_back(i);
     for(const auto *symbols : {&c.current_symbols, &c.next_symbols})
       for(const auto &symbol : *symbols)
         general_by_symbol[symbol].push_back(i);
@@ -651,7 +653,14 @@ cone_of_influence_indext::closuret::closuret(
   extend({});
 }
 
-void cone_of_influence_indext::closuret::extend(const exprt::operandst &seeds)
+bool cone_of_influence_indext::closuret::has_dropped_general_constraints() const
+{
+  return general_kept != index->unconditional.size() + index->conditional.size();
+}
+
+void cone_of_influence_indext::closuret::extend(
+  const exprt::operandst &seeds,
+  bool restore_general)
 {
   std::vector<irep_idt> worklist;
   const auto add = [&](const auto &ids)
@@ -666,6 +675,8 @@ void cone_of_influence_indext::closuret::extend(const exprt::operandst &seeds)
       if(kept.insert(i).second)
       {
         const auto &c = index->conjuncts[i];
+        if(!c.definitional)
+          ++general_kept;
         add(c.current_symbols);
         add(c.next_symbols);
       }
@@ -673,6 +684,8 @@ void cone_of_influence_indext::closuret::extend(const exprt::operandst &seeds)
 
   if(kept.empty())
     keep(index->unconditional);
+  if(restore_general)
+    keep(index->conditional);
   for(const auto &seed : seeds)
   {
     cone_of_influencet::symbol_sett current, next;

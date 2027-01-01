@@ -69,6 +69,12 @@ SCENARIO("Closures share a read-only index but grow independently")
   REQUIRE_FALSE(index.is_free("b"));
   REQUIRE_FALSE(index.is_free("w"));
   REQUIRE(index.definitions_of("q") == exprt::operandst{update});
+  REQUIRE(base.has_dropped_general_constraints());
+  base.extend({}, true);
+  REQUIRE_FALSE(base.has_dropped_general_constraints());
+  REQUIRE(base.result().statistics.constraints_kept() == 1);
+  REQUIRE(active.has_dropped_general_constraints());
   active.extend({b});
+  REQUIRE_FALSE(active.has_dropped_general_constraints());
   REQUIRE(active.result().trans == tr);
 }

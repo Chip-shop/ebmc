@@ -75,10 +75,14 @@ public:
     std::shared_ptr<const cone_of_influencet> index;
     std::unordered_set<irep_idt> symbols;
     std::unordered_set<std::size_t> kept;
+    std::size_t general_kept = 0;
     explicit closuret(std::shared_ptr<const cone_of_influencet>);
 
   public:
-    void extend(const exprt::operandst &seeds);
+    /// Restoring general constraints recovers the ordinary cone without
+    /// rebuilding the index or pulling in unrelated total definitions.
+    void extend(const exprt::operandst &seeds, bool restore_general = false);
+    bool has_dropped_general_constraints() const;
     const std::unordered_set<irep_idt> &retained() const
     {
       return symbols;
