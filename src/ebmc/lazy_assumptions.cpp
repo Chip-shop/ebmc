@@ -543,7 +543,9 @@ property_checker_resultt lazy_assumption_check(
       DATA_INVARIANT(
         checked.identifier == target.identifier, "engine kept the single goal");
       const bool witness =
-        checked.is_exists_path() ? checked.is_proved() : checked.is_refuted();
+        checked.is_exists_path()
+          ? (checked.is_proved() || checked.is_proved_with_bound())
+          : (checked.is_refuted() || checked.is_refuted_with_bound());
       const bool step = checked.has_cti_trace();
       if(!witness && !step)
       {
