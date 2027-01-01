@@ -36,6 +36,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "instrument_past.h"
 #include "joint_induction.h"
 #include "k_induction.h"
+#include "lazy_assumptions.h"
 #include "netlist.h"
 #include "old_ic3_engine.h"
 #include "report_results.h"
@@ -1008,6 +1009,19 @@ void check_coi_seed_options(
     (!ic3 || (!cmdline.isset("coi") && !cmdline.isset("coi-seed"))))
     throw ebmc_errort()
       << "--coi-cert-dir requires --ic3 with --coi or --coi-seed";
+
+  if(cmdline.isset("coi-lazy-assumptions"))
+  {
+    if(!cmdline.isset("coi") && !cmdline.isset("coi-seed"))
+      throw ebmc_errort() << "--coi-lazy-assumptions requires --coi or --coi-seed";
+    if(!ic3 && !k_induction)
+      throw ebmc_errort()
+        << "--coi-lazy-assumptions requires --ic3 or --k-induction";
+    (void)lazy_assumption_mode(cmdline);
+  }
+  else if(cmdline.isset("coi-lazy-assumptions-seed"))
+    throw ebmc_errort()
+      << "--coi-lazy-assumptions-seed requires --coi-lazy-assumptions";
 
   if(!cmdline.isset("coi-seed"))
     return;

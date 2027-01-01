@@ -49,6 +49,7 @@ Author: Daniel Kroening, kroening@kroening.com
   "(random-trace)(random-waveform)(trace-assumptions)"                         \
   "(bmc-with-assumptions)"                                                     \
   "(coi)(coi-seed)(coi-cert-dir):"                                             \
+  "(coi-lazy-assumptions)(coi-lazy-assumptions-seed):"       \
   "(liveness-to-safety)(buechi)"                                               \
   "f:"                                                                         \
   "I:(incdir):D:(define):"                                                     \

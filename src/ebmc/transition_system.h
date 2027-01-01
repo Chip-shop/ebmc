@@ -20,6 +20,12 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <set>
 #include <vector>
 
+/// Request another lowering. An empty set asks for the exact model.
+struct expand_conet
+{
+  std::set<irep_idt> symbols;
+};
+
 class transition_systemt
 {
 public:
@@ -31,6 +37,10 @@ public:
   symbol_tablet symbol_table;
   const symbolt *main_symbol;
   transt trans_expr; // transition system expression
+
+  /// Interface values whose drivers were omitted by the typed frontend.
+  std::set<irep_idt> abstract_symbols;
+  bool abstract_model = false, deferred_assumptions = false;
 
   std::optional<slot_trace_handlest> slot_trace;
 

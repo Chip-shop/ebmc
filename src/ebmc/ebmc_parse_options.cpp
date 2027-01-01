@@ -671,6 +671,8 @@ void ebmc_parse_optionst::help()
     " {y--buechi}                    \t translate LTL/SVA properties to Buechi acceptance\n"
     " {y--coi}                       \t reduce the model to the cone of influence of the properties (word-level BMC, k-induction, and IC3)\n"
     " {y--coi-seed}                  \t keep only the general constraints connected to the properties (k-induction and IC3); refutations are certified on the full model\n"
+    " {y--coi-lazy-assumptions}      \t refine assumption cones on demand with --coi or --coi-seed (IC3 and k-induction)\n"
+    " {y--coi-lazy-assumptions-seed} {umode} \t initial assumptions: contained (default) or empty\n"
     " {y--coi-cert-dir} {udir}       \t write the full netlist, the reduced one that the engine works on, and the map between them (full.aig, red.aig, coi.map) (IC3 with {y--coi} or {y--coi-seed})\n"
     "\n"
     "Methods:\n"

@@ -98,6 +98,8 @@ struct resident_check_requestt
   /// a solver option, e.g., "yices", or the default
   std::optional<std::string> solver;
   bool coi = false, coi_seed = false, buechi = false, finite_prefix = false;
+  bool lazy_assumptions = false;
+  std::optional<std::string> lazy_assumptions_seed;
   std::optional<std::string> witness_lasso, witness_lasso_memory;
   bool trace = false, waveform = false;
   std::optional<std::string> vcd, json_result;

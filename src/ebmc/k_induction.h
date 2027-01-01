@@ -13,6 +13,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/message.h>
 
 #include "ebmc_solver_factory.h"
+#include "lazy_assumptions.h"
 #include "property_checker.h"
 
 class transition_systemt;
@@ -35,6 +36,8 @@ class ebmc_propertiest;
   const ebmc_propertiest &,
   const ebmc_solver_factoryt &,
   message_handlert &,
-  bool coi_seed = false);
+  bool coi_seed = false,
+  lazy_assumption_modet = lazy_assumption_modet::OFF,
+  bool finite_prefix = false);
 
 #endif

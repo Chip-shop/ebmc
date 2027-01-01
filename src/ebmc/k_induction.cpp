@@ -44,10 +44,12 @@ public:
     ebmc_propertiest &_properties,
     const ebmc_solver_factoryt &_solver_factory,
     message_handlert &_message_handler,
-    bool _coi_seed)
+    bool _coi_seed,
+    bool _trace_cover_step = false)
     : k(_k),
       cone_of_influence(_cone_of_influence),
       coi_seed(_coi_seed),
+      trace_cover_step(_trace_cover_step),
       transition_system(_transition_system),
       properties(_properties),
       solver_factory(_solver_factory),
@@ -70,6 +72,7 @@ protected:
   const std::size_t k;
   const bool cone_of_influence;
   const bool coi_seed;
+  const bool trace_cover_step;
   const transition_systemt &transition_system;
   ebmc_propertiest &properties;
   const ebmc_solver_factoryt &solver_factory;
@@ -78,6 +81,7 @@ protected:
   void induction_base();
   void induction_step();
 
+public:
   static bool supported(const ebmc_propertiest::propertyt &p)
   {
     auto &expr = p.normalized_expr;
@@ -111,7 +115,9 @@ property_checker_resultt k_induction(
   const ebmc_propertiest &properties,
   const ebmc_solver_factoryt &solver_factory,
   message_handlert &message_handler,
-  bool coi_seed)
+  bool coi_seed,
+  lazy_assumption_modet mode,
+  bool finite_prefix)
 {
   // copy
   auto properties_copy = properties;
@@ -130,6 +136,37 @@ property_checker_resultt k_induction(
       }
     }
     return property_checker_resultt{properties_copy};
+  }
+
+  // Leave the existing diagnostics for unsupported assumptions and goals
+  // to the ordinary batch checker.
+  if(
+    cone_of_influence && mode != lazy_assumption_modet::OFF &&
+    (transition_system.abstract_model ||
+     std::any_of(
+       properties.properties.begin(), properties.properties.end(),
+       [](const auto &p) { return p.is_assumed(); })) &&
+    std::all_of(
+      properties.properties.begin(), properties.properties.end(),
+      [](const auto &p) {
+        return p.is_disabled() || p.is_proved() || k_inductiont::supported(p);
+      }))
+  {
+    const cone_of_influence_indext index{
+      transition_system.trans_expr, {}, {}, coi_seed};
+    return lazy_assumption_check(
+      mode,
+      transition_system,
+      properties_copy,
+      index,
+      finite_prefix,
+      coi_seed,
+      message_handler,
+      [&](transition_systemt &model, ebmc_propertiest &attempt) {
+        k_inductiont(
+          k, false, model, attempt, solver_factory, message_handler, false, true)();
+        return property_checker_resultt{attempt};
+      });
   }
 
   k_inductiont(
@@ -194,7 +231,9 @@ property_checker_resultt k_induction(
     properties,
     solver_factory,
     message_handler,
-    coi_seed);
+    coi_seed,
+    lazy_assumption_mode(cmdline),
+    cmdline.isset("finite-prefix"));
 }
 
 /*******************************************************************\
@@ -412,6 +451,9 @@ void k_inductiont::induction_step()
       // negated property is inductive.
       if(p_it.is_refuted_with_bound())
       {
+        if(trace_cover_step)
+          p_it.cti_trace = compute_trans_trace(
+            solver, no_timeframes, ns, transition_system.main_symbol->name);
         message.result()
           << "SAT: inductive step failed; keeping the base-case result"
           << messaget::eom;

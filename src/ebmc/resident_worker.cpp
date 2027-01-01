@@ -208,6 +208,8 @@ const std::set<std::string> check_options = {
   "ipasir",
   "coi",
   "coi-seed",
+  "coi-lazy-assumptions",
+  "coi-lazy-assumptions-seed",
   "buechi",
   "finite-prefix",
   "witness-lasso",
@@ -328,6 +330,8 @@ resident_check_requestt check_request_of(const cmdlinet &cmdline)
   }
   request.coi = cmdline.isset("coi");
   request.coi_seed = cmdline.isset("coi-seed");
+  request.lazy_assumptions = cmdline.isset("coi-lazy-assumptions");
+  request.lazy_assumptions_seed = value(cmdline, "coi-lazy-assumptions-seed");
   request.buechi = cmdline.isset("buechi");
   request.finite_prefix = cmdline.isset("finite-prefix");
   request.witness_lasso = value(cmdline, "witness-lasso");

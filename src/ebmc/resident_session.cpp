@@ -247,6 +247,8 @@ std::vector<std::string> arguments(const resident_check_requestt &request)
   }
   add(result, "--coi", request.coi);
   add(result, "--coi-seed", request.coi_seed);
+  add(result, "--coi-lazy-assumptions", request.lazy_assumptions);
+  add(result, "--coi-lazy-assumptions-seed", request.lazy_assumptions_seed);
   add(result, "--buechi", request.buechi);
   add(result, "--finite-prefix", request.finite_prefix);
   add(result, "--witness-lasso", request.witness_lasso);
@@ -292,7 +294,11 @@ ebmc_propertiest properties(
 
     ebmc_propertiest::propertiest resident, injected;
     for(auto &p : result.properties)
-      (owner.count(p.identifier) ? injected : resident).push_back(p);
+    {
+      const bool added = owner.count(p.identifier) != 0;
+      p.pinned_assumption = added && p.is_assumed();
+      (added ? injected : resident).push_back(p);
+    }
 
     ebmc_propertiest::propertiest merged;
     auto next = injected.begin();
