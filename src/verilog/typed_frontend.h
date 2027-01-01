@@ -59,6 +59,12 @@ class typed_frontend_designt
 public:
   virtual ~typed_frontend_designt() = default;
   virtual irep_idt top() const = 0;
+  /// Sibling assertions that can be lowered together on the same drivers.
+  /// An empty result opts out of caching, e.g. for external memory images.
+  virtual std::vector<std::string> property_group(const std::string &) const
+  {
+    return {};
+  }
   virtual verilog_elaborationt lower(
     const typed_frontend_queryt &,
     message_handlert &,

@@ -26,6 +26,7 @@ Author: EBMC contributors
 #include "resident_encoding.h"
 
 #include <exception>
+#include <list>
 #include <map>
 #include <set>
 
@@ -39,6 +40,16 @@ struct resident_sessiont::designt
   typed_frontendt *frontend = nullptr;
   std::unique_ptr<typed_frontend_designt> lazy;
   std::unique_ptr<typed_frontend_sessiont> session;
+  // The open design fixes sources, reset and language semantics. Cache only
+  // uninstrumented projections, before cuts and lemmas supplied by model()
+  // clients. Each caller owns a copy and selects its own property.
+  struct projectiont
+  {
+    typed_frontend_queryt roots;
+    resident_check_requestt::enginet engine;
+    transition_systemt model;
+  };
+  std::list<projectiont> projections;
   // declared last: refers to nothing above
   transition_systemt transition_system;
   bool live;
@@ -667,10 +678,41 @@ resident_sessiont::run_check(
       design->session.reset();
       if(inject)
         language.elaboration = &design->elaboration;
+
+      auto roots = query;
+      auto &cache = design->projections;
+      bool reusable = false;
+      if(!inject && query.inject.empty() && !query.full &&
+         !query.predicate_only &&
+         (query.cli_cuts ? request.cutpoints == query.cuts
+                         : request.cutpoints.empty()) &&
+         query.required.empty() && query.properties.size() == 1)
+      {
+        auto group = design->lazy->property_group(query.properties.front());
+        if(!group.empty())
+        {
+          reusable = true;
+          roots.properties = std::move(group);
+          for(auto it = cache.begin(); it != cache.end(); ++it)
+          {
+            const auto &key = it->roots;
+            if(it->engine == request.engine &&
+               key.properties == roots.properties && key.cuts == roots.cuts &&
+               key.cli_cuts == roots.cli_cuts &&
+               key.defer_assumptions == roots.defer_assumptions)
+            {
+              cache.splice(cache.begin(), cache, it);
+              log.status() << "Reusing resident cone" << messaget::eom;
+              query.defer_assumptions = it->model.deferred_assumptions;
+              return copy_model(it->model);
+            }
+          }
+        }
+      }
       language.typed_frontend = [&](const cmdlinet &, message_handlert &handler)
       {
         return design->lazy->lower(
-          query, handler, inject ? &design->session : nullptr);
+          roots, handler, inject ? &design->session : nullptr);
       };
       auto system = language.transition_system();
       if(!system)
@@ -682,6 +724,15 @@ resident_sessiont::run_check(
       }
       if(design->elaboration)
         design->order.emplace(*design->elaboration);
+      // Two recent small cones per session. Exact fallbacks and large
+      // projections are one-shot, even when requested repeatedly.
+      if(reusable && system->abstract_model &&
+         system->symbol_table.symbols.size() <= 16384)
+      {
+        if(cache.size() == 2)
+          cache.pop_back();
+        cache.push_front({std::move(roots), request.engine, copy_model(*system)});
+      }
       query.defer_assumptions = system->deferred_assumptions;
       return std::move(*system);
     }();
