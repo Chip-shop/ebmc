@@ -13,6 +13,8 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <util/message.h>
 
 #include <functional>
+#include <memory>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -50,6 +52,49 @@ struct cone_of_influence_resultt
   } statistics;
 
   void report(messaget &) const;
+};
+
+class cone_of_influencet;
+
+/// Immutable classification of one transition relation. Each target has
+/// its own closure, which can grow when new assumptions become active.
+class cone_of_influence_indext
+{
+  std::shared_ptr<const cone_of_influencet> index;
+
+public:
+  explicit cone_of_influence_indext(
+    const transt &,
+    const std::function<bool(const exprt &)> &total_rhs = {},
+    const std::function<bool(const equal_exprt &)> &removable_driver = {},
+    bool seed_connected = false);
+
+  class closuret
+  {
+    friend class cone_of_influence_indext;
+    std::shared_ptr<const cone_of_influencet> index;
+    std::unordered_set<irep_idt> symbols;
+    std::unordered_set<std::size_t> kept;
+    explicit closuret(std::shared_ptr<const cone_of_influencet>);
+
+  public:
+    void extend(const exprt::operandst &seeds);
+    const std::unordered_set<irep_idt> &retained() const
+    {
+      return symbols;
+    }
+    cone_of_influence_resultt result() const;
+  };
+
+  closuret closure() const
+  {
+    return closuret{index};
+  }
+
+  /// Only unique, acyclic definitions accepted by the backend.
+  exprt::operandst definitions_of(const irep_idt &) const;
+  /// Neither defined nor mentioned in a general constraint.
+  bool is_free(const irep_idt &) const;
 };
 
 /// Reduce the given transition system to the cone of influence of the

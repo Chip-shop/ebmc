@@ -39,3 +39,27 @@ SCENARIO("A total range monitor does not connect unrelated reset users")
     REQUIRE(cone_of_influence(tr, {reset}, {}, {}, true).trans == tr);
   }
 }
+
+SCENARIO("Closures share a read-only index but grow independently")
+{
+  const symbol_exprt a{"a", bool_typet{}}, b{"b", bool_typet{}},
+    q{"q", bool_typet{}}, w{"w", bool_typet{}};
+  const equal_exprt update{next_symbol_exprt{q}, a}, driver{w, q};
+  const transt tr{ID_trans, and_exprt{driver, not_exprt{b}}, true_exprt{},
+                  update, typet{}};
+  const cone_of_influence_indext index{tr, {}, {}, true};
+  auto base = index.closure();
+  base.extend({a});
+  auto active = base;
+  active.extend({w});
+  REQUIRE(active.result().statistics.constraints_kept() == 2);
+  REQUIRE(active.retained().count(q.identifier()));
+  REQUIRE(base.result().statistics.constraints_kept() == 0);
+  REQUIRE(index.closure().retained().empty());
+  REQUIRE(index.is_free("a"));
+  REQUIRE_FALSE(index.is_free("b"));
+  REQUIRE_FALSE(index.is_free("w"));
+  REQUIRE(index.definitions_of("q") == exprt::operandst{update});
+  active.extend({b});
+  REQUIRE(active.result().trans == tr);
+}
