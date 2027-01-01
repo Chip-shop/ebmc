@@ -62,7 +62,7 @@ public:
   virtual verilog_elaborationt lower(
     const typed_frontend_queryt &,
     message_handlert &,
-    std::unique_ptr<typed_frontend_sessiont> *) = 0;
+    std::unique_ptr<typed_frontend_sessiont> *) const = 0;
 };
 
 class typed_frontendt
