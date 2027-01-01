@@ -23,6 +23,7 @@ Author: EBMC contributors
 
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,39 @@ class typed_frontend_sessiont
 {
 public:
   virtual ~typed_frontend_sessiont() = default;
+};
+
+/// Roots for lowering one query. Cut hints never replace driver validation.
+struct typed_frontend_queryt
+{
+  std::vector<std::string> properties, cuts;
+  std::vector<verilog_injected_itemt> inject;
+  std::set<irep_idt> required;
+  bool full = false, defer_assumptions = false, cli_cuts = false;
+  /// Start an uncut reachability probe with only its predicate and controls.
+  bool predicate_only = false;
+
+  /// Restore deferred predicates and demanded drivers before exact replay.
+  void refine(const struct expand_conet &, message_handlert &);
+};
+
+/// Owns the analyzed design. Each lowering owns its symbols and injection
+/// scopes, and must not mutate a previous result.
+class typed_frontend_designt
+{
+public:
+  virtual ~typed_frontend_designt() = default;
+  virtual irep_idt top() const = 0;
+  /// Sibling assertions that can be lowered together on the same drivers.
+  /// An empty result opts out of caching, e.g. for external memory images.
+  virtual std::vector<std::string> property_group(const std::string &) const
+  {
+    return {};
+  }
+  virtual verilog_elaborationt lower(
+    const typed_frontend_queryt &,
+    message_handlert &,
+    std::unique_ptr<typed_frontend_sessiont> *) const = 0;
 };
 
 class typed_frontendt
@@ -81,6 +115,13 @@ public:
     const cmdlinet &,
     message_handlert &,
     std::unique_ptr<typed_frontend_sessiont> *session) = 0;
+
+  /// Optional reusable alternative to elaborating every instance.
+  virtual std::unique_ptr<typed_frontend_designt>
+  open_lazy(const cmdlinet &, message_handlert &)
+  {
+    return {};
+  }
 
   /// As verilog_inject_properties(), for a design opened by this front end.
   /// \p session is null if elaborate() stored none, e.g., since it requested

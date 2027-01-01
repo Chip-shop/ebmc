@@ -24,6 +24,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <iosfwd>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -57,6 +58,8 @@ struct verilog_elaborationt
   std::map<irep_idt, verilog_standardt> module_standard;
   std::optional<clock_gate_environmentt> clock_gate;
   verilog_semanticst semantics;
+  std::set<irep_idt> abstract_symbols;
+  bool abstract_model = false, deferred_assumptions = false;
   bool warn_implicit_nets = false;
   bool allow_constant_oob_read = false;
 };

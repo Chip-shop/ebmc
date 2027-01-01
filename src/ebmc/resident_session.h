@@ -34,6 +34,7 @@ Author: EBMC contributors
 #include <vector>
 
 class message_handlert;
+struct typed_frontend_queryt;
 
 /// The design and its front end. Each field is the command-line option
 /// of the same name.
@@ -54,6 +55,8 @@ struct resident_open_optionst
   /// checks. Off is for debugging: each check gets a fresh unwinding,
   /// conversion and solver.
   bool live = true;
+  /// Keep a typed design and lower a fresh cone for each request.
+  bool lazy_elaboration = false;
   /// For the Verilog front end: called with the read-but-undriven nets, and
   /// the policies of individual undriven nets. Exceptions propagate.
   verilog_undriven_reportert undriven_reporter;
@@ -98,10 +101,16 @@ struct resident_check_requestt
   /// a solver option, e.g., "yices", or the default
   std::optional<std::string> solver;
   bool coi = false, coi_seed = false, buechi = false, finite_prefix = false;
+  bool lazy_assumptions = false;
+  std::optional<std::string> lazy_assumptions_seed;
   std::optional<std::string> witness_lasso, witness_lasso_memory;
   bool trace = false, waveform = false;
   std::optional<std::string> vcd, json_result;
   std::vector<resident_inject_itemt> inject;
+  std::vector<std::string> cutpoints;
+  /// For model() clients that select properties and apply cuts themselves.
+  /// A null pointer requests the exact model from model().
+  const typed_frontend_queryt *lowering = nullptr;
   /// the deadline of the check, from its start, positive: live BMC
   /// (`bound` and the default engine) with MiniSAT or Yices. It bounds
   /// every solver call, also certification; MiniSAT in whole seconds.
@@ -214,7 +223,8 @@ private:
   std::variant<resident_check_resultt, resident_errort> run_check(
     const resident_check_requestt &,
     message_handlert &,
-    std::optional<resident_modelt> *model);
+    std::optional<resident_modelt> *model,
+    typed_frontend_queryt &);
   std::unique_ptr<designt> design;
   bool is_poisoned = false;
 };

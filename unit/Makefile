@@ -7,6 +7,7 @@ SRC = unit_tests.cpp
 SRC += ebmc/bdd_model_checker.cpp \
        ebmc/command_file.cpp \
        ebmc/finite_prefix.cpp \
+       ebmc/lazy_assumptions.cpp \
        ebmc/netlist.cpp \
        ebmc/resident_session.cpp \
        ebmc/smv_word_level.cpp \
@@ -26,6 +27,7 @@ SRC += ebmc/bdd_model_checker.cpp \
        temporal-logic/trivial_sva.cpp \
        trans-netlist/aig.cpp \
        trans-netlist/id2smv.cpp \
+       trans-word-level/cone_of_influence.cpp \
        trans-word-level/instantiate_word_level.cpp \
        verilog/aval_bval_encoding.cpp \
        verilog/convert_literals.cpp \

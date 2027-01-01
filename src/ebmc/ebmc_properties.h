@@ -39,6 +39,9 @@ public:
     // the behaviours that do not violate another property)
     std::vector<irep_idt> required_properties;
 
+    /// A composition lemma or an injected constraint required in every cone.
+    bool pinned_assumption = false;
+
     // results
     enum class statust
     {

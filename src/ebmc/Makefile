@@ -27,6 +27,7 @@ SRC = \
       instrument_buechi.cpp \
       instrument_regular_sequence.cpp \
       joint_induction.cpp \
+      lazy_assumptions.cpp \
       k_induction.cpp \
       liveness_to_safety.cpp \
       liveness_lemma_engine.cpp \

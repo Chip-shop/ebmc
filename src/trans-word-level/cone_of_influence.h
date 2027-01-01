@@ -13,6 +13,8 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <util/message.h>
 
 #include <functional>
+#include <memory>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -52,6 +54,53 @@ struct cone_of_influence_resultt
   void report(messaget &) const;
 };
 
+class cone_of_influencet;
+
+/// Immutable classification of one transition relation. Each target has
+/// its own closure, which can grow when new assumptions become active.
+class cone_of_influence_indext
+{
+  std::shared_ptr<const cone_of_influencet> index;
+
+public:
+  explicit cone_of_influence_indext(
+    const transt &,
+    const std::function<bool(const exprt &)> &total_rhs = {},
+    const std::function<bool(const equal_exprt &)> &removable_driver = {},
+    bool seed_connected = false);
+
+  class closuret
+  {
+    friend class cone_of_influence_indext;
+    std::shared_ptr<const cone_of_influencet> index;
+    std::unordered_set<irep_idt> symbols;
+    std::unordered_set<std::size_t> kept;
+    std::size_t general_kept = 0;
+    explicit closuret(std::shared_ptr<const cone_of_influencet>);
+
+  public:
+    /// Restoring general constraints recovers the ordinary cone without
+    /// rebuilding the index or pulling in unrelated total definitions.
+    void extend(const exprt::operandst &seeds, bool restore_general = false);
+    bool has_dropped_general_constraints() const;
+    const std::unordered_set<irep_idt> &retained() const
+    {
+      return symbols;
+    }
+    cone_of_influence_resultt result() const;
+  };
+
+  closuret closure() const
+  {
+    return closuret{index};
+  }
+
+  /// Only unique, acyclic definitions accepted by the backend.
+  exprt::operandst definitions_of(const irep_idt &) const;
+  /// Neither defined nor mentioned in a general constraint.
+  bool is_free(const irep_idt &) const;
+};
+
 /// Reduce the given transition system to the cone of influence of the
 /// symbols in \p seeds.
 ///
@@ -88,9 +137,9 @@ struct cone_of_influence_resultt
 /// initial-state or next-state definition) or 2 (e.g., `a == !b` and
 /// `b == a`; cycles may also go through next-state symbols, e.g.,
 /// `next(a) == next(b)` and `b == !a`) are treated as general
-/// constraints. For 3, only variables whose type covers the full set of
-/// bit patterns (Booleans, bit-vectors, and arrays and structs thereof)
-/// are considered to have definitions; the backends encode SMV range and
+/// constraints. For 3, we accept full-domain types (Booleans, bit-vectors,
+/// and arrays and structs thereof) and range assignments whose result
+/// branches are all in-range constants. The backends encode SMV range and
 /// enumeration types as bit-vectors, may constrain the variable to its
 /// domain, and implement a narrowing cast as a truncation, which may thus
 /// yield a value outside the domain.

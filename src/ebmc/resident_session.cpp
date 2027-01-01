@@ -26,6 +26,7 @@ Author: EBMC contributors
 #include "resident_encoding.h"
 
 #include <exception>
+#include <list>
 #include <map>
 #include <set>
 
@@ -37,7 +38,19 @@ struct resident_sessiont::designt
   std::optional<verilog_instance_ordert> order;
   /// the typed front end and its session, or null for the native one
   typed_frontendt *frontend = nullptr;
+  std::unique_ptr<typed_frontend_designt> lazy;
   std::unique_ptr<typed_frontend_sessiont> session;
+  // The open design fixes sources, reset and language semantics. Cache only
+  // uninstrumented projections, before cuts and lemmas supplied by model()
+  // clients. Each caller owns a copy and selects its own property.
+  struct projectiont
+  {
+    typed_frontend_queryt roots;
+    resident_check_requestt::enginet engine;
+    transition_systemt model;
+    ebmc_propertiest predicates;
+  };
+  std::list<projectiont> projections;
   // declared last: refers to nothing above
   transition_systemt transition_system;
   bool live;
@@ -239,6 +252,7 @@ std::vector<std::string> arguments(const resident_check_requestt &request)
   if(request.bound.has_value())
     add(result, "--bound", std::to_string(*request.bound));
   add(result, "--property", request.properties);
+  add(result, "--cutpoint", request.cutpoints);
   if(request.solver.has_value())
   {
     if(solvers.count(*request.solver) == 0)
@@ -247,6 +261,8 @@ std::vector<std::string> arguments(const resident_check_requestt &request)
   }
   add(result, "--coi", request.coi);
   add(result, "--coi-seed", request.coi_seed);
+  add(result, "--coi-lazy-assumptions", request.lazy_assumptions);
+  add(result, "--coi-lazy-assumptions-seed", request.lazy_assumptions_seed);
   add(result, "--buechi", request.buechi);
   add(result, "--finite-prefix", request.finite_prefix);
   add(result, "--witness-lasso", request.witness_lasso);
@@ -292,7 +308,11 @@ ebmc_propertiest properties(
 
     ebmc_propertiest::propertiest resident, injected;
     for(auto &p : result.properties)
-      (owner.count(p.identifier) ? injected : resident).push_back(p);
+    {
+      const bool added = owner.count(p.identifier) != 0;
+      p.pinned_assumption = added && p.is_assumed();
+      (added ? injected : resident).push_back(p);
+    }
 
     ebmc_propertiest::propertiest merged;
     auto next = injected.begin();
@@ -363,7 +383,8 @@ bool resident_sessiont::poisoned() const
 
 irep_idt resident_sessiont::top() const
 {
-  return design->transition_system.main_symbol->name;
+  return design->lazy ? design->lazy->top()
+                      : design->transition_system.main_symbol->name;
 }
 
 std::variant<std::unique_ptr<resident_sessiont>, resident_errort>
@@ -432,6 +453,23 @@ try
         << "--undriven expects const or seq";
     }
 
+    if(options.lazy_elaboration)
+    {
+      if(!all_verilog || !new_design->frontend)
+        return bad_request("lazy elaboration needs a typed Verilog frontend");
+      if(options.prepare || options.undriven_reporter ||
+         !options.undriven_overrides.empty() || options.slang_multi_clock ||
+         options.slang_clock_mode == resident_open_optionst::clock_modet::multi)
+        return bad_request("lazy elaboration needs an unprepared cycle model");
+      new_design->lazy =
+        new_design->frontend->open_lazy(cmdline, message_handler);
+      if(!new_design->lazy)
+        return bad_request("frontend does not support lazy elaboration");
+      // Each request has a different relation, so solver frames cannot persist.
+      new_design->live = false;
+      return std::unique_ptr<resident_sessiont>(
+        new resident_sessiont(std::move(new_design)));
+    }
     std::optional<transition_systemt> transition_system;
     if(all_verilog)
     {
@@ -527,7 +565,43 @@ try
   error_recordert recorder{caller_message_handler};
   // EBMC may cast its message handler to ui_message_handlert
   ui_message_handlert message_handler{recorder};
-  auto result = run_check(request, message_handler, model);
+  typed_frontend_queryt query;
+  if(design->lazy)
+  {
+    if(model && request.lowering)
+      query = *request.lowering;
+    else
+    {
+      using engine = resident_check_requestt::enginet;
+      query.full = model || request.expression || request.properties.empty() ||
+                   (!request.coi && !request.coi_seed) ||
+                   (request.engine != engine::IC3 &&
+                    request.engine != engine::NEW_IC3 &&
+                    request.engine != engine::K_INDUCTION);
+      query.properties = request.properties;
+      query.cuts = request.cutpoints;
+      query.cli_cuts = !request.cutpoints.empty();
+      query.defer_assumptions = request.lazy_assumptions;
+    }
+    for(const auto &item : request.inject)
+      query.inject.push_back({item.module, item.item});
+  }
+  auto result = [&]() -> std::variant<resident_check_resultt, resident_errort>
+  {
+    for(;;)
+    {
+      try
+      {
+        return run_check(request, message_handler, model, query);
+      }
+      catch(const expand_conet &more)
+      {
+        if(!design->lazy || query.full)
+          return bad_request("unexpected request to expand an exact model");
+        query.refine(more, message_handler);
+      }
+    }
+  }();
   const auto state = is_poisoned ? resident_worker_statet::POISONED
                                  : resident_worker_statet::CLEAN;
   if(auto error = std::get_if<resident_errort>(&result))
@@ -550,7 +624,8 @@ std::variant<resident_check_resultt, resident_errort>
 resident_sessiont::run_check(
   const resident_check_requestt &request,
   message_handlert &message_handler,
-  std::optional<resident_modelt> *model)
+  std::optional<resident_modelt> *model,
+  typed_frontend_queryt &query)
 {
   if(is_poisoned)
     return errort{kindt::POISONED, "an earlier check failed; reopen", {}};
@@ -590,7 +665,98 @@ resident_sessiont::run_check(
 
     if(cmdline.isset("slang-multi-clock"))
       check_verilog_semantics_options(cmdline, model != nullptr);
-    auto transition_system = copy_model(design->transition_system);
+    if(!request.cutpoints.empty() && !design->lazy)
+      return bad_request("per-request cutpoints need lazy elaboration");
+    const ebmc_propertiest *cached = nullptr;
+    auto transition_system = [&]
+    {
+      if(!design->lazy)
+        return copy_model(design->transition_system);
+
+      verilog_ebmc_languaget language{cmdline, message_handler};
+      const bool inject = !request.inject.empty();
+      design->order.reset();
+      design->elaboration.reset();
+      design->session.reset();
+      if(inject)
+        language.elaboration = &design->elaboration;
+
+      auto roots = query;
+      auto &cache = design->projections;
+      bool reusable = false;
+      if(!inject && !request.expression && query.inject.empty() && !query.full &&
+         !query.predicate_only &&
+         (query.cli_cuts ? request.cutpoints == query.cuts
+                         : request.cutpoints.empty()) &&
+         query.required.empty() && query.properties.size() == 1)
+      {
+        auto group = design->lazy->property_group(query.properties.front());
+        if(!group.empty())
+        {
+          reusable = true;
+          roots.properties = std::move(group);
+          for(auto it = cache.begin(); it != cache.end(); ++it)
+          {
+            const auto &key = it->roots;
+            if(it->engine == request.engine &&
+               key.properties == roots.properties && key.cuts == roots.cuts &&
+               key.cli_cuts == roots.cli_cuts &&
+               key.defer_assumptions == roots.defer_assumptions)
+            {
+              cache.splice(cache.begin(), cache, it);
+              log.status() << "Reusing resident cone" << messaget::eom;
+              query.defer_assumptions = it->model.deferred_assumptions;
+              cached = &it->predicates;
+              return copy_model(it->model);
+            }
+          }
+        }
+      }
+      language.typed_frontend = [&](const cmdlinet &, message_handlert &handler)
+      {
+        if(roots.properties != query.properties)
+        {
+          try
+          {
+            return design->lazy->lower(roots, handler, nullptr);
+          }
+          catch(const ebmc_errort &)
+          {
+            // A sibling outside the supported fragment must never prevent
+            // lowering the requested assertion on its own.
+            reusable = false;
+          }
+        }
+        return design->lazy->lower(
+          query, handler, inject ? &design->session : nullptr);
+      };
+      auto system = language.transition_system();
+      if(!system)
+        throw bad_request("the options produce no model");
+      if(system->slot_trace)
+      {
+        cmdline.set("slang-multi-clock");
+        check_verilog_semantics_options(cmdline, model != nullptr);
+      }
+      if(design->elaboration)
+        design->order.emplace(*design->elaboration);
+      // Two recent small cones per session. Exact fallbacks and large
+      // projections are one-shot, even when requested repeatedly.
+      if(reusable && system->abstract_model &&
+         system->symbol_table.symbols.size() <= 16384)
+      {
+        if(cache.size() == 2)
+          cache.pop_back();
+        cache.push_front(
+          {std::move(roots),
+           request.engine,
+           copy_model(*system),
+           ebmc_propertiest::from_transition_system(*system, message_handler)});
+        cached = &cache.front().predicates;
+      }
+      query.defer_assumptions = system->deferred_assumptions;
+      return std::move(*system);
+    }();
 
     std::optional<verilog_injectiont> injection;
     if(!request.inject.empty())
@@ -624,12 +790,26 @@ resident_sessiont::run_check(
             "the disable condition reads a register"};
     }
 
-    auto selected = properties(
-      cmdline,
-      transition_system,
-      injection,
-      design->order.has_value() ? &*design->order : nullptr,
-      message_handler);
+    ebmc_propertiest selected;
+    if(cached)
+    {
+      // A disabled sibling can still introduce history during instrument_past.
+      // Copy just this assertion and the full set of lowered assumptions.
+      for(const auto &p : cached->properties)
+        if(p.is_assumption() || p.name == query.properties.front())
+        {
+          selected.properties.push_back(p);
+          selected.properties.back().number = selected.properties.size() - 1;
+        }
+      selected.select_property(cmdline, message_handler);
+    }
+    else
+      selected = properties(
+        cmdline,
+        transition_system,
+        injection,
+        design->order.has_value() ? &*design->order : nullptr,
+        message_handler);
 
     if(model != nullptr)
     {

@@ -207,7 +207,7 @@ bool instrument_regular_sequence(
   {
     state.push_back(make_state(system, property_symbol, std::to_string(i)));
     active[i].push_back(state.back());
-    initial.push_back(not_exprt{state.back()});
+    initial.push_back(equal_exprt{state.back(), false_exprt{}});
   }
 
   // At each sample start one more attempt. All other active positions are
@@ -248,7 +248,7 @@ bool instrument_regular_sequence(
   if(nonoverlapped)
   {
     auto pending = make_state(system, property_symbol, "pending");
-    initial.push_back(not_exprt{pending});
+    initial.push_back(equal_exprt{pending, false_exprt{}});
     transition.push_back(equal_exprt{next_symbol_exprt{pending}, matched});
     matched = std::move(pending);
   }

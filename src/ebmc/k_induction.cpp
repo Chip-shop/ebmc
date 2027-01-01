@@ -24,7 +24,7 @@ Author: Daniel Kroening, daniel.kroening@inf.ethz.ch
 #include "resident_encoding.h"
 #include "solver_child_limit.h"
 
-#include <fstream>
+#include <algorithm>
 
 /*******************************************************************\
 
@@ -44,10 +44,12 @@ public:
     ebmc_propertiest &_properties,
     const ebmc_solver_factoryt &_solver_factory,
     message_handlert &_message_handler,
-    bool _coi_seed)
+    bool _coi_seed,
+    bool _trace_cover_step = false)
     : k(_k),
       cone_of_influence(_cone_of_influence),
       coi_seed(_coi_seed),
+      trace_cover_step(_trace_cover_step),
       transition_system(_transition_system),
       properties(_properties),
       solver_factory(_solver_factory),
@@ -55,7 +57,7 @@ public:
   {
   }
 
-  void operator()();
+  void operator()(bool try_invariant = false);
 
   static bool
   have_supported_property(const ebmc_propertiest::propertiest &properties)
@@ -70,14 +72,16 @@ protected:
   const std::size_t k;
   const bool cone_of_influence;
   const bool coi_seed;
+  const bool trace_cover_step;
   const transition_systemt &transition_system;
   ebmc_propertiest &properties;
   const ebmc_solver_factoryt &solver_factory;
   messaget message;
 
   void induction_base();
-  void induction_step();
+  void induction_step(bool invariant_only = false);
 
+public:
   static bool supported(const ebmc_propertiest::propertyt &p)
   {
     auto &expr = p.normalized_expr;
@@ -111,7 +115,9 @@ property_checker_resultt k_induction(
   const ebmc_propertiest &properties,
   const ebmc_solver_factoryt &solver_factory,
   message_handlert &message_handler,
-  bool coi_seed)
+  bool coi_seed,
+  lazy_assumption_modet mode,
+  bool finite_prefix)
 {
   // copy
   auto properties_copy = properties;
@@ -130,6 +136,38 @@ property_checker_resultt k_induction(
       }
     }
     return property_checker_resultt{properties_copy};
+  }
+
+  // Leave the existing diagnostics for unsupported assumptions and goals
+  // to the ordinary batch checker.
+  if(
+    cone_of_influence && mode != lazy_assumption_modet::OFF &&
+    (transition_system.abstract_model ||
+     coi_seed ||
+     std::any_of(
+       properties.properties.begin(), properties.properties.end(),
+       [](const auto &p) { return p.is_assumed(); })) &&
+    std::all_of(
+      properties.properties.begin(), properties.properties.end(),
+      [](const auto &p) {
+        return p.is_disabled() || p.is_proved() || k_inductiont::supported(p);
+      }))
+  {
+    const cone_of_influence_indext index{
+      transition_system.trans_expr, {}, {}, coi_seed};
+    return lazy_assumption_check(
+      mode,
+      transition_system,
+      properties_copy,
+      index,
+      finite_prefix,
+      message_handler,
+      [&](transition_systemt &model, ebmc_propertiest &attempt) {
+        k_inductiont(
+          k, false, model, attempt, solver_factory, message_handler, false, true)(
+            transition_system.abstract_model);
+        return property_checker_resultt{attempt};
+      });
   }
 
   k_inductiont(
@@ -194,7 +232,9 @@ property_checker_resultt k_induction(
     properties,
     solver_factory,
     message_handler,
-    coi_seed);
+    coi_seed,
+    lazy_assumption_mode(cmdline),
+    cmdline.isset("finite-prefix"));
 }
 
 /*******************************************************************\
@@ -209,7 +249,7 @@ Function: k_inductiont::operator()
 
 \*******************************************************************/
 
-void k_inductiont::operator()()
+void k_inductiont::operator()(bool try_invariant)
 {
   // check that $past is not present
   PRECONDITION(!has_past(transition_system, properties));
@@ -235,6 +275,20 @@ void k_inductiont::operator()()
     {
       property.unsupported("unsupported by k-induction");
     }
+  }
+
+  // On a sliced query a cut often leaves a combinational identity. A
+  // one-frame proof for every current state needs neither a base case nor
+  // unrolling. SAT here says nothing about reachability or induction at k.
+  if(try_invariant && k > 0)
+  {
+    induction_step(true);
+    if(std::all_of(
+         properties.properties.begin(), properties.properties.end(),
+         [](const auto &p) {
+           return p.is_assumed() || p.is_disabled() || p.is_proved();
+         }))
+      return;
   }
 
   // do induction base
@@ -310,18 +364,19 @@ Function: k_inductiont::induction_step
 
 \*******************************************************************/
 
-void k_inductiont::induction_step()
+void k_inductiont::induction_step(bool invariant_only)
 {
   message.status() << "Induction Step" << messaget::eom;
 
-  const std::size_t no_timeframes = k + 1;
+  const std::size_t no_timeframes = invariant_only ? 1 : k + 1;
   const namespacet ns(transition_system.symbol_table);
 
   for(auto &p_it : properties.properties)
   {
     if(
       p_it.is_disabled() || p_it.is_failure() || p_it.is_assumed() ||
-      p_it.is_unsupported() || p_it.is_proved())
+      p_it.is_unsupported() || p_it.is_proved() ||
+      (invariant_only && p_it.is_exists_path()))
     {
       continue;
     }
@@ -341,7 +396,7 @@ void k_inductiont::induction_step()
 
     // Reduce the transition system to the cone of influence
     // of this property and the assumptions, if asked to do so.
-    const auto trans_expr = [&]() -> transt
+    auto trans_expr = [&]() -> transt
     {
       if(!cone_of_influence)
         return transition_system.trans_expr;
@@ -356,6 +411,10 @@ void k_inductiont::induction_step()
       coi_result.report(message);
       return std::move(coi_result.trans);
     }();
+
+    // A proof from state invariants alone also covers dead-end states.
+    if(invariant_only)
+      trans_expr.trans() = true_exprt{};
 
     // *no* initial state
     word_level_unwind_optionst unwind_options;
@@ -402,6 +461,10 @@ void k_inductiont::induction_step()
       dec_result = solver();
     }
 
+    if(
+      invariant_only &&
+      dec_result != decision_proceduret::resultt::D_UNSATISFIABLE)
+      continue;
     switch(dec_result)
     {
     case decision_proceduret::resultt::D_SATISFIABLE:
@@ -412,6 +475,9 @@ void k_inductiont::induction_step()
       // negated property is inductive.
       if(p_it.is_refuted_with_bound())
       {
+        if(trace_cover_step)
+          p_it.cti_trace = compute_trans_trace(
+            solver, no_timeframes, ns, transition_system.main_symbol->name);
         message.result()
           << "SAT: inductive step failed; keeping the base-case result"
           << messaget::eom;

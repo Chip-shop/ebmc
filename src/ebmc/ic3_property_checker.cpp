@@ -26,6 +26,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include <verilog/verilog_types.h>
 
 #include "instrument_past.h"
+#include "lazy_assumptions.h"
 #include "liveness_to_safety.h"
 #include "netlist.h"
 #include "output_aiger.h"
@@ -123,19 +124,9 @@ static void prune_symbol_table(
   system.main_symbol = &system.symbol_table.lookup_ref(main_name);
 }
 
-/// Reduces the transition relation to the cone of influence of the given
-/// properties, and removes the symbols outside of it.
-/// \return the identifiers of the symbols that were kept
-static std::unordered_set<irep_idt> reduce_to_cone(
-  transition_systemt &transition_system,
-  const ebmc_propertiest &properties,
-  bool seed,
-  message_handlert &message_handler)
+static cone_of_influence_indext
+ic3_index(const transition_systemt &transition_system, bool seed)
 {
-  exprt::operandst seeds;
-  for(const auto &property : properties.properties)
-    seeds.push_back(property.normalized_expr);
-
   const auto &symbols = transition_system.symbol_table;
   const auto &module = transition_system.main_symbol->name;
   std::unordered_set<irep_idt> top_ports;
@@ -169,8 +160,28 @@ static std::unordered_set<irep_idt> reduce_to_cone(
     return symbol->is_state_var == (lhs.id() == ID_next_symbol);
   };
 
-  const auto reduced = cone_of_influence(
-    transition_system.trans_expr, seeds, {}, removable_driver, seed);
+  return cone_of_influence_indext{
+    transition_system.trans_expr, {}, removable_driver, seed};
+}
+
+/// Reduces the transition relation to the cone of influence of the given
+/// properties, and removes the symbols outside of it.
+/// \return the identifiers of the symbols that were kept
+static std::unordered_set<irep_idt> reduce_to_cone(
+  transition_systemt &transition_system,
+  const ebmc_propertiest &properties,
+  bool seed,
+  message_handlert &message_handler)
+{
+  exprt::operandst seeds;
+  for(const auto &property : properties.properties)
+    seeds.push_back(property.normalized_expr);
+
+  const auto &symbols = transition_system.symbol_table;
+  const auto index = ic3_index(transition_system, seed);
+  auto cone = index.closure();
+  cone.extend(seeds);
+  const auto reduced = cone.result();
   messaget message{message_handler};
   reduced.report(message);
   // with --coi-seed, name the cyclic definitions and whether they were kept
@@ -188,23 +199,8 @@ static std::unordered_set<irep_idt> reduce_to_cone(
     out << messaget::eom;
   }
 
-  std::unordered_set<irep_idt> retained_symbols;
-  auto collect = [&retained_symbols](const exprt &expr)
-  {
-    expr.visit_pre(
-      [&retained_symbols](const exprt &node)
-      {
-        if(node.id() == ID_symbol || node.id() == ID_next_symbol)
-          retained_symbols.insert(node.get(ID_identifier));
-      });
-  };
-  collect(reduced.trans);
-  for(const auto &seed_expr : seeds)
-    collect(seed_expr);
-
   transition_system.trans_expr = reduced.trans;
-
-  return retained_symbols;
+  return cone.retained();
 }
 
 /// Runs the IC3 engine. When it runs out of memory, the property that it was
@@ -294,7 +290,6 @@ static property_checker_resultt ic3_on(
   // latch for a disabled property can affect equality of lasso endpoints.
   instrument_past(transition_system, properties);
 
-  auto system = copy(transition_system);
   ebmc_propertiest selected;
   for(auto &property : properties.properties)
   {
@@ -314,9 +309,43 @@ static property_checker_resultt ic3_on(
     assumption.name = assumption.identifier;
     assumption.original_expr = assumption.normalized_expr = G_exprt{hint};
     assumption.assumed();
+    assumption.pinned_assumption = true;
     selected.properties.push_back(std::move(assumption));
   }
 
+  const auto mode = lazy_assumption_mode(cmdline);
+  if(
+    coi && mode != lazy_assumption_modet::OFF &&
+    !cmdline.isset("coi-cert-dir") &&
+    (transition_system.abstract_model ||
+     (cmdline.isset("coi-seed") && cmdline.isset("finite-prefix")) ||
+     std::any_of(
+       selected.properties.begin(), selected.properties.end(),
+       [](const auto &p) { return p.is_assumed(); })))
+  {
+    const bool seed = cmdline.isset("coi-seed");
+    const auto index = ic3_index(transition_system, seed);
+    options.set("trace");
+    const auto checked = lazy_assumption_check(
+      mode,
+      transition_system,
+      selected,
+      index,
+      cmdline.isset("finite-prefix"),
+      message_handler,
+      [&](transition_systemt &model, ebmc_propertiest &attempt) {
+        return run_ic3(options, model, attempt, message_handler);
+      });
+    if(checked.status != property_checker_resultt::statust::VERIFICATION_RESULT)
+      return checked;
+    for(const auto &source : checked.properties)
+      for(auto &property : properties.properties)
+        if(property.identifier == source.identifier)
+          property.copy_results_from(source);
+    return property_checker_resultt{properties};
+  }
+
+  auto system = copy(transition_system);
   if(coi)
   {
     const auto retained = reduce_to_cone(

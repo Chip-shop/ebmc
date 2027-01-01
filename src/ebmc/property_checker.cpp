@@ -36,6 +36,7 @@ Author: Daniel Kroening, dkr@amazon.com
 #include "instrument_past.h"
 #include "joint_induction.h"
 #include "k_induction.h"
+#include "lazy_assumptions.h"
 #include "netlist.h"
 #include "old_ic3_engine.h"
 #include "report_results.h"
@@ -993,33 +994,8 @@ bool ic3_requested(const cmdlinet &cmdline)
   return cmdline.isset("ic3") || cmdline.isset("new-ic3");
 }
 
-void check_coi_seed_options(
-  const cmdlinet &cmdline,
-  const transition_systemt *transition_system)
+const char *inspection_mode(const cmdlinet &cmdline)
 {
-  // the engine that property_checker selects, in its order
-  const bool bit_level = cmdline.isset("bdd") || cmdline.isset("show-bdds") ||
-                         cmdline.isset("aig") || cmdline.isset("dimacs");
-  const bool k_induction = !bit_level && cmdline.isset("k-induction");
-  const bool ic3 = !bit_level && !k_induction && ic3_requested(cmdline);
-
-  if(
-    cmdline.isset("coi-cert-dir") &&
-    (!ic3 || (!cmdline.isset("coi") && !cmdline.isset("coi-seed"))))
-    throw ebmc_errort()
-      << "--coi-cert-dir requires --ic3 with --coi or --coi-seed";
-
-  if(!cmdline.isset("coi-seed"))
-    return;
-
-  // The seed-connected cone may drop constraints that exclude a reduced
-  // trace; every refutation needs strict full-model certification.
-  if(cmdline.isset("coi"))
-    throw ebmc_errort() << "--coi-seed and --coi are mutually exclusive";
-  if(cmdline.isset("finite-prefix"))
-    throw ebmc_errort() << "--coi-seed requires strict witness certification "
-                           "(no --finite-prefix)";
-
   // the modes that return before checking: the front ends' output modes
   // (no model), those of ebmc_parse_optionst::doit, and formula output
   for(const char *mode :
@@ -1037,10 +1013,53 @@ void check_coi_seed_options(
        "aiger",               "cegar",            "compute-ct",
        // formula output instead of a solver
        "show-formula",        "smt2",             "outfile"})
-  {
     if(cmdline.isset(mode))
-      throw ebmc_errort() << "--coi-seed is not supported with --" << mode;
+      return mode;
+  return nullptr;
+}
+
+void check_coi_seed_options(
+  const cmdlinet &cmdline,
+  const transition_systemt *transition_system)
+{
+  // the engine that property_checker selects, in its order
+  const bool bit_level = cmdline.isset("bdd") || cmdline.isset("show-bdds") ||
+                         cmdline.isset("aig") || cmdline.isset("dimacs");
+  const bool k_induction = !bit_level && cmdline.isset("k-induction");
+  const bool ic3 = !bit_level && !k_induction && ic3_requested(cmdline);
+
+  if(
+    cmdline.isset("coi-cert-dir") &&
+    (!ic3 || (!cmdline.isset("coi") && !cmdline.isset("coi-seed"))))
+    throw ebmc_errort()
+      << "--coi-cert-dir requires --ic3 with --coi or --coi-seed";
+
+  if(cmdline.isset("coi-lazy-assumptions"))
+  {
+    if(!cmdline.isset("coi") && !cmdline.isset("coi-seed"))
+      throw ebmc_errort() << "--coi-lazy-assumptions requires --coi or --coi-seed";
+    if(!ic3 && !k_induction)
+      throw ebmc_errort()
+        << "--coi-lazy-assumptions requires --ic3 or --k-induction";
+    (void)lazy_assumption_mode(cmdline);
   }
+  else if(cmdline.isset("coi-lazy-assumptions-seed"))
+    throw ebmc_errort()
+      << "--coi-lazy-assumptions-seed requires --coi-lazy-assumptions";
+
+  if(!cmdline.isset("coi-seed"))
+    return;
+
+  // The seed-connected cone may drop constraints that exclude a reduced
+  // trace; every refutation needs strict full-model certification.
+  if(cmdline.isset("coi"))
+    throw ebmc_errort() << "--coi-seed and --coi are mutually exclusive";
+  if(cmdline.isset("finite-prefix"))
+    throw ebmc_errort() << "--coi-seed requires strict witness certification "
+                           "(no --finite-prefix)";
+
+  if(const auto *mode = inspection_mode(cmdline))
+    throw ebmc_errort() << "--coi-seed is not supported with --" << mode;
 
   if(!ic3 && !k_induction)
     throw ebmc_errort()
@@ -1048,6 +1067,32 @@ void check_coi_seed_options(
 
   if(transition_system != nullptr && !transition_system->native_verilog)
     throw ebmc_errort() << "--coi-seed requires native Verilog input";
+}
+
+void guard_abstract_results(
+  const transition_systemt &system,
+  property_checker_resultt &result)
+{
+  if(!system.abstract_model)
+    return;
+  for(auto &p : result.properties)
+  {
+    if(p.is_disabled() || p.is_assumed())
+      continue;
+    // An unconnected omitted instance may contain a non-total constraint.
+    // Reachability needs replay even when the engine did not export a trace.
+    if(
+      p.has_witness_trace() || p.engine_cube_trace ||
+      (p.is_exists_path() ? p.is_proved() || p.is_proved_with_bound()
+                          : p.is_refuted() || p.is_refuted_with_bound()))
+      throw expand_conet{};
+
+    // A failed step makes no reachability claim. Give deferred predicates
+    // a chance to block it, then keep just the inconclusive verdict.
+    if(p.has_cti_trace() && system.deferred_assumptions)
+      throw expand_conet{};
+    p.cti_trace.reset();
+  }
 }
 
 property_checker_resultt property_checker(
@@ -1257,6 +1302,7 @@ property_checker_resultt property_checker(
         p.witness_depth_hint.reset();
         p.witness_certificate = propertyt::witness_certificatet::NONE;
       }
+    guard_abstract_results(transition_system, result);
     ebmc_propertiest::apply_requirements(result.properties);
     const namespacet ns{transition_system.symbol_table};
     certify_property_witnesses(

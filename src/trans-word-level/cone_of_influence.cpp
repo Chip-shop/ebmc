@@ -8,8 +8,10 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include "cone_of_influence.h"
 
+#include <util/arith_tools.h>
 #include <util/expr_util.h>
 #include <util/graph.h>
+#include <util/mathematical_types.h>
 #include <util/std_expr.h>
 #include <util/std_types.h>
 
@@ -31,27 +33,18 @@ class cone_of_influencet
 {
 public:
   cone_of_influencet(
-    const transt &_trans,
-    const exprt::operandst &_seeds,
-    const std::function<bool(const exprt &)> &_total_rhs,
-    const std::function<bool(const equal_exprt &)> &_removable_driver,
-    bool _seed_connected)
-    : trans(_trans),
-      seeds(_seeds),
-      total_rhs(_total_rhs),
-      removable_driver(_removable_driver),
-      seed_connected(_seed_connected)
-  {
-  }
+    const transt &,
+    const std::function<bool(const exprt &)> &,
+    const std::function<bool(const equal_exprt &)> &,
+    bool);
 
-  cone_of_influence_resultt operator()();
-
-protected:
-  const transt &trans;
-  const exprt::operandst &seeds;
-  const std::function<bool(const exprt &)> &total_rhs;
-  const std::function<bool(const equal_exprt &)> &removable_driver;
-  const bool seed_connected;
+  // Own a cheap shared copy. Conjunct references point into this relation.
+  const transt trans;
+  std::function<bool(const exprt &)> total_rhs;
+  std::function<bool(const equal_exprt &)> removable_driver;
+  std::unordered_map<irep_idt, std::vector<std::size_t>> general_by_symbol;
+  std::vector<std::size_t> unconditional, conditional;
+  cone_of_influence_resultt::statisticst statistics;
 
   typedef std::unordered_set<irep_idt> symbol_sett;
 
@@ -88,8 +81,6 @@ protected:
     /// that this conjunct depends on
     symbol_sett current_symbols, next_symbols;
 
-    bool keep = false;
-
     conjunctt(sectiont _section, const exprt &_expr)
       : section(_section), expr(_expr)
     {
@@ -112,8 +103,6 @@ protected:
   void demote_conflicting_definitions();
   std::size_t demote_cyclic_definitions(std::vector<irep_idt> &variables);
   void demote(const irep_idt &variable);
-  void compute_closure();
-  exprt conjunction_of_kept(sectiont) const;
 
   static void
   collect_symbols(const exprt &, symbol_sett &current, symbol_sett &next);
@@ -139,14 +128,29 @@ void cone_of_influencet::collect_symbols(
   symbol_sett &current,
   symbol_sett &next)
 {
-  expr.visit_pre(
-    [&current, &next](const exprt &node)
-    {
-      if(node.id() == ID_symbol)
-        current.insert(to_symbol_expr(node).identifier());
-      else if(node.id() == ID_next_symbol)
-        next.insert(to_next_symbol_expr(node).identifier());
-    });
+  const auto collect = [&](const exprt &node)
+  {
+    if(node.id() == ID_symbol)
+      current.insert(to_symbol_expr(node).identifier());
+    else if(node.id() == ID_next_symbol)
+      next.insert(to_next_symbol_expr(node).identifier());
+  };
+  if(expr.type().id() != ID_range)
+    return expr.visit_pre(collect);
+
+  // The monitor decision DAG can have exponentially many paths.
+  std::unordered_set<const irept::dt *> seen;
+  std::vector<const exprt *> pending{&expr};
+  while(!pending.empty())
+  {
+    const auto &node = *pending.back();
+    pending.pop_back();
+    if(!seen.insert(&node.read()).second)
+      continue;
+    collect(node);
+    for(const auto &op : node.operands())
+      pending.push_back(&op);
+  }
 }
 
 /*******************************************************************\
@@ -223,6 +227,40 @@ bool cone_of_influencet::has_full_domain(const typet &type)
     return false;
 }
 
+// A deterministic safety monitor maps every encoding (including unused
+// codes in an induction step) to a legal state. Check the actual leaves
+// after rewriting, without trusting the name or a narrowing cast.
+static bool in_range(const equal_exprt &equality)
+{
+  const auto &type = equality.lhs().type();
+  if(type.id() != ID_range)
+    return false;
+
+  std::unordered_set<const irept::dt *> seen;
+  std::vector<const exprt *> pending{&equality.rhs()};
+  while(!pending.empty())
+  {
+    const auto &value = *pending.back();
+    pending.pop_back();
+    if(!seen.insert(&value.read()).second)
+      continue;
+    if(value.type() != type)
+      return false;
+    if(value.id() == ID_if)
+    {
+      pending.push_back(&to_if_expr(value).true_case());
+      pending.push_back(&to_if_expr(value).false_case());
+    }
+    else
+    {
+      const auto number = numeric_cast<mp_integer>(value);
+      if(!number || !to_integer_range_type(type).includes(*number))
+        return false;
+    }
+  }
+  return true;
+}
+
 /*******************************************************************\
 
 Function: cone_of_influencet::classify
@@ -240,7 +278,10 @@ void cone_of_influencet::classify(conjunctt &conjunct)
 {
   const exprt &expr = conjunct.expr;
 
-  if(expr.id() == ID_equal && has_full_domain(to_equal_expr(expr).lhs().type()))
+  if(
+    expr.id() == ID_equal &&
+    (has_full_domain(to_equal_expr(expr).lhs().type()) ||
+     in_range(to_equal_expr(expr))))
   {
     auto &lhs = to_equal_expr(expr).lhs();
     auto &rhs = to_equal_expr(expr).rhs();
@@ -521,231 +562,204 @@ std::size_t cone_of_influencet::demote_cyclic_definitions(
   return count;
 }
 
-/*******************************************************************\
-
-Function: cone_of_influencet::compute_closure
-
-  Inputs:
-
- Outputs:
-
- Purpose: mark the conjuncts to be kept
-
-\*******************************************************************/
-
-void cone_of_influencet::compute_closure()
+cone_of_influencet::cone_of_influencet(
+  const transt &relation,
+  const std::function<bool(const exprt &)> &total,
+  const std::function<bool(const equal_exprt &)> &removable,
+  bool seed_connected)
+  : trans(relation), total_rhs(total), removable_driver(removable)
 {
-  symbol_sett in_cone;
-  std::vector<irep_idt> worklist;
-
-  auto add = [&in_cone, &worklist](const symbol_sett &symbols)
-  {
-    for(auto &symbol : symbols)
-      if(in_cone.insert(symbol).second)
-        worklist.push_back(symbol);
-  };
-
-  // The seeds
-  for(auto &seed : seeds)
-  {
-    symbol_sett current, next;
-    collect_symbols(seed, current, next);
-    add(current);
-    add(next);
-  }
-
-  // The general constraints are kept, and the symbols they depend on are
-  // in the cone. With seed_connected, a general constraint is kept once
-  // one of its symbols is in the cone.
-  std::unordered_map<irep_idt, std::vector<std::size_t>> general_by_symbol;
-  auto keep_general = [&add](conjunctt &conjunct)
-  {
-    conjunct.keep = true;
-    add(conjunct.current_symbols);
-    add(conjunct.next_symbols);
-  };
-
-  for(std::size_t i = 0; i < conjuncts.size(); i++)
-  {
-    auto &conjunct = conjuncts[i];
-    if(conjunct.definitional)
-      continue;
-    // a symbol-free constraint restricts every trace; keep it
-    if(
-      !seed_connected ||
-      (conjunct.current_symbols.empty() && conjunct.next_symbols.empty()))
-    {
-      keep_general(conjunct);
-      continue;
-    }
-    for(auto *symbols : {&conjunct.current_symbols, &conjunct.next_symbols})
-      for(auto &symbol : *symbols)
-        general_by_symbol[symbol].push_back(i);
-  }
-
-  // Now compute the backwards closure over the definitions.
-  while(!worklist.empty())
-  {
-    auto variable = worklist.back();
-    worklist.pop_back();
-
-    if(auto g_it = general_by_symbol.find(variable);
-       g_it != general_by_symbol.end())
-    {
-      for(auto index : g_it->second)
-        if(!conjuncts[index].keep)
-          keep_general(conjuncts[index]);
-    }
-
-    auto d_it = definitions.find(variable);
-    if(d_it == definitions.end())
-      continue; // no definition, e.g., an input
-
-    for(auto list :
-        {&d_it->second.invar, &d_it->second.init, &d_it->second.next})
-    {
-      for(auto index : *list)
-      {
-        auto &conjunct = conjuncts[index];
-        conjunct.keep = true;
-        add(conjunct.current_symbols);
-        add(conjunct.next_symbols);
-      }
-    }
-  }
-}
-
-/*******************************************************************\
-
-Function: cone_of_influencet::conjunction_of_kept
-
-  Inputs:
-
- Outputs:
-
- Purpose:
-
-\*******************************************************************/
-
-exprt cone_of_influencet::conjunction_of_kept(sectiont section) const
-{
-  exprt::operandst result;
-
-  for(auto &conjunct : conjuncts)
-    if(conjunct.section == section && conjunct.keep)
-      result.push_back(conjunct.expr);
-
-  return conjunction(result);
-}
-
-/*******************************************************************\
-
-Function: cone_of_influencet::operator()
-
-  Inputs:
-
- Outputs:
-
- Purpose:
-
-\*******************************************************************/
-
-cone_of_influence_resultt cone_of_influencet::operator()()
-{
-  conjuncts.clear();
   collect_conjuncts(sectiont::INVAR, trans.invar());
   collect_conjuncts(sectiont::INIT, trans.init());
   collect_conjuncts(sectiont::TRANS, trans.trans());
-
+  total_rhs = {};
+  removable_driver = {};
   find_definitions();
   demote_conflicting_definitions();
-  std::vector<irep_idt> cyclic_variables;
-  auto cyclic_definitions = demote_cyclic_definitions(cyclic_variables);
-  compute_closure();
+  std::vector<irep_idt> cyclic;
+  statistics.cyclic_definitions = demote_cyclic_definitions(cyclic);
+  for(auto &variable : cyclic)
+    statistics.cyclic_variables.emplace_back(variable, false);
 
-  cone_of_influence_resultt result{
-    transt{
-      ID_trans,
-      conjunction_of_kept(sectiont::INVAR),
-      conjunction_of_kept(sectiont::INIT),
-      conjunction_of_kept(sectiont::TRANS),
-      trans.type()},
-    {}};
-
-  auto &statistics = result.statistics;
-  statistics.cyclic_definitions = cyclic_definitions;
+  symbol_sett states;
+  for(std::size_t i = 0; i < conjuncts.size(); ++i)
   {
-    // the demoted definitions keep their variable
-    std::unordered_set<irep_idt> cyclic(
-      cyclic_variables.begin(), cyclic_variables.end());
-    symbol_sett kept;
-    for(auto &conjunct : conjuncts)
-      if(cyclic.count(conjunct.variable) != 0 && conjunct.keep)
-      {
-        statistics.cyclic_definitions_kept++;
-        kept.insert(conjunct.variable);
-      }
-    for(auto &variable : cyclic_variables)
-      statistics.cyclic_variables.emplace_back(
-        variable, kept.count(variable) != 0);
-  }
-
-  symbol_sett state_variables, state_variables_kept;
-
-  for(auto &conjunct : conjuncts)
-  {
-    switch(conjunct.section)
+    const auto &c = conjuncts[i];
+    switch(c.section)
     {
     case sectiont::INVAR:
-      statistics.invar_constraints++;
-      if(conjunct.keep)
-        statistics.invar_constraints_kept++;
+      ++statistics.invar_constraints;
       break;
-
     case sectiont::INIT:
-      statistics.init_constraints++;
-      if(conjunct.keep)
-        statistics.init_constraints_kept++;
+      ++statistics.init_constraints;
       break;
-
     case sectiont::TRANS:
-      statistics.trans_constraints++;
-      if(conjunct.keep)
-        statistics.trans_constraints_kept++;
+      ++statistics.trans_constraints;
       break;
     }
-
-    // Count the variables that have a next-state definition
-    if(conjunct.expr.id() == ID_equal)
+    if(c.expr.id() == ID_equal)
     {
-      auto &lhs = to_equal_expr(conjunct.expr).lhs();
+      const auto &lhs = to_equal_expr(c.expr).lhs();
       if(lhs.id() == ID_next_symbol)
-      {
-        auto &identifier = to_next_symbol_expr(lhs).identifier();
-        state_variables.insert(identifier);
-        if(conjunct.keep)
-          state_variables_kept.insert(identifier);
-      }
+        states.insert(to_next_symbol_expr(lhs).identifier());
     }
+    if(c.definitional)
+      continue;
+    if(!seed_connected || (c.current_symbols.empty() && c.next_symbols.empty()))
+      unconditional.push_back(i);
+    else
+      conditional.push_back(i);
+    for(const auto *symbols : {&c.current_symbols, &c.next_symbols})
+      for(const auto &symbol : *symbols)
+        general_by_symbol[symbol].push_back(i);
   }
+  statistics.state_variables = states.size();
+}
 
-  statistics.state_variables = state_variables.size();
-  statistics.state_variables_kept = state_variables_kept.size();
+cone_of_influence_indext::cone_of_influence_indext(
+  const transt &trans,
+  const std::function<bool(const exprt &)> &total_rhs,
+  const std::function<bool(const equal_exprt &)> &removable_driver,
+  bool seed_connected)
+  : index(std::make_shared<cone_of_influencet>(
+      trans, total_rhs, removable_driver, seed_connected))
+{
+}
 
+bool cone_of_influence_indext::is_free(const irep_idt &id) const
+{
+  return !index->definitions.count(id) && !index->general_by_symbol.count(id);
+}
+
+exprt::operandst
+cone_of_influence_indext::definitions_of(const irep_idt &id) const
+{
+  exprt::operandst result;
+  const auto it = index->definitions.find(id);
+  if(it != index->definitions.end())
+  {
+    const auto &d = it->second;
+    for(const auto *list : {&d.invar, &d.init, &d.next})
+      for(auto i : *list)
+        result.push_back(index->conjuncts[i].expr);
+  }
   return result;
 }
 
-/*******************************************************************\
+cone_of_influence_indext::closuret::closuret(
+  std::shared_ptr<const cone_of_influencet> data)
+  : index(std::move(data))
+{
+  extend({});
+}
 
-Function: cone_of_influence
+bool cone_of_influence_indext::closuret::has_dropped_general_constraints() const
+{
+  return general_kept != index->unconditional.size() + index->conditional.size();
+}
 
-  Inputs:
+void cone_of_influence_indext::closuret::extend(
+  const exprt::operandst &seeds,
+  bool restore_general)
+{
+  std::vector<irep_idt> worklist;
+  const auto add = [&](const auto &ids)
+  {
+    for(const auto &id : ids)
+      if(symbols.insert(id).second)
+        worklist.push_back(id);
+  };
+  const auto keep = [&](const auto &indices)
+  {
+    for(auto i : indices)
+      if(kept.insert(i).second)
+      {
+        const auto &c = index->conjuncts[i];
+        if(!c.definitional)
+          ++general_kept;
+        add(c.current_symbols);
+        add(c.next_symbols);
+      }
+  };
 
- Outputs:
+  if(kept.empty())
+    keep(index->unconditional);
+  if(restore_general)
+    keep(index->conditional);
+  for(const auto &seed : seeds)
+  {
+    cone_of_influencet::symbol_sett current, next;
+    cone_of_influencet::collect_symbols(seed, current, next);
+    add(current);
+    add(next);
+  }
+  while(!worklist.empty())
+  {
+    auto id = worklist.back();
+    worklist.pop_back();
+    const auto g = index->general_by_symbol.find(id);
+    if(g != index->general_by_symbol.end())
+      keep(g->second);
+    const auto d = index->definitions.find(id);
+    if(d != index->definitions.end())
+    {
+      keep(d->second.invar);
+      keep(d->second.init);
+      keep(d->second.next);
+    }
+  }
+}
 
- Purpose:
+cone_of_influence_resultt cone_of_influence_indext::closuret::result() const
+{
+  using sectiont = cone_of_influencet::sectiont;
+  exprt::operandst invar, init, trans;
+  auto stats = index->statistics;
+  std::unordered_set<irep_idt> cyclic, states;
+  for(auto &entry : stats.cyclic_variables)
+    if((entry.second = symbols.count(entry.first) != 0))
+      cyclic.insert(entry.first);
 
-\*******************************************************************/
+  // Preserve source order and therefore backend variable order.
+  std::vector<std::size_t> ordered(kept.begin(), kept.end());
+  std::sort(ordered.begin(), ordered.end());
+  for(auto i : ordered)
+  {
+    const auto &c = index->conjuncts[i];
+    if(cyclic.count(c.variable))
+      ++stats.cyclic_definitions_kept;
+    if(c.expr.id() == ID_equal)
+    {
+      const auto &lhs = to_equal_expr(c.expr).lhs();
+      if(lhs.id() == ID_next_symbol)
+        states.insert(to_next_symbol_expr(lhs).identifier());
+    }
+    switch(c.section)
+    {
+    case sectiont::INVAR:
+      invar.push_back(c.expr);
+      break;
+    case sectiont::INIT:
+      init.push_back(c.expr);
+      break;
+    case sectiont::TRANS:
+      trans.push_back(c.expr);
+      break;
+    }
+  }
+  stats.state_variables_kept = states.size();
+  stats.invar_constraints_kept = invar.size();
+  stats.init_constraints_kept = init.size();
+  stats.trans_constraints_kept = trans.size();
+  return {
+    transt{
+      ID_trans,
+      conjunction(std::move(invar)),
+      conjunction(std::move(init)),
+      conjunction(std::move(trans)),
+      index->trans.type()},
+    std::move(stats)};
+}
 
 cone_of_influence_resultt cone_of_influence(
   const transt &trans,
@@ -754,8 +768,10 @@ cone_of_influence_resultt cone_of_influence(
   const std::function<bool(const equal_exprt &)> &removable_driver,
   bool seed_connected)
 {
-  return cone_of_influencet{
-    trans, seeds, total_rhs, removable_driver, seed_connected}();
+  auto cone = cone_of_influence_indext{
+    trans, total_rhs, removable_driver, seed_connected}.closure();
+  cone.extend(seeds);
+  return cone.result();
 }
 
 /*******************************************************************\
