@@ -57,7 +57,7 @@ public:
   {
   }
 
-  void operator()();
+  void operator()(bool try_invariant = false);
 
   static bool
   have_supported_property(const ebmc_propertiest::propertiest &properties)
@@ -79,7 +79,7 @@ protected:
   messaget message;
 
   void induction_base();
-  void induction_step();
+  void induction_step(bool invariant_only = false);
 
 public:
   static bool supported(const ebmc_propertiest::propertyt &p)
@@ -165,7 +165,8 @@ property_checker_resultt k_induction(
       message_handler,
       [&](transition_systemt &model, ebmc_propertiest &attempt) {
         k_inductiont(
-          k, false, model, attempt, solver_factory, message_handler, false, true)();
+          k, false, model, attempt, solver_factory, message_handler, false, true)(
+            transition_system.abstract_model);
         return property_checker_resultt{attempt};
       });
   }
@@ -249,7 +250,7 @@ Function: k_inductiont::operator()
 
 \*******************************************************************/
 
-void k_inductiont::operator()()
+void k_inductiont::operator()(bool try_invariant)
 {
   // check that $past is not present
   PRECONDITION(!has_past(transition_system, properties));
@@ -275,6 +276,16 @@ void k_inductiont::operator()()
     {
       property.unsupported("unsupported by k-induction");
     }
+  }
+
+  // On a sliced query a cut often leaves a combinational identity. A
+  // one-frame proof for every current state needs neither a base case nor
+  // unrolling. SAT here says nothing about reachability or induction at k.
+  if(try_invariant && k > 0 && !properties.properties.back().is_exists_path())
+  {
+    induction_step(true);
+    if(properties.properties.back().is_proved())
+      return;
   }
 
   // do induction base
@@ -350,11 +361,11 @@ Function: k_inductiont::induction_step
 
 \*******************************************************************/
 
-void k_inductiont::induction_step()
+void k_inductiont::induction_step(bool invariant_only)
 {
   message.status() << "Induction Step" << messaget::eom;
 
-  const std::size_t no_timeframes = k + 1;
+  const std::size_t no_timeframes = invariant_only ? 1 : k + 1;
   const namespacet ns(transition_system.symbol_table);
 
   for(auto &p_it : properties.properties)
@@ -381,7 +392,7 @@ void k_inductiont::induction_step()
 
     // Reduce the transition system to the cone of influence
     // of this property and the assumptions, if asked to do so.
-    const auto trans_expr = [&]() -> transt
+    auto trans_expr = [&]() -> transt
     {
       if(!cone_of_influence)
         return transition_system.trans_expr;
@@ -396,6 +407,10 @@ void k_inductiont::induction_step()
       coi_result.report(message);
       return std::move(coi_result.trans);
     }();
+
+    // A proof from state invariants alone also covers dead-end states.
+    if(invariant_only)
+      trans_expr.trans() = true_exprt{};
 
     // *no* initial state
     word_level_unwind_optionst unwind_options;
@@ -442,6 +457,10 @@ void k_inductiont::induction_step()
       dec_result = solver();
     }
 
+    if(
+      invariant_only &&
+      dec_result != decision_proceduret::resultt::D_UNSATISFIABLE)
+      continue;
     switch(dec_result)
     {
     case decision_proceduret::resultt::D_SATISFIABLE:

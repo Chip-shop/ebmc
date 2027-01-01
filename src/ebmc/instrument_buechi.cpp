@@ -158,12 +158,17 @@ void instrument_buechi(
         << "unsupported Buechi assumption " << property.name
         << ": assertion locals require a universally checked assertion";
 
+    // A fresh automaton would turn an instantaneous assertion into a
+    // reachability problem over an extra state variable. On a slice keep
+    // the invariant itself. Concrete replay uses the original instrumentation.
     if(
-      assumed &&
+      (assumed ||
+       (transition_system.abstract_model && !uses_local &&
+        !property.is_exists_path())) &&
       (formula.id() == ID_sva_always || formula.id() == ID_G ||
        formula.id() == ID_AG) &&
       !has_temporal_operator(to_unary_expr(formula).op()))
-      continue; // already an invariant assumption
+      continue; // already an invariant
 
     // This is for LTL and some fragment of SVA only.
     if(!is_LTL(property.normalized_expr) && !is_SVA(property.normalized_expr))

@@ -239,6 +239,24 @@ SCENARIO("Lazy COI includes discharged assumptions in a finite witness")
   }));
 }
 
+SCENARIO("Sliced induction may close early only on a state invariant")
+{
+  fixturet f;
+  const auto u = f.signal("u"), q = f.signal("q", false_exprt{});
+  f.system.abstract_model = true;
+  f.update(q, false_exprt{});
+  SECTION("An input identity holds in every state")
+  {
+    REQUIRE(f.check(equal_exprt{u, u}, true).is_proved());
+    REQUIRE_FALSE(f.saw("Induction Base"));
+  }
+  SECTION("An arbitrary unreachable state does not refute the target")
+  {
+    REQUIRE(f.check(not_exprt{q}, true).is_proved());
+    REQUIRE(f.saw("Induction Base"));
+  }
+}
+
 SCENARIO("Lazy COI requests only an implicated abstract driver")
 {
   fixturet f;
