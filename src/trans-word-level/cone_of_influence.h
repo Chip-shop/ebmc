@@ -88,9 +88,9 @@ struct cone_of_influence_resultt
 /// initial-state or next-state definition) or 2 (e.g., `a == !b` and
 /// `b == a`; cycles may also go through next-state symbols, e.g.,
 /// `next(a) == next(b)` and `b == !a`) are treated as general
-/// constraints. For 3, only variables whose type covers the full set of
-/// bit patterns (Booleans, bit-vectors, and arrays and structs thereof)
-/// are considered to have definitions; the backends encode SMV range and
+/// constraints. For 3, we accept full-domain types (Booleans, bit-vectors,
+/// and arrays and structs thereof) and range assignments whose result
+/// branches are all in-range constants. The backends encode SMV range and
 /// enumeration types as bit-vectors, may constrain the variable to its
 /// domain, and implement a narrowing cast as a truncation, which may thus
 /// yield a value outside the domain.

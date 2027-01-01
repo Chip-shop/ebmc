@@ -8,7 +8,9 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include "cone_of_influence.h"
 
+#include <util/arith_tools.h>
 #include <util/expr_util.h>
+#include <util/mathematical_types.h>
 #include <util/graph.h>
 #include <util/std_expr.h>
 #include <util/std_types.h>
@@ -223,6 +225,37 @@ bool cone_of_influencet::has_full_domain(const typet &type)
     return false;
 }
 
+// A deterministic safety monitor maps every encoding (including unused
+// codes in an induction step) to a legal state. Check the actual leaves
+// after rewriting, without trusting the name or a narrowing cast.
+static bool in_range(const equal_exprt &equality)
+{
+  const auto &type = equality.lhs().type();
+  if(type.id() != ID_range)
+    return false;
+
+  std::vector<const exprt *> pending{&equality.rhs()};
+  while(!pending.empty())
+  {
+    const auto &value = *pending.back();
+    pending.pop_back();
+    if(value.type() != type)
+      return false;
+    if(value.id() == ID_if)
+    {
+      pending.push_back(&to_if_expr(value).true_case());
+      pending.push_back(&to_if_expr(value).false_case());
+    }
+    else
+    {
+      const auto number = numeric_cast<mp_integer>(value);
+      if(!number || !to_integer_range_type(type).includes(*number))
+        return false;
+    }
+  }
+  return true;
+}
+
 /*******************************************************************\
 
 Function: cone_of_influencet::classify
@@ -240,7 +273,10 @@ void cone_of_influencet::classify(conjunctt &conjunct)
 {
   const exprt &expr = conjunct.expr;
 
-  if(expr.id() == ID_equal && has_full_domain(to_equal_expr(expr).lhs().type()))
+  if(
+    expr.id() == ID_equal &&
+    (has_full_domain(to_equal_expr(expr).lhs().type()) ||
+     in_range(to_equal_expr(expr))))
   {
     auto &lhs = to_equal_expr(expr).lhs();
     auto &rhs = to_equal_expr(expr).rhs();
